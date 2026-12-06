@@ -1,0 +1,34 @@
+# Godot 4+
+.godot/
+/android/
+
+# GDExtension build output (the library is BUILT per checkout, never committed)
+gdextension/**/godot-cpp/bin/
+gdextension/**/godot-cpp/gen/
+gdextension/**/*.obj
+gdextension/**/*.os
+gdextension/**/*.o
+gdextension/**/.sconsign.dblite
+addons/*/bin/*.dll
+addons/*/bin/*.so
+addons/*/bin/*.dylib
+addons/*/bin/*.exp
+addons/*/bin/*.lib
+addons/*/bin/*.pdb
+addons/*/bin/*.TMP
+addons/*/bin/~*
+addons/*/bin/*.locked-*
+
+# Probe and screenshot output
+shots/*
+!shots/.gdignore
+
+# Per-checkout test window settings (Docs/Handoff-Phase0.md, Testing). Never in the main folder.
+/override.cfg
+
+# Chats work in their own worktrees
+.claude/worktrees/
+
+# Python caches
+__pycache__/
+*.pyc

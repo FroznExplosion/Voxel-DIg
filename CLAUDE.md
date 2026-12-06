@@ -1,0 +1,81 @@
+# Voxel-DIg: working here
+
+A destruction and earthmoving sandbox built entirely from 5 cm voxels. A Godot 4.6 shell around a
+C++20 GDExtension core (`voxcore`) with its own Jolt. Voxels are drawn by our compute ray marcher
+inside Godot's frame.
+
+**The design authority is [Docs/SystemDesign.md](Docs/SystemDesign.md).** The feature catalogue
+with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What runs today is
+[Docs/Status.md](Docs/Status.md). The current phase's handoff is in `Docs/Handoff-*.md`.
+
+## One chat, one worktree
+
+- Each chat works in its **own git worktree on its own branch**, never in another chat's folder.
+  The main folder (`C:\Users\lbaun\Documents\voxel-dig`, branch `main`) is where the user runs
+  Godot. Work reaches it by merging.
+- Before each task, bring your branch up to date with `main`.
+- **When something works, merge it into `main` promptly**: a feature or a fix, not a week of work.
+  `git merge --no-ff <branch>` from the main folder, then `git push origin main`.
+- Stage only your own files. Never commit another chat's half-finished work, and never stash or
+  overwrite someone else's uncommitted edits. Tell the user instead.
+- **Worktrees and the godot-cpp junction:** link the main folder's built godot-cpp instead of
+  rebuilding it (as brickcity does). **Remove the junction first**
+  (`cmd /c rmdir <worktree>\gdextension\voxcore\godot-cpp`), check it is gone, then run
+  `git worktree remove`. A forced remove follows the junction and empties the main folder's
+  godot-cpp.
+
+## Where code goes
+
+- `gdextension/voxcore/src/core/`: engine-agnostic C++. **No Godot headers.** This is what would
+  move to another shell if Godot's limits ever force it.
+- `gdextension/voxcore/src/godot/`: thin GDExtension classes that expose the core.
+- `shaders/`: GLSL compute and raster shaders. Keep GPU buffer layouts in one shared header,
+  documented on both sides.
+- `scripts/`: `core/` (clocks, settings, test window), `render/`, `world/`, `ui/`, then feature
+  folders as phases add them. No loose scripts at the top of `scripts/`.
+- `tools/probes/`: every `*_probe.gd`. `tools/shots/`: pictures and tables.
+- Docs go in `Docs/`. Probe and shot output goes in `user://dev/` or `shots/` (gitignored).
+
+## Rules for every change (performance is the product)
+
+- **Voxels are never Godot meshes, and there is never a node per voxel object or piece.** Pieces,
+  bodies and debris are rows in C++ arrays, in our own Jolt world.
+- **No renderer read-backs during play** (`get_image`, buffer reads, RenderingServer getters in a
+  tick, a frame, a hit or a spawn). The CPU keeps what it needs.
+- **No waiting on a worker during play.** Poll `is_task_completed` and come back next tick.
+- **Budget everything expensive in milliseconds per tick.** It may finish next tick.
+- **A feature lands with its measurement:** a probe for correctness, a timing for cost. Update
+  Docs/Status.md and tick its row in Docs/PerfAndVisuals.md.
+
+## Building
+
+- `godot-cpp` is a submodule at `gdextension/voxcore/godot-cpp`, pinned to match Godot 4.6.2.
+  JoltPhysics is a submodule under `gdextension/voxcore/thirdparty/`.
+- Build: `python -m SCons` from `gdextension/voxcore`. The library is built per checkout and never
+  committed.
+- Refresh Godot's caches once per checkout before running scripts:
+  `Godot_v4.6.2-stable_win64_console.exe --headless --path . --import`.
+
+## Testing
+
+- Console Godot: `C:\Users\lbaun\Downloads\godot_bin_tmp\Godot_v4.6.2-stable_win64_console.exe`.
+- Probes: `--headless --path . --script res://tools/probes/<name>_probe.gd`.
+- **Test windows stay out of the user's way.** Once per worktree, run
+  `cp tools/test_window.cfg override.cfg` (never in the main folder). Launch from Bash. Do not pass
+  `--resolution`. Tests run on the settings defaults and **never save settings**.
+- Before running or trusting a probe, read what each check is for. Remove checks that measure
+  things the game no longer has, in the same change, and say why. Never delete a failing check
+  that still matters.
+
+## Measuring performance (the Legion Go is the baseline)
+
+- Timing runs only with the user's **Godot editor closed** (it inflates frame times
+  several-fold). If it is open, do other work and come back later. Never close it yourself.
+- The machine shares one power and heat budget between CPU and GPU. **After every windowed or long
+  run, report the peak temperature and whether it throttled**, using brickcity's
+  `python tools/heat_sum.py <start> [<end>]` (the heat log runs at login). If it was held back,
+  wait until it is under 80 °C before the next windowed run. Do not run windowed passes at the
+  same time as another chat.
+- Report numbers taken with other runs going, or with low RAM, as unreliable.
+- If runs hit low memory, check driver memory before blaming the game (brickcity CLAUDE.md, "Low
+  memory that is not the game").
