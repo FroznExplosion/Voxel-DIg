@@ -203,8 +203,9 @@ uint32_t GpuPacker::pack_brick(const Brick &b, UploadBatch &out) {
 	}
 	emit(out, BUF_PAYLOAD, poff, block.data(), pn);
 
-	const uint32_t node[4] = { uint32_t(b.leaf_mask), uint32_t(b.leaf_mask >> 32), loff, poff | (b.direct ? DIRECT_FLAG : 0u) };
-	emit(out, BUF_BRICKS, gslot, node, 4);
+	const uint32_t node[8] = { uint32_t(b.leaf_mask), uint32_t(b.leaf_mask >> 32), loff, poff | (b.direct ? DIRECT_FLAG : 0u),
+		uint32_t(b.fill_mask), uint32_t(b.fill_mask >> 32), b.fill_value, 0u };
+	emit(out, BUF_BRICKS, gslot, node, 8);
 	out.bricks++;
 	return gslot;
 }
@@ -308,7 +309,7 @@ GpuPacker::Stats GpuPacker::stats() const {
 	s.refs_reserved = refs_.reserved_units();
 	s.leaves_reserved = leaves_.reserved_units();
 	s.payload_reserved = payload_.reserved_units();
-	s.gpu_bytes_reserved = uint64_t(cap_.sector_slots) * 16 + s.refs_reserved * 4 + bricks_live_ * 16 + s.leaves_reserved * 12 + s.payload_reserved * 4;
+	s.gpu_bytes_reserved = uint64_t(cap_.sector_slots) * 16 + s.refs_reserved * 4 + bricks_live_ * 32 + s.leaves_reserved * 12 + s.payload_reserved * 4;
 	s.overflows = overflows_;
 	return s;
 }

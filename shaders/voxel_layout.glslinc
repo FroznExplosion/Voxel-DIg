@@ -4,9 +4,11 @@
 // sectors    uvec4 per top-grid slot {brick_mask.lo, brick_mask.hi, refs_base, state}
 //            state 0 empty, UNIFORM_FLAG|value uniform, SECTOR_HAS_BRICKS: refs at refs_base.
 // refs       uint per non-empty brick (popcount order): UNIFORM_FLAG|value, or a brick slot.
-// bricks     uvec4 per brick slot {leaf_mask.lo, leaf_mask.hi, leaf_base, data_base|DIRECT_FLAG}
-// leaf_masks uvec2 per non-empty leaf (index leaf_base + popcount).
-// leaf_data  uint per leaf: UNIFORM_FLAG|value, or byte offset of its voxels from the block start.
+// bricks     2 uvec4 per brick slot: [2s] {leaf_mask.lo, leaf_mask.hi, leaf_base, data_base|DIRECT_FLAG}
+//            [2s+1] {fill_mask.lo, fill_mask.hi, fill_value, 0}. fill_mask leaves are full of
+//            fill_value and have no entry; the rest at leaf_base + popcount(leaf_mask & ~fill_mask).
+// leaf_masks uvec2 per stored leaf.
+// leaf_data  uint per stored leaf: UNIFORM_FLAG|value, or byte offset of its voxels from the block start.
 // payload    blocks: uint palette_count, uint palette[], then voxel bytes (palette index, or
 //            3 bytes RGB565 lo, hi, material when DIRECT).
 // A value is RGB565 (bits 0..15) + material (16..23); 0 is air.

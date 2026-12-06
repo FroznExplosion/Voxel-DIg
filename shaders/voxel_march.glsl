@@ -141,12 +141,16 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 					value = r & VALUE_MASK;
 					size = 0;
 				} else {
-					uvec4 b = bricks[r];
+					uvec4 b = bricks[2u * r];
 					uint li = child_index(uvec3((cell >> 2) & 3));
+					uvec4 f = bricks[2u * r + 1u];
 					if (!mask_bit(b.xy, li)) {
 						size = 4;
+					} else if (mask_bit(f.xy, li)) {
+						value = f.z;  // a full leaf of the brick's fill value: no entry
+						size = 0;
 					} else {
-						uint lidx = b.z + popc_below(b.xy, li);
+						uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
 						uvec2 m = leaf_masks[lidx];
 						uint vi = child_index(uvec3(cell & 3));
 						if (!mask_bit(m, vi)) {

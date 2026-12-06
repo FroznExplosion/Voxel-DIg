@@ -16,6 +16,8 @@ namespace vox {
 
 void Brick::clear() {
 	leaf_mask = 0;
+	fill_mask = 0;
+	fill_value = 0;
 	leaf_occ.clear();
 	leaf_data.clear();
 	palette.clear();
@@ -124,7 +126,44 @@ NodeKind encode_brick(const Value *d, Brick &b, Value &uniform) {
 		return NodeKind::Uniform;
 	}
 
-	const int n = std::popcount(b.leaf_mask);
+	// The fill value: the most common value among full one-value leaves. Those leaves get no entry.
+	{
+		Value cand[8];
+		int count[8];
+		int nc = 0;
+		for (int li = 0; li < 64; ++li) {
+			if (!leaf_uniform[li]) {
+				continue;
+			}
+			int k = 0;
+			while (k < nc && cand[k] != first[li]) {
+				++k;
+			}
+			if (k == nc) {
+				if (nc == 8) {
+					continue;
+				}
+				cand[nc] = first[li];
+				count[nc++] = 0;
+			}
+			count[k]++;
+		}
+		int best = -1;
+		for (int k = 0; k < nc; ++k) {
+			if (best < 0 || count[k] > count[best]) {
+				best = k;
+			}
+		}
+		if (best >= 0) {
+			b.fill_value = cand[best];
+			for (int li = 0; li < 64; ++li) {
+				if (leaf_uniform[li] && first[li] == b.fill_value) {
+					b.fill_mask |= bit64(li);
+				}
+			}
+		}
+	}
+	const int n = std::popcount(b.stored_mask());
 	b.leaf_occ.reserve(n);
 	b.leaf_data.reserve(n);
 
@@ -147,7 +186,7 @@ NodeKind encode_brick(const Value *d, Brick &b, Value &uniform) {
 	PaletteMap index;  // second map, rebuilt in the same order, gives the same indices
 	std::vector<uint32_t> scratch;
 	for (int li = 0; li < 64; ++li) {
-		if (!occ[li]) {
+		if (!occ[li] || (b.fill_mask & bit64(li))) {
 			continue;
 		}
 		b.leaf_occ.push_back(occ[li]);
@@ -173,8 +212,14 @@ NodeKind encode_brick(const Value *d, Brick &b, Value &uniform) {
 
 void decode_brick(const Brick &b, Value *d) {
 	std::memset(d, 0, sizeof(Value) * BRICK_VOXELS);
+	for (uint64_t fm = b.fill_mask; fm; fm &= fm - 1) {
+		const uint16_t *off = g_leaf.off[std::countr_zero(fm)];
+		for (int vi = 0; vi < 64; ++vi) {
+			d[off[vi]] = b.fill_value;
+		}
+	}
 	int p = 0;
-	for (uint64_t lm = b.leaf_mask; lm; lm &= lm - 1, ++p) {
+	for (uint64_t lm = b.stored_mask(); lm; lm &= lm - 1, ++p) {
 		const int li = std::countr_zero(lm);
 		const uint64_t occ = b.leaf_occ[p];
 		const uint32_t data = b.leaf_data[p];
@@ -242,7 +287,10 @@ Value World::get(int x, int y, int z) const {
 	if (!(b.leaf_mask & bit64(li))) {
 		return 0;
 	}
-	const int p = popc_below(b.leaf_mask, li);
+	if (b.fill_mask & bit64(li)) {
+		return b.fill_value;
+	}
+	const int p = popc_below(b.stored_mask(), li);
 	const uint64_t occ = b.leaf_occ[p];
 	const int vi = child_index(x & 3, y & 3, z & 3);
 	if (!(occ & bit64(vi))) {
@@ -705,7 +753,9 @@ WorldStats World::stats() const {
 			st.bricks_direct += b.direct ? 1 : 0;
 			st.heap_bytes += b.heap_bytes() - sizeof(Brick);
 			st.packed_bytes += GPU_ELEM_BYTES[BUF_BRICKS] + b.leaf_occ.size() * (GPU_ELEM_BYTES[BUF_LEAF_MASKS] + GPU_ELEM_BYTES[BUF_LEAF_DATA]) + uint64_t(b.block_uints()) * 4;
-			st.leaves += b.leaf_occ.size();
+			st.leaves += std::popcount(b.leaf_mask);
+			st.leaves_uniform += std::popcount(b.fill_mask);
+			st.leaves_fill += std::popcount(b.fill_mask);
 			st.palette_entries += b.palette.size();
 			for (size_t i = 0; i < b.leaf_occ.size(); ++i) {
 				if (b.leaf_data[i] & UNIFORM_FLAG) {

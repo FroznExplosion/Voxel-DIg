@@ -127,8 +127,9 @@ Dictionary VoxelWorld::debug_brick(Vector3i bc) const {
 	}
 	const vox::Brick &b = world_->brick(ref);
 	d["brick_state"] = b.direct ? "direct" : "mixed";
-	d["leaves"] = int(b.leaf_occ.size());
-	int uni = 0;
+	d["leaves"] = std::popcount(b.leaf_mask);
+	d["leaves_fill"] = std::popcount(b.fill_mask);
+	int uni = std::popcount(b.fill_mask);
 	for (uint32_t ld : b.leaf_data) {
 		uni += (ld & vox::UNIFORM_FLAG) ? 1 : 0;
 	}
@@ -149,7 +150,7 @@ Dictionary VoxelWorld::debug_brick(Vector3i bc) const {
 	vox::Brick again;
 	vox::Value u = 0;
 	const vox::NodeKind k = vox::encode_brick(dense.get(), again, u);
-	d["reencode_equal"] = k == vox::NodeKind::Mixed && again.leaf_mask == b.leaf_mask && again.leaf_occ == b.leaf_occ && again.leaf_data == b.leaf_data && again.palette == b.palette && again.voxels == b.voxels && again.direct == b.direct;
+	d["reencode_equal"] = k == vox::NodeKind::Mixed && again.leaf_mask == b.leaf_mask && again.fill_mask == b.fill_mask && again.fill_value == b.fill_value && again.leaf_occ == b.leaf_occ && again.leaf_data == b.leaf_data && again.palette == b.palette && again.voxels == b.voxels && again.direct == b.direct;
 	return d;
 }
 
@@ -171,6 +172,7 @@ Dictionary VoxelWorld::get_stats() const {
 	d["bricks_direct"] = int64_t(s.bricks_direct);
 	d["leaves"] = int64_t(s.leaves);
 	d["leaves_uniform"] = int64_t(s.leaves_uniform);
+	d["leaves_fill"] = int64_t(s.leaves_fill);
 	d["leaves_surface"] = int64_t(s.leaves_surface);
 	d["solid_voxels_payload"] = int64_t(s.solid_voxels_payload);
 	d["palette_entries"] = int64_t(s.palette_entries);
@@ -237,7 +239,7 @@ void VoxelWorld::auto_gpu_capacity(float headroom) {
 	Dictionary c;
 	c["refs"] = int64_t(std::max<double>(4096, (s.bricks_mixed + s.bricks_uniform) * k));
 	c["bricks"] = int64_t(std::max<double>(1024, s.bricks_mixed * headroom));
-	c["leaves"] = int64_t(std::max<double>(65536, s.leaves * k));
+	c["leaves"] = int64_t(std::max<double>(65536, (s.leaves - s.leaves_fill) * k));
 	c["payload"] = int64_t(std::max<double>(65536, payload_uints * k));
 	set_gpu_capacity(c);
 }
