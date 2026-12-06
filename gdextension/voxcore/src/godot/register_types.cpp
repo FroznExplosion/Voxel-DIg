@@ -5,6 +5,8 @@
 #include <godot_cpp/godot.hpp>
 
 #include "godot/voxcore_api.h"
+#include "godot/voxel_renderer.h"
+#include "godot/voxel_world.h"
 
 using namespace godot;
 
@@ -13,6 +15,8 @@ static void initialize_voxcore(ModuleInitializationLevel p_level) {
 		return;
 	}
 	GDREGISTER_CLASS(VoxCore);
+	GDREGISTER_CLASS(VoxelWorld);
+	GDREGISTER_CLASS(VoxelRenderer);
 }
 
 static void uninitialize_voxcore(ModuleInitializationLevel p_level) {

@@ -65,8 +65,6 @@ jolt_objects = [jolt_env.SharedObject("build/jolt/" + f) for f in jolt_sources()
 env.Append(CPPPATH=["src/"])
 env.VariantDir("build/src", "src", duplicate=0)
 our_sources = Glob("build/src/core/*.cpp") + Glob("build/src/godot/*.cpp")
-if msvc:
-    env.Append(CCFLAGS=["/W3"])
 
 output_dir = "../../addons/voxcore/bin"
 library = env.SharedLibrary(

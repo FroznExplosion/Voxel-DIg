@@ -1,0 +1,86 @@
+// Engine-agnostic. NO Godot headers here.
+//
+// THE GPU BUFFER LAYOUT of the voxel world, in one place. shaders/voxel_layout.glsl mirrors this
+// file; change both together (CLAUDE.md, "Where code goes").
+//
+// The world is a sparse 64-tree (SystemDesign.md 2.1): top grid of sectors (64^3 voxels, 3.2 m) ->
+// bricks (16^3, 0.8 m) -> leaves (4^3, 0.2 m) -> 5 cm voxels. Every level has a 4^3 fan-out and a
+// 64-bit child mask; children are packed by popcount: child i of a node with mask m sits at
+// base + popcount(m & ((1 << i) - 1)). Masks (what rays read) are kept apart from payload (what a
+// hit reads once).
+//
+// Child index inside a 4^3 node: i = x | (y << 2) | (z << 4), with x, y, z in 0..3 (Y up).
+//
+// A VALUE is 24 bits: RGB565 colour in bits 0..15, material id in bits 16..23. Material 0 is air, so
+// value 0 is air and every solid value is non-zero.
+//
+// UNIFORM: a node that is entirely one value is stored as that value with UNIFORM_FLAG (bit 31) set,
+// in place of a pointer, and has no children and no payload.
+//
+// Buffers (all std430, little-endian, 64-bit masks as uvec2 {lo, hi}):
+//
+//   0 sectors    uvec4 per TOP-GRID SLOT {brick_mask.lo, brick_mask.hi, refs_base, state}
+//                state 0: empty (air). state UNIFORM_FLAG|value: the whole sector is that value.
+//                state SECTOR_HAS_BRICKS: brick_mask says which of the 64 bricks are non-empty; their
+//                refs are at refs[refs_base + popcount(...)]. Slot index = x + nx * (y + ny * z) of
+//                the sector coordinate (top_slot()).
+//   1 refs       uint per non-empty brick of a sector: UNIFORM_FLAG|value, or a brick slot.
+//   2 bricks     uvec4 per BRICK SLOT {leaf_mask.lo, leaf_mask.hi, leaf_base, data_base}
+//                leaf_base indexes leaf_masks and leaf_data (same index). data_base indexes payload
+//                (in uints) and has DIRECT_FLAG (bit 31) set for a brick in direct (overflow) mode.
+//   3 leaf_masks uvec2 per non-empty leaf: the 64-bit occupancy of its 4^3 voxels.
+//   4 leaf_data  uint per non-empty leaf: UNIFORM_FLAG|value (a full leaf of one value), or the byte
+//                offset of the leaf's voxels from the start of the brick's data block.
+//   5 payload    the brick data blocks, packed in uints. A block at data_base (in uints) is
+//                  uint  palette_count
+//                  uint  palette[palette_count]   (values)
+//                  bytes voxels                    (one palette index per solid voxel of each
+//                                                   non-uniform leaf, popcount order; or 3 bytes per
+//                                                   voxel - RGB565 lo, hi, material - when DIRECT)
+//                A leaf's first voxel is at byte (data_base * 4 + leaf_data). Voxel v of a leaf with
+//                occupancy m is at byte offset popcount(m & ((1 << v) - 1)) (x3 when DIRECT).
+#pragma once
+
+#include <cstdint>
+
+namespace vox {
+
+constexpr float VOXEL_SIZE_M = 0.05f;  // one constant, so it can change later (SystemDesign.md 0)
+
+constexpr int LEAF_VOX = 4;      // voxels per leaf edge
+constexpr int BRICK_VOX = 16;    // voxels per brick edge
+constexpr int SECTOR_VOX = 64;   // voxels per sector edge
+
+constexpr uint32_t UNIFORM_FLAG = 0x80000000u;
+constexpr uint32_t DIRECT_FLAG = 0x80000000u;
+constexpr uint32_t SECTOR_HAS_BRICKS = 1u;
+constexpr uint32_t VALUE_MASK = 0x00FFFFFFu;
+
+enum GpuBuffer : uint8_t {
+	BUF_SECTORS = 0,
+	BUF_REFS = 1,
+	BUF_BRICKS = 2,
+	BUF_LEAF_MASKS = 3,
+	BUF_LEAF_DATA = 4,
+	BUF_PAYLOAD = 5,
+	BUF_COUNT = 6,
+};
+
+// Bytes per element of each buffer.
+constexpr uint32_t GPU_ELEM_BYTES[BUF_COUNT] = { 16, 4, 16, 8, 4, 4 };
+
+using Value = uint32_t;
+
+constexpr Value make_value(uint32_t rgb565, uint32_t material) {
+	return (rgb565 & 0xFFFFu) | ((material & 0xFFu) << 16);
+}
+constexpr uint32_t value_material(Value v) { return (v >> 16) & 0xFFu; }
+constexpr uint32_t value_rgb565(Value v) { return v & 0xFFFFu; }
+
+constexpr uint32_t rgb565(uint32_t r8, uint32_t g8, uint32_t b8) {
+	return ((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3);
+}
+
+constexpr int child_index(int x, int y, int z) { return x | (y << 2) | (z << 4); }
+
+} // namespace vox

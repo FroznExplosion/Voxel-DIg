@@ -1,0 +1,103 @@
+// The voxel renderer: a C++ CompositorEffect (Handoff-Phase0.md 4.4, spike 3).
+#pragma once
+
+#include "core/gpu_packer.h"
+#include "godot/voxel_world.h"
+
+#include <godot_cpp/classes/compositor_effect.hpp>
+#include <godot_cpp/classes/render_data.hpp>
+#include <godot_cpp/classes/rendering_device.hpp>
+#include <godot_cpp/variant/color.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/rid.hpp>
+#include <godot_cpp/variant/vector2i.hpp>
+#include <godot_cpp/variant/vector3.hpp>
+
+#include <atomic>
+#include <mutex>
+#include <vector>
+
+namespace godot {
+
+// Runs at POST_OPAQUE (spike 1: the opaque pass clears colour, so PRE_OPAQUE output is lost):
+//   1. applies the world's queued upload batches to its GPU pools (buffer_update, byte-capped by
+//      VoxelWorld.pack_uploads; no read-backs),
+//   2. dispatches the primary march (shaders/voxel_march.glsl) into its own storage images,
+//   3. draws a full-screen triangle into Godot's colour + velocity + depth framebuffer
+//      (shaders/voxel_composite.glsl) with gl_FragDepth and a GREATER_OR_EQUAL depth test, so
+//      Godot's meshes and voxels occlude each other, and FSR2/TAA get voxel motion vectors.
+// All RenderingDevice work happens on the render thread inside _render_callback.
+class VoxelRenderer : public CompositorEffect {
+	GDCLASS(VoxelRenderer, CompositorEffect)
+
+protected:
+	static void _bind_methods();
+	void _notification(int p_what);
+
+public:
+	VoxelRenderer();
+
+	void _render_callback(int32_t p_effect_callback_type, RenderData *p_render_data) override;
+
+	void set_world(const Ref<VoxelWorld> &w);
+	Ref<VoxelWorld> get_world() const;
+	void set_step_cap(int v) { step_cap_ = v; }
+	int get_step_cap() const { return step_cap_; }
+	void set_debug_view(int v) { debug_view_ = v; }
+	int get_debug_view() const { return debug_view_; }
+	void set_gather_stats(bool v) { gather_stats_ = v; }
+	bool get_gather_stats() const { return gather_stats_; }
+	void set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground);
+
+	// Last measured numbers (render thread writes, any thread reads). GPU times come from the
+	// RenderingDevice timestamps of an earlier frame; steps from an async (non-blocking) copy of a
+	// small stats buffer, only while gather_stats is on (the F1 overlay, measurement passes).
+	Dictionary get_stats() const;
+
+private:
+	Ref<VoxelWorld> world_;
+	mutable std::mutex settings_mutex_;
+	std::atomic<int> step_cap_{ 512 };
+	std::atomic<int> debug_view_{ 0 };
+	std::atomic<bool> gather_stats_{ false };
+	Vector3 sun_dir_ = Vector3(0.4f, 0.8f, 0.3f);
+	Color sun_color_ = Color(1.0f, 0.95f, 0.85f);
+	Color sky_color_ = Color(0.38f, 0.46f, 0.6f);
+	Color ground_color_ = Color(0.22f, 0.2f, 0.18f);
+
+	// Render-thread state.
+	RenderingDevice *rd_ = nullptr;
+	bool init_done_ = false, init_failed_ = false;
+	RID march_shader_, march_pipeline_;
+	RID comp_shader_, comp_pipeline_;
+	int64_t comp_fb_format_ = -1;
+	RID bufs_[vox::BUF_COUNT];
+	vox::GpuCapacity cap_;
+	uint64_t world_generation_ = 0;
+	RID img_color_, img_depth_, img_normal_, img_velocity_;
+	Vector2i img_size_;
+	RID stats_buf_;
+	bool stats_in_flight_ = false;
+	uint32_t frame_ = 0;
+	std::vector<vox::UploadBatch> batches_;
+
+	// Results.
+	mutable std::mutex stats_mutex_;
+	double march_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	uint64_t upload_bytes_ = 0, upload_ranges_ = 0, upload_total_ = 0;
+	uint64_t steps_sum_ = 0, steps_max_ = 0, rays_ = 0, hits_ = 0;
+	double motion_px_avg_ = 0.0;  // mean voxel motion vector length, internal pixels
+	Vector2i internal_size_;
+	String status_ = "not run";
+
+	bool ensure_init();
+	void ensure_images(Vector2i size);
+	void sync_world();
+	void free_buffers();
+	void free_images();
+	void read_timestamps();
+	void on_stats(const PackedByteArray &data);
+	RID compile(const String &path, const String &name);
+};
+
+} // namespace godot
