@@ -13,6 +13,7 @@ combination. Every switch is a bit of `VoxelRenderer.march_flags`, so one build 
 | 4 (L) | **Leaf / brick LOD:** past a distance a non-empty 20 cm leaf, and 4x further a non-empty 80 cm brick, counts as a hit | Yes, far away (slightly bloated far geometry) | A cheap stand-in for the LOD rings (R10) |
 | 8 (R) | **Row-major threads** in the 8x8 tile instead of Morton order | No | R6 check |
 | 16 (64) | **int64 masks** (`GL_ARB_gpu_shader_int64`) instead of `uvec2` | No | Spike 5 |
+| 64 (S) | **Specialised pipelines:** switches, debug view and stats compiled in, so the pipeline carries no unused code | No | Round 1 finding (register pressure) |
 | 32 (K) | **Node cache:** keep the current sector and brick between steps, so a voxel step reads only the leaf mask | No | Round 1 finding |
 
 Later, if the first round leaves the budget unmet: tight per-brick bounds (Caelix), the beam
@@ -60,11 +61,29 @@ Run C (in-solid skipping capped at 32 steps, then the material is shown darkened
 setting (off by default until the look is approved). R is dropped. Still over the 2.5 ms budget:
 what is left is per-step cost near the ground.
 
+## Round 2, 2026-12-06 16:54-17:00 (same machine; other chats' headless runs still going, warm,
+peaks 87-90 C, never held back)
+
+- **S (specialised pipelines):** everything-off 7.57 -> 6.70 ms (the unused code's cost), but the
+  default only 6.19 -> 6.16 ms: the default's cost is real per-step work. Kept on (one compile per
+  combination of switches, debug view and stats, on first use).
+- **Voxel-exact column heights:** the pyramid stored heights rounded up to the brick (up to 0.75 m
+  too high), so the skip never fired in the surface band where grazing rays spend their steps.
+  Heights are now the top occupied voxel row of the column's highest brick. Default (E+C+64+K+S):
+  6.19 -> 4.48 ms; steps avg on the grazing shot 16.5 -> 11.1. Picture diffs against the base equal
+  the lossless control's (R: 0.6-1.8 %, TAA noise), so no geometry is lost.
+
+| Config (one run) | spawn | building | quarry | grazing | overview | Mean |
+|---|---|---|---|---|---|---|
+| base | 7.43 | 7.18 | 6.14 | 8.11 | 8.23 | 7.42 |
+| **default E+C+64+K+S** | 4.38 | 4.66 | 4.15 | 4.27 | 5.07 | **4.51** |
+| default + far LOD (previous run) | 4.30 | 4.43 | 3.84 | 3.36 | 3.11 | 3.81 |
+
+Still over the 2.5 ms budget (default 4.5 ms, 3.8 ms with far LOD).
+
 ## Next candidates
 
-- Leaf-exact column heights (4-voxel columns, exact max y) so rays skimming terrain skip until
-  they are really at the surface.
-- Shrink the shader (register pressure): split debug views and LOD into specialisation constants
-  so the default pipeline carries no unused code.
-- Beam pre-pass (R9); tight per-brick bounds (Caelix); the LOD rings (Phase 1).
+- Beam pre-pass (R9): rays start at a conservative depth per 8x8 tile.
+- Tight per-brick bounds (Caelix).
+- The LOD rings (Phase 1), which replace the far LOD switch.
 - Re-measure all of this with no other runs going.

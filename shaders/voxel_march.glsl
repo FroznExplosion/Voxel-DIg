@@ -95,7 +95,18 @@ vec3 heat(float t) {
 	return mix(c[i], c[i + 1], x - float(i));
 }
 
-// MarchExperiments.md: switches in pc.flags.
+// MarchExperiments.md: switches in pc.flags. A specialised pipeline (switch S) is compiled with
+// STATIC_FLAGS, STATIC_DEBUG_VIEW and STATIC_STATS defined, so the compiler drops every path that is
+// off; the generic pipeline reads them from the push constants.
+#ifdef STATIC_FLAGS
+#define MARCH_FLAGS uint(STATIC_FLAGS)
+#define MARCH_DEBUG_VIEW int(STATIC_DEBUG_VIEW)
+#define MARCH_STATS (STATIC_STATS != 0)
+#else
+#define MARCH_FLAGS pc.flags
+#define MARCH_DEBUG_VIEW pc.grid.w
+#define MARCH_STATS (pc.sun_color.w > 0.5)
+#endif
 #define FLAG_EXPOSED 1u   // hits only where a ray crosses from air into solid
 #define FLAG_COLUMN 2u    // column max-height skip (heights pyramid)
 #define FLAG_LOD 4u       // non-empty leaf (and further, brick) counts as a hit past a distance
@@ -145,7 +156,7 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 	h.steps = 0u;
 	h.axis = entry_axis;
 	h.t = t0;
-	uint flags = pc.flags;
+	const uint flags = MARCH_FLAGS;
 	float lod_leaf = ((flags & FLAG_LOD) != 0u) ? pc.sky_color.w : 1e30;
 	float lod_brick = lod_leaf * 4.0;
 	ivec3 dims = pc.grid.xyz * 64;
@@ -313,11 +324,11 @@ void main() {
 
 	uint tiles_x = (uint(pc.size.x) + 7u) / 8u;
 	uvec2 tile = uvec2(gl_WorkGroupID.x % tiles_x, gl_WorkGroupID.x / tiles_x);
-	uvec2 local = ((pc.flags & FLAG_ROWMAJOR) != 0u) ? uvec2(lid & 7u, lid >> 3u) : morton_decode(lid);
+	uvec2 local = ((MARCH_FLAGS & FLAG_ROWMAJOR) != 0u) ? uvec2(lid & 7u, lid >> 3u) : morton_decode(lid);
 	ivec2 px = ivec2(tile * 8u + local);
 	bool inside = px.x < pc.size.x && px.y < pc.size.y;
 	uint step_cap = uint(pc.sun_dir.w);
-	int debug_view = pc.grid.w;
+	const int debug_view = MARCH_DEBUG_VIEW;
 	uint steps = 0u;
 	bool hit = false;
 	uint motion16 = 0u;
@@ -423,7 +434,7 @@ void main() {
 		imageStore(out_velocity, px, vec4(motion, 0.0, 0.0));
 	}
 
-	if (pc.sun_color.w > 0.5) {
+	if (MARCH_STATS) {
 		if (inside) {
 			atomicAdd(s_steps, steps);
 			atomicMax(s_max, steps);

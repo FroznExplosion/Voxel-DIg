@@ -333,9 +333,39 @@ void GpuPacker::update_heights(const World &w, UploadBatch &out) {
 			}
 			const Sector &s = w.sector(t - 1);
 			for (int by = 3; by >= 0; --by) {
-				if (s.brick_mask & bit64(child_index(bx & 3, by, bz & 3))) {
-					return uint32_t(sy * 4 + by + 1) * BRICK_VOX;
+				const int bi = child_index(bx & 3, by, bz & 3);
+				if (!(s.brick_mask & bit64(bi))) {
+					continue;
 				}
+				const uint32_t base = uint32_t(sy * 4 + by) * BRICK_VOX;
+				const uint32_t ref = s.refs[popc_below(s.brick_mask, bi)];
+				if (ref & UNIFORM_FLAG) {
+					return base + BRICK_VOX;
+				}
+				// Voxel-exact top of a mixed brick: the highest occupied voxel row of its leaves.
+				// (Brick-granular heights left the whole surface band unskippable.)
+				const Brick &b = w.brick(ref);
+				const uint64_t stored = b.stored_mask();
+				uint32_t top = 0;
+				for (uint64_t lm = b.leaf_mask; lm; lm &= lm - 1) {
+					const int li = std::countr_zero(lm);
+					const uint32_t ly = uint32_t((li >> 2) & 3);
+					uint32_t row = 0;
+					if (b.fill_mask & bit64(li)) {
+						row = 4;
+					} else {
+						const uint64_t occ = b.leaf_occ[popc_below(stored, li)];
+						// Voxel vi = x | y << 2 | z << 4: row y holds bits 4y..4y+3 of each 16-bit z slice.
+						for (int y = 3; y >= 0; --y) {
+							if (occ & (0x000F000F000F000Full << (4 * y))) {
+								row = uint32_t(y) + 1;
+								break;
+							}
+						}
+					}
+					top = std::max(top, ly * 4 + row);
+				}
+				return base + top;
 			}
 		}
 		return 0;

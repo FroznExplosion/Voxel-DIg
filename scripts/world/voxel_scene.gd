@@ -9,9 +9,9 @@ extends Node3D
 ## and quits; `--sweep` compares march switches (tools/shots/march_sweep.gd). A pass never saves settings.
 
 ## March switches always on (Docs/MarchExperiments.md, measured 2026-12-06): exposed faces only (1),
-## column height skip (2), node cache (32), int64 masks (16, used only if the device has them).
-## The far LOD (4) is the far_lod setting.
-const MARCH_FLAGS := 1 | 2 | 16 | 32
+## column height skip (2), node cache (32), int64 masks (16, used only if the device has them),
+## specialised pipelines (64). The far LOD (4) is the far_lod setting.
+const MARCH_FLAGS := 1 | 2 | 16 | 32 | 64
 const MARCH_FLAG_LOD := 4
 
 ## Upload byte cap per frame (D2): large while loading, small in play.

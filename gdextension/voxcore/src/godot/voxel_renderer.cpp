@@ -134,6 +134,10 @@ void VoxelRenderer::_notification(int p_what) {
 	for (const RID &b : bufs_) {
 		rids.push_back(b);
 	}
+	for (const auto &[key, v] : variants_) {
+		rids.push_back(v.pipeline);
+		rids.push_back(v.shader);
+	}
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs) {
 		rs->call_on_render_thread(callable_mp_static(&free_rid_list).bind(rids));
@@ -229,6 +233,24 @@ RID VoxelRenderer::compile(const String &path, const String &name, const String 
 		return RID();
 	}
 	return rd_->shader_create_from_spirv(spirv, name);
+}
+
+const VoxelRenderer::MarchVariant *VoxelRenderer::variant(uint32_t flags, int debug_view, bool stats) {
+	const uint32_t key = (flags & 0xFFu) | (uint32_t(debug_view & 0xF) << 8) | (stats ? 1u << 12 : 0u);
+	auto it = variants_.find(key);
+	if (it == variants_.end()) {
+		String defines = vformat("#define STATIC_FLAGS %du\n#define STATIC_DEBUG_VIEW %d\n#define STATIC_STATS %d\n", int64_t(flags & ~(16u | 64u)), debug_view, stats ? 1 : 0);
+		if (flags & 16u) {
+			defines = String("#extension GL_ARB_gpu_shader_int64 : require\n#define USE_INT64\n") + defines;
+		}
+		MarchVariant v;
+		v.shader = compile("res://shaders/voxel_march.glsl", vformat("VoxelMarch_%x", int64_t(key)), defines);
+		if (v.shader.is_valid()) {
+			v.pipeline = rd_->compute_pipeline_create(v.shader);
+		}
+		it = variants_.emplace(key, v).first;
+	}
+	return it->second.pipeline.is_valid() ? &it->second : nullptr;
 }
 
 bool VoxelRenderer::ensure_init() {
@@ -463,7 +485,15 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	pc.flags = uint32_t(mflags) & ~16u;  // bit 16 picks the int64 pipeline instead
 	pc.sky_color[3] = lod_distance_ / std::max(1e-6f, w->get_voxel_size());
 	const bool use64 = (mflags & 16) && march64_pipeline_.is_valid();
-	const RID shader = use64 ? march64_shader_ : march_shader_;
+	RID shader = use64 ? march64_shader_ : march_shader_;
+	RID pipeline = use64 ? march64_pipeline_ : march_pipeline_;
+	if (mflags & 64) {
+		const uint32_t vflags = uint32_t(mflags) & (use64 ? ~0u : ~16u);
+		if (const MarchVariant *v = variant(vflags, debug_view_, gather_stats_)) {
+			shader = v->shader;
+			pipeline = v->pipeline;
+		}
+	}
 	PackedByteArray push;
 	push.resize(sizeof(MarchPush));
 	std::memcpy(push.ptrw(), &pc, sizeof(MarchPush));
@@ -488,7 +518,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	const uint32_t tiles = uint32_t((size.x + 7) / 8) * uint32_t((size.y + 7) / 8);
 	rd_->capture_timestamp("VoxelMarch begin");
 	const int64_t cl = rd_->compute_list_begin();
-	rd_->compute_list_bind_compute_pipeline(cl, use64 ? march64_pipeline_ : march_pipeline_);
+	rd_->compute_list_bind_compute_pipeline(cl, pipeline);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_bind_uniform_set(cl, set1, 1);
 	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));

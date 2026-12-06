@@ -10,8 +10,8 @@ extends Node
 
 const WARM := 30
 const FRAMES := 90
-const DEFAULT_CONFIGS := [0, 51, 55]  # base, the default (E+C+64+K), default + far LOD
-const NAMES := {1: "E", 2: "C", 4: "L", 8: "R", 16: "64", 32: "K"}
+const DEFAULT_CONFIGS := [64, 113, 115, 119]  # S, default without C, default (E+C+64+K+S), + far LOD
+const NAMES := {1: "E", 2: "C", 4: "L", 8: "R", 16: "64", 32: "K", 64: "S"}
 
 var scene: VoxelScene
 var _baseline := {}  # shot -> Image
