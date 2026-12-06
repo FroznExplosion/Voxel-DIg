@@ -1,0 +1,64 @@
+extends Node
+
+## The settings scaffold (Handoff-Phase0.md 4.5): render scale, upscaler, step cap, debug view.
+##
+## Every setting is a runtime switch (SystemDesign.md 11). Values live in memory; `set_value(id, v)`
+## changes one and tells listeners. Only `set_value(id, v, true)` writes user://settings.cfg, and
+## tests never call that form: a test window runs on the defaults (TestWindow.use_default_settings),
+## so a gate's numbers never depend on what somebody chose in a menu (brickcity's rule).
+
+signal changed(id: StringName, value: Variant)
+
+const PATH := "user://settings.cfg"
+
+## id -> definition. `options` (when present) names the values of an int setting.
+const DEFS := [
+	{"id": &"render_scale", "default": 0.67, "min": 0.25, "max": 1.0,
+		"doc": "3D render scale. Low (Legion Go) is 0.67 at 1280 x 800 output."},
+	{"id": &"upscaler", "default": 2, "options": ["Bilinear", "FSR1", "FSR2"],
+		"doc": "Viewport.Scaling3DMode: 0 bilinear, 1 FSR1, 2 FSR2."},
+	{"id": &"step_cap", "default": 256, "min": 16, "max": 2048,
+		"doc": "Most march steps per ray; past it the ray returns the sky colour (R5)."},
+	{"id": &"debug_view", "default": 0, "options": ["Shaded", "Steps", "Normals", "Depth", "Albedo"],
+		"doc": "The voxel renderer's output: shaded, step-count heat map, normals, linear depth, albedo."},
+]
+
+var _values := {}
+
+
+func _ready() -> void:
+	for def in DEFS:
+		_values[def["id"]] = def["default"]
+	var cfg := ConfigFile.new()
+	if cfg.load(PATH) == OK:
+		for def in DEFS:
+			var id: StringName = def["id"]
+			if cfg.has_section_key("settings", String(id)):
+				_values[id] = cfg.get_value("settings", String(id))
+
+
+func all_defs() -> Array:
+	return DEFS
+
+
+func default_of(id: StringName) -> Variant:
+	for def in DEFS:
+		if def["id"] == id:
+			return def["default"]
+	push_error("Settings: no setting %s" % id)
+	return null
+
+
+func get_value(id: StringName) -> Variant:
+	return _values.get(id, default_of(id))
+
+
+## `save` writes user://settings.cfg. Tests never pass true.
+func set_value(id: StringName, value: Variant, save: bool = false) -> void:
+	_values[id] = value
+	changed.emit(id, value)
+	if save:
+		var cfg := ConfigFile.new()
+		cfg.load(PATH)
+		cfg.set_value("settings", String(id), value)
+		cfg.save(PATH)

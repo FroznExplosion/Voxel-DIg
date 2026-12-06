@@ -1,0 +1,6 @@
+[submodule "gdextension/voxcore/thirdparty/JoltPhysics"]
+	path = gdextension/voxcore/thirdparty/JoltPhysics
+	url = https://github.com/jrouwe/JoltPhysics.git
+[submodule "gdextension/voxcore/godot-cpp"]
+	path = gdextension/voxcore/godot-cpp
+	url = https://github.com/godotengine/godot-cpp.git
