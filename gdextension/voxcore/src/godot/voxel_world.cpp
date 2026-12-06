@@ -203,6 +203,9 @@ Dictionary VoxelWorld::get_stats() const {
 
 void VoxelWorld::set_gpu_capacity(Dictionary c) {
 	cap_.sector_slots = uint32_t(world_->nx() * world_->ny() * world_->nz());
+	cap_.world_nx = world_->nx();
+	cap_.world_nz = world_->nz();
+	cap_.heights = vox::heights_layout(world_->nx(), world_->nz()).total;
 	cap_.refs = uint32_t(int64_t(c.get("refs", 0)));
 	cap_.bricks = uint32_t(int64_t(c.get("bricks", 0)));
 	cap_.leaves = uint32_t(int64_t(c.get("leaves", 0)));

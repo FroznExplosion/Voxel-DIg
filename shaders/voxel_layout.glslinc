@@ -29,8 +29,22 @@ layout(set = VOXEL_SET, binding = 2, std430) restrict readonly buffer Bricks { u
 layout(set = VOXEL_SET, binding = 3, std430) restrict readonly buffer LeafMasks { uvec2 leaf_masks[]; };
 layout(set = VOXEL_SET, binding = 4, std430) restrict readonly buffer LeafData { uint leaf_data[]; };
 layout(set = VOXEL_SET, binding = 5, std430) restrict readonly buffer Payload { uint payload[]; };
+// Column max-height pyramid (gpu_layout.h buffer 6): 4 levels, cells 16 << 2L voxels wide.
+layout(set = VOXEL_SET, binding = 6, std430) restrict readonly buffer Heights { uint heights[]; };
 
-// 64-bit masks as uvec2 {lo, hi} with bitCount (Handoff-Phase0.md 4.4; int64 is spike 5).
+// 64-bit masks as uvec2 {lo, hi} with bitCount (Handoff-Phase0.md 4.4). USE_INT64 (spike 5,
+// MarchExperiments.md bit 4) does the same with 64-bit integers.
+#ifdef USE_INT64
+// (VoxelRenderer inserts `#extension GL_ARB_gpu_shader_int64 : require` after #version.)
+bool mask_bit(uvec2 m, uint i) {
+	return ((packUint2x32(m) >> i) & uint64_t(1)) != uint64_t(0);
+}
+
+uint popc_below(uvec2 m, uint i) {
+	uvec2 v = unpackUint2x32(packUint2x32(m) & ((uint64_t(1) << i) - uint64_t(1)));
+	return uint(bitCount(v.x) + bitCount(v.y));
+}
+#else
 bool mask_bit(uvec2 m, uint i) {
 	return (((i < 32u) ? (m.x >> i) : (m.y >> (i - 32u))) & 1u) != 0u;
 }
@@ -41,6 +55,7 @@ uint popc_below(uvec2 m, uint i) {
 	}
 	return uint(bitCount(m.x)) + uint(bitCount(m.y & ((1u << (i - 32u)) - 1u)));
 }
+#endif
 
 uint child_index(uvec3 c) {
 	return c.x | (c.y << 2u) | (c.z << 4u);

@@ -44,7 +44,13 @@
 //                  bytes voxels                    (one palette index per solid voxel of each
 //                                                   non-uniform leaf, popcount order; or 3 bytes per
 //                                                   voxel - RGB565 lo, hi, material - when DIRECT)
-//                A leaf's first voxel is at byte (data_base * 4 + leaf_data). Voxel v of a leaf with
+//                A leaf's first voxel is at byte (data_base * 4 + leaf_data).
+//   6 heights    uint per column cell of a 4-level max-height pyramid (the column height skip,
+//                MarchExperiments.md bit 1): level L cells are (16 << 2L) voxels wide in x and z
+//                (16, 64, 256, 1024). Level 0 is (nx*4) x (nz*4) cells, each level is the previous
+//                divided by 4, rounded up; levels are stored one after another, row-major (x fastest).
+//                A cell holds the height (voxels, exclusive) above which its column is empty, at brick
+//                granularity (conservative). heights_layout() gives the sizes and offsets. Voxel v of a leaf with
 //                occupancy m is at byte offset popcount(m & ((1 << v) - 1)) (x3 when DIRECT).
 #pragma once
 
@@ -70,11 +76,35 @@ enum GpuBuffer : uint8_t {
 	BUF_LEAF_MASKS = 3,
 	BUF_LEAF_DATA = 4,
 	BUF_PAYLOAD = 5,
-	BUF_COUNT = 6,
+	BUF_HEIGHTS = 6,
+	BUF_COUNT = 7,
 };
 
 // Bytes per element of each buffer.
-constexpr uint32_t GPU_ELEM_BYTES[BUF_COUNT] = { 16, 4, 32, 8, 4, 4 };
+constexpr uint32_t GPU_ELEM_BYTES[BUF_COUNT] = { 16, 4, 32, 8, 4, 4, 4 };
+
+constexpr int HEIGHT_LEVELS = 4;
+struct HeightsLayout {
+	int w[HEIGHT_LEVELS], h[HEIGHT_LEVELS];  // cells per level in x and z
+	uint32_t off[HEIGHT_LEVELS];
+	uint32_t total;
+};
+// Sizes and offsets of the heights pyramid for a world of nx x nz sectors (shader: same math).
+inline HeightsLayout heights_layout(int nx, int nz) {
+	HeightsLayout l{};
+	int w = nx * 4, h = nz * 4;
+	uint32_t off = 0;
+	for (int i = 0; i < HEIGHT_LEVELS; ++i) {
+		l.w[i] = w;
+		l.h[i] = h;
+		l.off[i] = off;
+		off += uint32_t(w) * uint32_t(h);
+		w = (w + 3) / 4;
+		h = (h + 3) / 4;
+	}
+	l.total = off;
+	return l;
+}
 
 using Value = uint32_t;
 

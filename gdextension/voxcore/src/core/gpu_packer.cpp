@@ -84,6 +84,7 @@ uint64_t GpuCapacity::bytes(GpuBuffer b) const {
 		case BUF_LEAF_MASKS: return uint64_t(leaves) * GPU_ELEM_BYTES[b];
 		case BUF_LEAF_DATA: return uint64_t(leaves) * GPU_ELEM_BYTES[b];
 		case BUF_PAYLOAD: return uint64_t(payload) * GPU_ELEM_BYTES[b];
+		case BUF_HEIGHTS: return uint64_t(heights) * GPU_ELEM_BYTES[b];
 		default: return 0;
 	}
 }
@@ -140,6 +141,13 @@ GpuPacker::GpuPacker(const GpuCapacity &cap) :
 		cap_(cap), refs_(cap.refs), leaves_(cap.leaves), payload_(cap.payload) {
 	brick_allocs_.assign(cap.bricks, BrickAlloc());
 	slot_state_.assign(cap.sector_slots, -1);
+	if (cap.world_nx > 0 && cap.world_nz > 0) {
+		hl_ = heights_layout(cap.world_nx, cap.world_nz);
+		if (cap.heights >= hl_.total) {
+			heights_.assign(hl_.total, 0);
+			column_dirty_.assign(size_t(cap.world_nx) * cap.world_nz, 0);
+		}
+	}
 }
 
 void GpuPacker::end_frame() {
@@ -234,6 +242,13 @@ size_t GpuPacker::pack(World &w, size_t byte_cap, UploadBatch &out) {
 	while (out.total_bytes - start < byte_cap && w.pop_dirty_slot(slot, bits)) {
 		const uint32_t t = w.top(slot);
 		out.sectors++;
+		{
+			const uint32_t col = (slot % uint32_t(w.nx())) + uint32_t(w.nx()) * (slot / uint32_t(w.nx() * w.ny()));
+			if (col < column_dirty_.size() && !column_dirty_[col]) {
+				column_dirty_[col] = 1;
+				dirty_columns_.push_back(col);
+			}
+		}
 		if (t == 0 || (t & UNIFORM_FLAG)) {
 			release_slot(slot);
 			const uint32_t node[4] = { 0, 0, 0, t };
@@ -297,7 +312,76 @@ size_t GpuPacker::pack(World &w, size_t byte_cap, UploadBatch &out) {
 		const uint32_t node[4] = { uint32_t(s.brick_mask), uint32_t(s.brick_mask >> 32), st.refs_off, SECTOR_HAS_BRICKS };
 		emit(out, BUF_SECTORS, slot, node, 4);
 	}
+	update_heights(w, out);
 	return out.total_bytes - start;
+}
+
+void GpuPacker::update_heights(const World &w, UploadBatch &out) {
+	if (dirty_columns_.empty() || heights_.empty()) {
+		return;
+	}
+	const int nx = w.nx(), ny = w.ny();
+	auto brick_column_height = [&](int bx, int bz) -> uint32_t {
+		const int sx = bx >> 2, sz = bz >> 2;
+		for (int sy = ny - 1; sy >= 0; --sy) {
+			const uint32_t t = w.top(w.top_slot(sx, sy, sz));
+			if (t == 0) {
+				continue;
+			}
+			if (t & UNIFORM_FLAG) {
+				return uint32_t(sy + 1) * SECTOR_VOX;
+			}
+			const Sector &s = w.sector(t - 1);
+			for (int by = 3; by >= 0; --by) {
+				if (s.brick_mask & bit64(child_index(bx & 3, by, bz & 3))) {
+					return uint32_t(sy * 4 + by + 1) * BRICK_VOX;
+				}
+			}
+		}
+		return 0;
+	};
+	auto cell = [&](int level, int x, int z) -> uint32_t & { return heights_[hl_.off[level] + uint32_t(z) * hl_.w[level] + x]; };
+	// Which cells of each level changed, to recompute bottom-up and emit.
+	std::vector<uint32_t> touched[HEIGHT_LEVELS];
+	for (uint32_t col : dirty_columns_) {
+		column_dirty_[col] = 0;
+		const int sx = int(col % uint32_t(nx)), sz = int(col / uint32_t(nx));
+		uint32_t m = 0;
+		for (int dz = 0; dz < 4; ++dz) {
+			for (int dx = 0; dx < 4; ++dx) {
+				const uint32_t hgt = brick_column_height(sx * 4 + dx, sz * 4 + dz);
+				cell(0, sx * 4 + dx, sz * 4 + dz) = hgt;
+				m = std::max(m, hgt);
+			}
+			emit(out, BUF_HEIGHTS, hl_.off[0] + uint32_t(sz * 4 + dz) * hl_.w[0] + sx * 4, &cell(0, sx * 4, sz * 4 + dz), 4);
+		}
+		cell(1, sx, sz) = m;
+		touched[1].push_back(uint32_t(sz) * hl_.w[1] + sx);
+	}
+	dirty_columns_.clear();
+	for (int level = 1; level < HEIGHT_LEVELS; ++level) {
+		std::sort(touched[level].begin(), touched[level].end());
+		touched[level].erase(std::unique(touched[level].begin(), touched[level].end()), touched[level].end());
+		for (uint32_t i : touched[level]) {
+			const int x = int(i % uint32_t(hl_.w[level])), z = int(i / uint32_t(hl_.w[level]));
+			if (level > 1) {
+				uint32_t m = 0;
+				for (int dz = 0; dz < 4; ++dz) {
+					for (int dx = 0; dx < 4; ++dx) {
+						const int cx = x * 4 + dx, cz = z * 4 + dz;
+						if (cx < hl_.w[level - 1] && cz < hl_.h[level - 1]) {
+							m = std::max(m, cell(level - 1, cx, cz));
+						}
+					}
+				}
+				cell(level, x, z) = m;
+			}
+			emit(out, BUF_HEIGHTS, hl_.off[level] + i, &cell(level, x, z), 1);
+			if (level + 1 < HEIGHT_LEVELS) {
+				touched[level + 1].push_back(uint32_t(z / 4) * hl_.w[level + 1] + x / 4);
+			}
+		}
+	}
 }
 
 GpuPacker::Stats GpuPacker::stats() const {

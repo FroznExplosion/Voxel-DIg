@@ -64,7 +64,7 @@ struct MarchPush {
 	float ground_color[4];
 	int32_t size[2];
 	uint32_t frame;
-	uint32_t pad;
+	uint32_t flags;
 };
 static_assert(sizeof(MarchPush) == 112, "push constant layout");
 
@@ -104,6 +104,10 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_step_cap"), &VoxelRenderer::get_step_cap);
 	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &VoxelRenderer::set_debug_view);
 	ClassDB::bind_method(D_METHOD("get_debug_view"), &VoxelRenderer::get_debug_view);
+	ClassDB::bind_method(D_METHOD("set_march_flags", "flags"), &VoxelRenderer::set_march_flags);
+	ClassDB::bind_method(D_METHOD("get_march_flags"), &VoxelRenderer::get_march_flags);
+	ClassDB::bind_method(D_METHOD("set_lod_distance", "metres"), &VoxelRenderer::set_lod_distance);
+	ClassDB::bind_method(D_METHOD("get_lod_distance"), &VoxelRenderer::get_lod_distance);
 	ClassDB::bind_method(D_METHOD("set_gather_stats", "on"), &VoxelRenderer::set_gather_stats);
 	ClassDB::bind_method(D_METHOD("get_gather_stats"), &VoxelRenderer::get_gather_stats);
 	ClassDB::bind_method(D_METHOD("set_lighting", "sun_dir", "sun_color", "sky_color", "ground_color"), &VoxelRenderer::set_lighting);
@@ -124,7 +128,7 @@ void VoxelRenderer::_notification(int p_what) {
 		return;
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_ }) {
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
@@ -168,15 +172,25 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["rays"] = int64_t(rays_);
 	d["hits"] = int64_t(hits_);
 	d["motion_px_avg"] = motion_px_avg_;
+	d["group_max_avg"] = group_max_avg_;
 	d["steps_avg"] = rays_ ? double(steps_sum_) / double(rays_) : 0.0;
 	d["steps_max"] = int64_t(steps_max_);
 	d["internal_size"] = internal_size_;
 	d["gpu_pool_bytes"] = int64_t(cap_.total_bytes());
+	d["int64_available"] = march64_pipeline_.is_valid();
 	return d;
 }
 
-RID VoxelRenderer::compile(const String &path, const String &name) {
-	const String src = load_source(path);
+RID VoxelRenderer::compile(const String &path, const String &name, const String &defines) {
+	String src = load_source(path);
+	if (!defines.is_empty()) {
+		// After the #version line: defines and extensions must come before any code.
+		const int v = src.find("#version");
+		const int eol = v >= 0 ? src.find("\n", v) : -1;
+		if (eol > 0) {
+			src = src.substr(0, eol + 1) + defines + src.substr(eol + 1);
+		}
+	}
 	if (src.is_empty()) {
 		return RID();
 	}
@@ -239,7 +253,11 @@ bool VoxelRenderer::ensure_init() {
 		return false;
 	}
 	march_pipeline_ = rd_->compute_pipeline_create(march_shader_);
-	stats_buf_ = rd_->storage_buffer_create(32);
+	march64_shader_ = compile("res://shaders/voxel_march.glsl", "VoxelMarch64", "#extension GL_ARB_gpu_shader_int64 : require\n#define USE_INT64\n");
+	if (march64_shader_.is_valid()) {
+		march64_pipeline_ = rd_->compute_pipeline_create(march64_shader_);
+	}
+	stats_buf_ = rd_->storage_buffer_create(32);  // 7 uints used
 	init_done_ = true;
 	return true;
 }
@@ -366,16 +384,17 @@ void VoxelRenderer::read_timestamps() {
 
 void VoxelRenderer::on_stats(const PackedByteArray &data) {
 	stats_in_flight_ = false;
-	if (data.size() < 20) {
+	if (data.size() < 28) {
 		return;
 	}
-	uint32_t v[5];
-	std::memcpy(v, data.ptr(), 20);
+	uint32_t v[7];
+	std::memcpy(v, data.ptr(), 28);
 	std::lock_guard<std::mutex> lock(stats_mutex_);
 	steps_sum_ = v[0];
 	steps_max_ = v[1];
 	rays_ = v[2];
 	hits_ = v[3];
+	group_max_avg_ = v[6] ? double(v[5]) / double(v[6]) : 0.0;
 	motion_px_avg_ = v[3] ? double(v[4]) / 16.0 / double(v[3]) : 0.0;
 }
 
@@ -440,6 +459,11 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	pc.size[0] = size.x;
 	pc.size[1] = size.y;
 	pc.frame = frame_++;
+	const int mflags = march_flags_;
+	pc.flags = uint32_t(mflags) & ~16u;  // bit 16 picks the int64 pipeline instead
+	pc.sky_color[3] = lod_distance_ / std::max(1e-6f, w->get_voxel_size());
+	const bool use64 = (mflags & 16) && march64_pipeline_.is_valid();
+	const RID shader = use64 ? march64_shader_ : march_shader_;
 	PackedByteArray push;
 	push.resize(sizeof(MarchPush));
 	std::memcpy(push.ptrw(), &pc, sizeof(MarchPush));
@@ -455,8 +479,8 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	for (int b = 0; b < vox::BUF_COUNT; ++b) {
 		world_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
 	}
-	const RID set0 = UniformSetCacheRD::get_cache(march_shader_, 0, frame_uniforms);
-	const RID set1 = UniformSetCacheRD::get_cache(march_shader_, 1, world_uniforms);
+	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, frame_uniforms);
+	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 
 	if (stats && !stats_in_flight_) {
 		rd_->buffer_clear(stats_buf_, 0, 32);
@@ -464,7 +488,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	const uint32_t tiles = uint32_t((size.x + 7) / 8) * uint32_t((size.y + 7) / 8);
 	rd_->capture_timestamp("VoxelMarch begin");
 	const int64_t cl = rd_->compute_list_begin();
-	rd_->compute_list_bind_compute_pipeline(cl, march_pipeline_);
+	rd_->compute_list_bind_compute_pipeline(cl, use64 ? march64_pipeline_ : march_pipeline_);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_bind_uniform_set(cl, set1, 1);
 	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
