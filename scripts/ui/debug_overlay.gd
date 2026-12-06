@@ -1,0 +1,80 @@
+class_name DebugOverlay
+extends CanvasLayer
+
+## The F1 overlay (Handoff-Phase0.md 4.5): fps, GPU frame ms, primary-march ms, average and max
+## steps per ray, voxel memory. While it is shown the renderer gathers step statistics (a small
+## async copy, never a wait). F2 cycles the debug view, F3 the upscaler, F4 the step cap: in memory
+## only, never saved.
+
+var scene: Node  ## the VoxelScene
+var _label: Label
+var _accum := 0.0
+
+
+func _ready() -> void:
+	layer = 100
+	_label = Label.new()
+	_label.position = Vector2(8, 8)
+	_label.add_theme_font_size_override("font_size", 14)
+	_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	_label.add_theme_constant_override("outline_size", 4)
+	add_child(_label)
+	visible = false
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo:
+		return
+	match k.keycode:
+		KEY_F1:
+			visible = not visible
+			scene.renderer.set_gather_stats(visible or scene.measuring)
+		KEY_F2:
+			_cycle(&"debug_view")
+		KEY_F3:
+			_cycle(&"upscaler")
+		KEY_F4:
+			var caps := [64, 128, 256, 512, 1024]
+			var i := caps.find(Settings.get_value(&"step_cap"))
+			Settings.set_value(&"step_cap", caps[(i + 1) % caps.size()])
+
+
+func _cycle(id: StringName) -> void:
+	for def in Settings.all_defs():
+		if def["id"] == id:
+			Settings.set_value(id, (int(Settings.get_value(id)) + 1) % (def["options"] as Array).size())
+
+
+func _process(delta: float) -> void:
+	if not visible:
+		return
+	_accum += delta
+	if _accum < 0.25:
+		return
+	_accum = 0.0
+	_label.text = text()
+
+
+func text() -> String:
+	var vp := get_viewport().get_viewport_rid()
+	var r: Dictionary = scene.renderer.get_stats()
+	var w: Dictionary = scene.world.get_stats()
+	var view_names: Array = Settings.DEFS[3]["options"]
+	var up_names: Array = Settings.DEFS[1]["options"]
+	var lines := [
+		"%d fps   frame cpu %.2f ms   gpu %.2f ms" % [Engine.get_frames_per_second(),
+				RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu(),
+				RenderingServer.viewport_get_measured_render_time_gpu(vp)],
+		"primary march %.2f ms   composite %.2f ms   callback cpu %.3f ms" % [r.march_gpu_ms, r.composite_gpu_ms, r.callback_cpu_ms],
+		"steps per ray: avg %.1f  max %d  (cap %d)   hits %.0f%%" % [r.steps_avg, r.steps_max, Settings.get_value(&"step_cap"),
+				100.0 * r.hits / max(1, r.rays)],
+		"voxel memory: GPU data %.0f MB (pools %.0f MB)   CPU %.0f MB   %.0f B/surface leaf" % [
+				w.packed_bytes / 1e6, w.get("gpu_pool_bytes", 0) / 1e6, w.heap_bytes / 1e6, w.bytes_per_surface_leaf],
+		"uploads: %d dirty sectors, %.1f KB last frame" % [w.dirty_sectors, r.upload_bytes / 1024.0],
+		"internal %s  scale %.2f  %s   view %s   [F2 view  F3 upscaler  F4 step cap]" % [r.internal_size,
+				Settings.get_value(&"render_scale"), up_names[Settings.get_value(&"upscaler")], view_names[Settings.get_value(&"debug_view")]],
+		"camera %s" % [scene.camera.global_position.snapped(Vector3(0.1, 0.1, 0.1))],
+	]
+	return "\n".join(lines)

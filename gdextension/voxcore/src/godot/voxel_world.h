@@ -52,6 +52,8 @@ public:
 
 	// The Phase 0 test world (core/test_world.cpp). Returns milliseconds taken.
 	double generate_test_world(int seed, int threads);
+	// Landmarks of the test world (voxels): building, quarry, spawn.
+	Dictionary get_test_world_info() const { return test_info_; }
 
 	Dictionary get_stats() const;
 
@@ -86,6 +88,7 @@ private:
 	uint64_t generation_ = 1;
 	uint64_t packed_total_ = 0;
 	double last_pack_ms_ = 0.0;
+	Dictionary test_info_;
 };
 
 } // namespace godot
