@@ -18,13 +18,13 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 
 | # | Feature | What it buys | Phase | Tier | Source |
 |---|---|---|---|---|---|
-| R1 | **Ray marching instead of meshes** | At most one voxel face shaded per pixel. Hidden voxels and faces are never touched. No remeshing, no mesh uploads | P0 | All | Teardown; the video; brickcity's measured mesh-upload stalls |
-| R2 | **Sparse 64-tree** (sector 64³ → brick 16³ → leaf 4³), popcount child addressing | Fewer steps than octrees or brickmaps, compact nodes | P0 | All | [dubiousconst282](https://dubiousconst282.github.io/2024/10/03/voxel-ray-tracing/) |
-| R3 | **Masks stored apart from payload**: rays read bits only, colour fetched once at the hit | Cache-friendly traversal, cheap secondary rays | P0 | All | Teardown's 1-bit shadow volume |
-| R4 | **Uniform nodes** (all air or all one material = one value) | Solid ground costs nothing. Memory follows surface | P0 | All | Common practice; Voxagon 3D bitmaps |
-| R5 | **Step cap per ray** with a fog or sky fallback | Bounded worst case at grazing angles | P0 | All | — |
-| R6 | **8×8 thread tiles in Morton order** | Ray coherence, fewer divergent warps | P0 | All | — |
-| R7 | **Render scale + FSR2 upscale**, with voxel **depth and motion vectors** written into Godot's buffers | 2–2.5× fewer rays at near-native look. Stable under TAA | P0 | All (scale varies) | Godot FSR2; brickcity's FSR 2.2 option |
+| R1 | **Ray marching instead of meshes** | At most one voxel face shaded per pixel. Hidden voxels and faces are never touched. No remeshing, no mesh uploads | P0, **Built** (0dc04c3) | All | Teardown; the video; brickcity's measured mesh-upload stalls |
+| R2 | **Sparse 64-tree** (sector 64³ → brick 16³ → leaf 4³), popcount child addressing | Fewer steps than octrees or brickmaps, compact nodes | P0, **Built** (0dc04c3) | All | [dubiousconst282](https://dubiousconst282.github.io/2024/10/03/voxel-ray-tracing/) |
+| R3 | **Masks stored apart from payload**: rays read bits only, colour fetched once at the hit | Cache-friendly traversal, cheap secondary rays | P0, **Built** (0dc04c3) | All | Teardown's 1-bit shadow volume |
+| R4 | **Uniform nodes** (all air or all one material = one value) | Solid ground costs nothing. Memory follows surface | P0, **Built** (0dc04c3): sector, brick and leaf uniform nodes, plus a per-brick fill mask | All | Common practice; Voxagon 3D bitmaps |
+| R5 | **Step cap per ray** with a fog or sky fallback | Bounded worst case at grazing angles | P0, **Built** (0dc04c3): default cap 256, sky fallback | All | — |
+| R6 | **8×8 thread tiles in Morton order** | Ray coherence, fewer divergent warps | P0, **Built** (0dc04c3) | All | — |
+| R7 | **Render scale + FSR2 upscale**, with voxel **depth and motion vectors** written into Godot's buffers | 2–2.5× fewer rays at near-native look. Stable under TAA | P0, **Built** (0dc04c3): FSR2 at 0.67; depth and velocity via the composite pass (Status.md spikes 1-2) | All (scale varies) | Godot FSR2; brickcity's FSR 2.2 option |
 | R8 | **Per-column max-height skip** for primary, shadow and AO rays | Video: ~half the steps; the worst case went from 20 to 56 fps in grass | P1 | All | The video |
 | R9 | **Beam pre-pass**: march at 1/8 resolution for a conservative start depth per tile | Primary rays skip the empty space above terrain | P1 | All | [ESVO, Laine & Karras](https://research.nvidia.com/sites/default/files/publications/laine2010tr1_paper.pdf) |
 | R10 | **Clipmap LOD rings**: the voxel size doubles where a voxel reaches about 1 px. Every ring is about 1024 voxels across | Each doubling of view distance costs one ring (5–10 MB). About 13 km at 720p with ten rings | P1 | Rings: 7 / 8 / 9 / 10 | The video; [NVIDIA 3D clipmaps](https://cgvr.cs.uni-bremen.de/theses/finishedtheses/VoxelConeTracing/S4552-rt-voxel-based-global-illumination-gpus.pdf) |
@@ -45,12 +45,12 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 
 | # | Feature | What it buys | Phase | Tier | Source |
 |---|---|---|---|---|---|
-| D1 | **1 byte per solid voxel**: a palette index into the brick's palette (RGB565 + material). Direct 3-byte mode on palette overflow | Billions of voxels in feasible memory. Every voxel keeps its colour | P0 | All | [Dolonius et al.](https://www.cse.chalmers.se/~uffe/dolonius2017i3d.pdf) (why colour dominates) |
-| D2 | **Dirty-brick upload ring**: coalesced per frame, with a byte cap | No upload spikes during big collapses | P0 | All | Brickcity's per-tick budgets |
-| D3 | **CPU-authoritative world, no GPU read-backs during play** | No stalls, and the separate render thread stays possible | P0 | All | Brickcity CLAUDE.md |
-| D4 | **Never wait on a worker during play.** Poll `is_task_completed` | No main-thread blocks | P0 | All | Brickcity CLAUDE.md |
-| D5 | **No Godot node per object or piece.** Flat C++ arrays, its own Jolt world | Brickcity measured 8–42 ms ticks from node and body creation | P0 | All | Brickcity EngineChoice.md |
-| D6 | **Per-tick millisecond budgets** for edits, uploads, generation, solves | A tick may run out of time and finish next tick | P0 | All | Brickcity |
+| D1 | **1 byte per solid voxel**: a palette index into the brick's palette (RGB565 + material). Direct 3-byte mode on palette overflow | Billions of voxels in feasible memory. Every voxel keeps its colour | P0, **Built** (0dc04c3) | All | [Dolonius et al.](https://www.cse.chalmers.se/~uffe/dolonius2017i3d.pdf) (why colour dominates) |
+| D2 | **Dirty-brick upload ring**: coalesced per frame, with a byte cap | No upload spikes during big collapses | P0, **Built** (0dc04c3): coalesced per frame, byte cap 2 MB in play | All | Brickcity's per-tick budgets |
+| D3 | **CPU-authoritative world, no GPU read-backs during play** | No stalls, and the separate render thread stays possible | P0, **Built** (0dc04c3) | All | Brickcity CLAUDE.md |
+| D4 | **Never wait on a worker during play.** Poll `is_task_completed` | No main-thread blocks | P0, rule followed (no workers run during play yet; generation threads join at load) | All | Brickcity CLAUDE.md |
+| D5 | **No Godot node per object or piece.** Flat C++ arrays, its own Jolt world | Brickcity measured 8–42 ms ticks from node and body creation | P0, **Built** (0dc04c3): voxels are rows in C++ arrays; own Jolt world compiled in (jolt_probe) | All | Brickcity EngineChoice.md |
+| D6 | **Per-tick millisecond budgets** for edits, uploads, generation, solves | A tick may run out of time and finish next tick | P0, **partly built** (0dc04c3): uploads are byte-capped per frame; millisecond budgets for edits come with P2's edit tools | All | Brickcity |
 | D7 | **Bit-parallel mask operations** (64 voxels per instruction), including a **bit-parallel flood fill** for islands | Island detection and edits many times faster than per-voxel loops | P2–P3a | All | — |
 | D8 | **Sparse side layers** for damage, fluid, fire, moisture | Zero cost where inactive | P2+ | All | Brickcity `BrickFluid` |
 | D9 | **Edit store as compressed sector deltas** over the deterministic generator | Small saves. Edits can be re-applied at any LOD | P2 | All | — |
@@ -82,7 +82,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 
 | # | Feature | What it adds | Phase | Tier | Source |
 |---|---|---|---|---|---|
-| V1 | **Per-voxel palette colour + hashed per-material variation** (±4–8% value) | Grain and speckle with no memory cost | P0–P1 | All | Teardown look |
+| V1 | **Per-voxel palette colour + hashed per-material variation** (±4–8% value) | Grain and speckle with no memory cost | P0–P1, **Built** in P0 (0dc04c3): ±3–8% by material in the march shader | All | Teardown look |
 | V2 | **Exposed-colour downsampling + per-material occupancy threshold** for far rings | Far terrain keeps its true colours. Thin things (poles, trunks) survive LOD | P1 | All | The video's "balls on sticks" |
 | V3 | **Physically based sky + aerial perspective** (LUT-based) | Scale and depth in far views. Hides LOD. Day and night colour for free | P1 | All | [Hillaire 2020](https://diglib.eg.org/handle/10.1111/cgf14050) |
 | V4 | **Height fog** | Valleys and atmosphere | P1 | All | — |
