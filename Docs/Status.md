@@ -3,12 +3,36 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
-## 2026-12-06
+## 2026-12-06: Phase 0 (foundations) built
 
-Nothing is built yet. Planning is complete:
-- the design is [SystemDesign.md](SystemDesign.md),
-- the feature catalogue is [PerfAndVisuals.md](PerfAndVisuals.md),
-- Phase 0 is handed off in [Handoff-Phase0.md](Handoff-Phase0.md).
+### What runs
+
+- **Build:** Godot 4.6.2 Forward+ (Vulkan) shell, `voxcore` C++20 GDExtension built with
+  `python -m SCons` from `gdextension/voxcore` (godot-cpp pinned to brickcity's 9ae37ac; JoltPhysics
+  v5.7.0 compiled in, objects in `gdextension/voxcore/build/`). AVX2 is on (the Z1 Extreme is Zen 4).
+- **Core world** (`src/core`, no Godot headers): sparse 64-tree, sector 64^3 -> brick 16^3 -> leaf
+  4^3 -> 5 cm voxel, 64-bit masks, popcount-packed children, uniform sectors / bricks / leaves, a
+  per-brick fill mask (full leaves of the brick's main value cost nothing), 1-byte palette indices
+  with a per-brick palette (RGB565 + material) and a direct 3-byte mode past 256 entries, masks kept
+  apart from payload. get / set, fill and carve with box and sphere, dirty-brick tracking, memory
+  accounting. The GPU layout is in `src/core/gpu_layout.h`, mirrored in `shaders/voxel_layout.glslinc`.
+- **Upload ring:** `GpuPacker` turns dirty sectors into coalesced byte ranges of six fixed-size GPU
+  pools (size-class allocators, deferred frees), byte-capped per frame (64 MB while loading, 2 MB
+  in play); the renderer applies them with `buffer_update` at its next frame. No read-backs.
+- **Renderer:** `VoxelRenderer`, a C++ `CompositorEffect` at `POST_OPAQUE`: primary march compute
+  (8x8 Morton tiles, top grid -> sector -> brick -> leaf -> voxel with `uvec2` masks, step cap with
+  sky fallback) writing colour, device depth, normal and velocity; a raster composite into Godot's
+  colour + velocity + depth. Shading: sun N.L + sky/ground ambient + hashed per-material variation.
+  Debug views: shaded, step heat map, normals, depth, albedo, motion.
+- **Test scene** (`scenes/main.tscn`): the 256 x 51.2 x 256 m test world at 5 cm (noise hills,
+  grass / dirt / six rock strata, a stepped quarry showing the strata, a hollow brick building with
+  floors, door and windows, five concrete columns up to 45 m), a free-fly camera (right mouse looks,
+  WASD/QE, Shift fast), a Godot test cube half sunk in the ground, the F1 overlay (F2 debug view,
+  F3 upscaler, F4 step cap), and the settings scaffold (render scale, upscaler, step cap, debug view;
+  tests run on defaults and never save).
+- **Probes:** headless `jolt_probe` (3 checks), `world_probe` (24), `edit_timing_probe` (3), all
+  passing in the main folder; windowed `render_spike_probe` (9) and `gpu_caps_probe` (9), passing.
+  Measurement pass: `res://scenes/main.tscn -- --bench` (tools/shots/bench_pass.gd).
 
 ## Phase 0 spike answers
 
@@ -26,5 +50,61 @@ Answered 2026-12-06 on the Legion Go (Z1 Extreme, AMD driver 32.0.23044.19, Vulk
 
 ## Measurements
 
-None yet. Each one records the machine, the preset, editor closed (yes or no), peak temperature
-and throttling, and other runs going.
+### Phase 0 gate, 2026-12-06 11:05-11:06 (commit 0dc04c3)
+
+Legion Go (Z1 Extreme), Low preset: 1280 x 800 window, render scale 0.67 (internal 857 x 536),
+FSR2, step cap 256, vsync on. **Editor closed.** Machine warm (a warm-up run just before), 73 C
+average, **peak 85.1 C, not held back** (heat_sum.py 11:05-11:06: no 99 C sample, passive 100 %, no
+throttle reason). Other runs: none at the start; another chat's headless brickcity probe started near
+the end. The numbers match two earlier runs that day within 1 %, so they are taken as reliable.
+Free RAM never under 4.1 GB. Each shot: 60 warm-up frames, then 180 measured.
+
+| Shot | Primary march GPU ms (mean / max) | GPU frame ms (mean / max) | Steps per ray (avg / max) | Rays that hit |
+|---|---|---|---|---|
+| spawn (3 m up, toward the building) | 5.74 / 5.93 | 9.24 / 9.53 | 38.5 / 256 | 73 % |
+| building (corner view, 3 m up) | 5.76 / 5.97 | 9.15 / 9.51 | 38.0 / 256 | 58 % |
+| quarry (looking down into it) | 4.68 / 4.90 | 8.22 / 8.86 | 28.9 / 256 | 100 % |
+| grazing (1.7 m up, across the whole world) | 7.57 / 7.84 | 10.90 / 11.33 | 51.8 / 256 | 52 % |
+| overview (45 m up, over the world) | 7.77 / 8.33 | 10.99 / 11.76 | 49.8 / 256 | 53 % |
+
+Frame time is vsync-bound at 16.67 ms in every shot (worst frame 23 ms). The composite pass takes
+0.1-0.4 ms GPU; the renderer callback 0.08 ms CPU.
+
+**Voxel memory (test world):** 2.90 M surface leaves; the GPU encoding is **227.5 MB** (78.5 bytes
+per surface leaf, against the design's estimate of ~48); GPU pools allocated 367 MB (headroom 1.3 and
+size-class rounding); the CPU world holds 298 MB. 239 k mixed bricks, 1.50 M uniform bricks, 12.0 M
+non-empty leaves of which 9.0 M are full one-value leaves. No direct-mode bricks.
+
+**Load:** generation 2.3 s on all threads, upload 228 MB in 1.6 s (64 MB per frame), ready 3.9 s.
+
+**CPU edit cost** (`edit_timing_probe`, headless, another chat's headless probes running, so
+unreliable): carving a 100k-voxel sphere at the surface takes 0.56-0.68 ms; packing its dirty bricks
+for upload 0.05-0.09 ms (~31 KB).
+
+### Known limitations
+
+- **The primary march is over its budget:** 4.7-7.8 ms against SystemDesign.md 5's 2.5 ms. Rays
+  over open terrain spend 40-50 steps on average and grazing rays reach the 256-step cap and fall back
+  to the sky colour (small sky-coloured specks along the far ridge line in the grazing shot). Phase 1 brings what is
+  designed to cut this: the beam pre-pass (R9), the column max-height skip (R8) and the LOD rings
+  (R10). An int64-mask variant of the march is untested for speed.
+- Memory per surface leaf is 78.5 B, not ~48 B: leaf entries are 12 bytes (mask + data) and many
+  surface leaves are half full (32 payload bytes). Candidates: smaller leaf data (16-bit offsets),
+  sharing palettes between bricks.
+- **No shadows or AO on voxels;** voxels do not receive Godot's shadows and Godot meshes are not
+  shadowed by voxels (the cube's shadow shows on nothing). Planned: SystemDesign.md 5 passes 6-7.
+- Lighting constants (sky and ground ambient) are set by the scene, not taken from the Environment.
+- Perspective cameras only have been tested (the ray set-up supports orthographic in principle).
+- Shaders are compiled at runtime from `res://shaders/` (a `.gdignore` keeps the editor from
+  importing them): an exported build must include them as non-resource files. A shader error shows
+  as `VoxelRenderer: shader compile failed` and nothing is drawn.
+- `VoxelWorld.set_voxel` re-encodes a whole brick (~10 us); fine for tools and probes, not for
+  per-voxel loops (use fill_box / fill_sphere, which work brick by brick).
+- The world is a fixed grid of sectors (80 x 16 x 80 for the test world); the top grid has no
+  toroidal addressing yet (Phase 1's rings).
+- GPU pools are sized once from the world (`auto_gpu_capacity`); a brick that does not fit shows
+  magenta and counts in `gpu_overflows`. Growing them means new buffers and a full re-upload.
+- Step statistics and GPU timestamps for the overlay come from an async copy and RenderingDevice
+  timestamps of an earlier frame: they lag one or two frames.
+- Each worktree's first build recompiles godot-cpp (~1,000 files) through the junction: SCons keeps
+  its signatures per checkout. It does not break anything; it costs a few minutes once.
