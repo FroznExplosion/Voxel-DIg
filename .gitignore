@@ -9,6 +9,7 @@ gdextension/**/*.obj
 gdextension/**/*.os
 gdextension/**/*.o
 gdextension/**/.sconsign.dblite
+gdextension/voxcore/build/
 addons/*/bin/*.dll
 addons/*/bin/*.so
 addons/*/bin/*.dylib

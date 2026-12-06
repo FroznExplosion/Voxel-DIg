@@ -1,0 +1,77 @@
+#!/usr/bin/env python
+"""
+SConstruct for the voxcore GDExtension (adapted from brickcity's gdextension/brick/SConstruct).
+
+Output goes to: ../../addons/voxcore/bin/
+
+Build (SCons is pip-installed and not on PATH on this machine), from this folder:
+    python -m SCons                      (template_debug, what the editor and probes load)
+    python -m SCons target=template_release
+
+The library is built per checkout and never committed. A worktree links the main folder's built
+godot-cpp through a junction (CLAUDE.md, "Worktrees and the godot-cpp junction").
+"""
+import os
+import re
+
+env = SConscript("godot-cpp/SConstruct")
+
+# Never modify the environment godot-cpp's own objects were built with: they would be rebuilt (and a
+# worktree reaches them through a junction into the main folder). Everything below is on a copy.
+env = env.Clone()
+
+msvc = env["platform"] == "windows" and not env.get("use_mingw", False)
+
+# C++20 for our code and Jolt (godot-cpp itself stays at its C++17).
+if msvc:
+    env["CXXFLAGS"] = [f for f in env["CXXFLAGS"] if not str(f).startswith("/std:")]
+    env.Append(CXXFLAGS=["/std:c++20"])
+    # The Legion Go's Z1 Extreme is Zen 4: AVX2, FMA, POPCNT, LZCNT. Jolt picks its SIMD paths
+    # from these; std::popcount becomes one instruction.
+    env.Append(CCFLAGS=["/arch:AVX2"])
+else:
+    env["CXXFLAGS"] = [f for f in env["CXXFLAGS"] if not str(f).startswith("-std=")]
+    env.Append(CXXFLAGS=["-std=c++20"])
+    env.Append(CCFLAGS=["-mavx2", "-mfma", "-mbmi", "-mlzcnt", "-mpopcnt", "-mf16c"])
+
+# `pdb=yes`: debug symbols beside the DLL (as brickcity), so a crash names the function and line.
+if ARGUMENTS.get("pdb", "no") == "yes":
+    if msvc:
+        env.Append(CCFLAGS=["/Z7"], LINKFLAGS=["/DEBUG:FULL"])
+    else:
+        env.Append(CCFLAGS=["-g"])
+
+# --- JoltPhysics: our own Jolt world, separate from Godot's built-in Jolt (which extensions cannot
+# extend). Compiled from source into this library. Objects go to build/ (per checkout), never into
+# the submodule's tree.
+jolt_root = "thirdparty/JoltPhysics"
+env.Append(CPPPATH=[jolt_root])
+
+
+def jolt_sources():
+    """The core source list from Jolt.cmake, before its optional parts (object stream, compute)."""
+    text = open(os.path.join(jolt_root, "Jolt", "Jolt.cmake"), encoding="utf-8").read()
+    core = text.split("if (ENABLE_OBJECT_STREAM)")[0]
+    return sorted(set(re.findall(r"\$\{JOLT_PHYSICS_ROOT\}/([A-Za-z0-9_/]+\.cpp)", core)))
+
+
+env.VariantDir("build/jolt", os.path.join(jolt_root, "Jolt"), duplicate=0)
+jolt_env = env.Clone()
+if msvc:
+    jolt_env.Append(CCFLAGS=["/w"])  # third-party warnings are not ours to fix
+jolt_objects = [jolt_env.SharedObject("build/jolt/" + f) for f in jolt_sources()]
+
+# --- Our sources. src/core has NO Godot headers (CLAUDE.md, "Where code goes").
+env.Append(CPPPATH=["src/"])
+env.VariantDir("build/src", "src", duplicate=0)
+our_sources = Glob("build/src/core/*.cpp") + Glob("build/src/godot/*.cpp")
+if msvc:
+    env.Append(CCFLAGS=["/W3"])
+
+output_dir = "../../addons/voxcore/bin"
+library = env.SharedLibrary(
+    "{}/libvoxcore{}{}".format(output_dir, env["suffix"], env["SHLIBSUFFIX"]),
+    source=our_sources + jolt_objects,
+)
+
+Default(library)
