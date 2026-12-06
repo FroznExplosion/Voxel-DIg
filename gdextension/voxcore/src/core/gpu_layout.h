@@ -25,12 +25,19 @@
 //                refs are at refs[refs_base + popcount(...)]. Slot index = x + nx * (y + ny * z) of
 //                the sector coordinate (top_slot()).
 //   1 refs       uint per non-empty brick of a sector: UNIFORM_FLAG|value, or a brick slot.
-//   2 bricks     uvec4 per BRICK SLOT {leaf_mask.lo, leaf_mask.hi, leaf_base, data_base}
-//                leaf_base indexes leaf_masks and leaf_data (same index). data_base indexes payload
-//                (in uints) and has DIRECT_FLAG (bit 31) set for a brick in direct (overflow) mode.
-//   3 leaf_masks uvec2 per non-empty leaf: the 64-bit occupancy of its 4^3 voxels.
-//   4 leaf_data  uint per non-empty leaf: UNIFORM_FLAG|value (a full leaf of one value), or the byte
-//                offset of the leaf's voxels from the start of the brick's data block.
+//   2 bricks     2 x uvec4 per BRICK SLOT (32 bytes):
+//                  [2s]   {leaf_mask.lo, leaf_mask.hi, leaf_base, data_base}
+//                  [2s+1] {fill_mask.lo, fill_mask.hi, fill_value, 0}
+//                leaf_mask: which of the 64 leaves are non-empty. fill_mask (a subset): the leaves
+//                that are full of the brick's FILL VALUE (its most common full-leaf value); they
+//                have no leaf entry at all - a ray hits them at leaf level. The other non-empty
+//                leaves have entries at leaf_base + popcount((leaf_mask & ~fill_mask) below i).
+//                data_base indexes payload (in uints) and has DIRECT_FLAG (bit 31) set for a brick
+//                in direct (overflow) mode.
+//   3 leaf_masks uvec2 per stored leaf: the 64-bit occupancy of its 4^3 voxels.
+//   4 leaf_data  uint per stored leaf: UNIFORM_FLAG|value (a full leaf of one value other than the
+//                fill value), or the byte offset of the leaf's voxels from the start of the brick's
+//                data block.
 //   5 payload    the brick data blocks, packed in uints. A block at data_base (in uints) is
 //                  uint  palette_count
 //                  uint  palette[palette_count]   (values)
@@ -67,7 +74,7 @@ enum GpuBuffer : uint8_t {
 };
 
 // Bytes per element of each buffer.
-constexpr uint32_t GPU_ELEM_BYTES[BUF_COUNT] = { 16, 4, 16, 8, 4, 4 };
+constexpr uint32_t GPU_ELEM_BYTES[BUF_COUNT] = { 16, 4, 32, 8, 4, 4 };
 
 using Value = uint32_t;
 

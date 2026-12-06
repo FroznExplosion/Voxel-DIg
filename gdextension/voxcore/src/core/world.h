@@ -28,8 +28,10 @@ constexpr int dense_index(int x, int y, int z) { return x + BRICK_VOX * (y + BRI
 
 // One brick in its GPU encoding (gpu_layout.h, buffers 2-5).
 struct Brick {
-	uint64_t leaf_mask = 0;
-	std::vector<uint64_t> leaf_occ;   // per non-empty leaf, popcount order
+	uint64_t leaf_mask = 0;           // non-empty leaves
+	uint64_t fill_mask = 0;           // leaves full of fill_value: no entry (subset of leaf_mask)
+	Value fill_value = 0;
+	std::vector<uint64_t> leaf_occ;   // per stored leaf (leaf_mask & ~fill_mask), popcount order
 	std::vector<uint32_t> leaf_data;  // UNIFORM_FLAG|value, or byte offset into `voxels`
 	std::vector<uint32_t> palette;    // values (empty when direct)
 	std::vector<uint8_t> voxels;      // palette indices, or 3 bytes per voxel when direct
@@ -39,6 +41,7 @@ struct Brick {
 	size_t heap_bytes() const;  // capacity actually held
 	// Uints this brick's data block takes in the payload buffer (gpu_layout.h, buffer 5).
 	uint32_t block_uints() const { return 1u + uint32_t(palette.size()) + uint32_t((voxels.size() + 3) / 4); }
+	uint64_t stored_mask() const { return leaf_mask & ~fill_mask; }
 };
 
 struct Sector {
@@ -60,7 +63,8 @@ struct WorldStats {
 	uint64_t bricks_uniform = 0;    // uniform refs inside mixed sectors
 	uint64_t bricks_direct = 0;     // in overflow (3-byte) mode
 	uint64_t leaves = 0;            // non-empty leaves in mixed bricks
-	uint64_t leaves_uniform = 0;    // full leaves of one value (no payload)
+	uint64_t leaves_uniform = 0;    // full leaves of one value (no payload), fill leaves included
+	uint64_t leaves_fill = 0;       // full leaves of their brick's fill value (no entry at all)
 	uint64_t leaves_surface = 0;    // the rest: partly filled or several values
 	uint64_t solid_voxels_payload = 0;
 	uint64_t palette_entries = 0;
