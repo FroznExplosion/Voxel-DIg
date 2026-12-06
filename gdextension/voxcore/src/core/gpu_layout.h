@@ -49,8 +49,8 @@
 //                MarchExperiments.md bit 1): level L cells are (16 << 2L) voxels wide in x and z
 //                (16, 64, 256, 1024). Level 0 is (nx*4) x (nz*4) cells, each level is the previous
 //                divided by 4, rounded up; levels are stored one after another, row-major (x fastest).
-//                A cell holds the height (voxels, exclusive) above which its column is empty, at brick
-//                granularity (conservative). heights_layout() gives the sizes and offsets. Voxel v of a leaf with
+//                A cell holds the height (voxels, exclusive) above which its column is empty, exact to
+//                the voxel (the top occupied row of the column's highest brick). heights_layout() gives the sizes and offsets. Voxel v of a leaf with
 //                occupancy m is at byte offset popcount(m & ((1 << v) - 1)) (x3 when DIRECT).
 #pragma once
 

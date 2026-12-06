@@ -14,6 +14,7 @@
 #include <godot_cpp/variant/vector3.hpp>
 
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -46,7 +47,8 @@ public:
 	void set_debug_view(int v) { debug_view_ = v; }
 	int get_debug_view() const { return debug_view_; }
 	// MarchExperiments.md switches: 1 exposed faces only, 2 column height skip, 4 leaf/brick LOD,
-	// 8 row-major threads, 16 int64 masks (a second pipeline), 32 node cache.
+	// 8 row-major threads, 16 int64 masks (a second pipeline), 32 node cache, 64 specialised
+	// pipelines (switches, debug view and stats compiled in; one compile per combination).
 	void set_march_flags(int v) { march_flags_ = v; }
 	int get_march_flags() const { return march_flags_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
@@ -78,6 +80,12 @@ private:
 	bool init_done_ = false, init_failed_ = false;
 	RID march_shader_, march_pipeline_;
 	RID march64_shader_, march64_pipeline_;  // USE_INT64 variant
+	// Specialised march pipelines (switch S = 64), by key flags | debug_view << 8 | stats << 12.
+	struct MarchVariant {
+		RID shader, pipeline;
+	};
+	std::map<uint32_t, MarchVariant> variants_;
+	const MarchVariant *variant(uint32_t flags, int debug_view, bool stats);
 	RID comp_shader_, comp_pipeline_;
 	int64_t comp_fb_format_ = -1;
 	RID bufs_[vox::BUF_COUNT];
