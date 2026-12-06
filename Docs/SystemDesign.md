@@ -330,6 +330,11 @@ voxel pixels.
 
 Every setting is a runtime switch, so tests run on the defaults, as in brickcity.
 
+**Lighting is always player-selectable (user decision, 2026-12-06).** Every lighting feature (sun
+shadows, AO, GI, volumetrics, and any real ray-traced lighting) is an in-game option with an Off or
+cheap setting, not only a preset. Ray-traced lighting is expected to be too expensive for most
+machines: it is opt-in, off on Low and Medium by default, and the game must look right without it.
+
 ---
 
 ## 12. Roadmap, in the order chosen

@@ -19,7 +19,9 @@ const DEFS := [
 		"doc": "Viewport.Scaling3DMode: 0 bilinear, 1 FSR1, 2 FSR2."},
 	{"id": &"step_cap", "default": 256, "min": 16, "max": 2048,
 		"doc": "Most march steps per ray; past it the ray returns the sky colour (R5)."},
-	{"id": &"debug_view", "default": 0, "options": ["Shaded", "Steps", "Normals", "Depth", "Albedo"],
+	{"id": &"far_lod", "default": 0, "options": ["Off", "On"],
+		"doc": "Past ~40 m a non-empty 20 cm leaf (past ~160 m an 80 cm brick) is drawn as one block: faster, slightly chunkier far away (MarchExperiments.md, switch L)."},
+	{"id": &"debug_view", "default": 0, "options": ["Shaded", "Steps", "Normals", "Depth", "Albedo", "Motion"],
 		"doc": "The voxel renderer's output: shaded, step-count heat map, normals, linear depth, albedo."},
 ]
 

@@ -25,7 +25,8 @@ layout(r32f, set = 0, binding = 2) uniform restrict writeonly image2D out_depth;
 layout(rgba8, set = 0, binding = 3) uniform restrict writeonly image2D out_normal;
 layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_velocity;
 // Debug statistics: [0] sum of steps, [1] max steps, [2] rays, [3] hits,
-// [4] sum over hits of the motion vector length in 1/16 internal pixels.
+// [4] sum over hits of the motion vector length in 1/16 internal pixels,
+// [5] sum over workgroups of the group's max steps (a wave runs as long as its slowest ray), [6] groups.
 layout(set = 0, binding = 5, std430) restrict buffer Stats { uint stats[]; };
 
 #define VOXEL_SET 1
@@ -36,11 +37,11 @@ layout(push_constant, std430) uniform Params {
 	vec4 origin;         // world position of voxel corner (0,0,0) in metres; w = voxel size
 	vec4 sun_dir;        // towards the sun; w = step cap
 	vec4 sun_color;      // w = 1 to gather stats, else 0
-	vec4 sky_color;      // ambient from above
+	vec4 sky_color;      // ambient from above; w = leaf LOD distance in voxels (FLAG_LOD)
 	vec4 ground_color;   // ambient from below
 	ivec2 size;          // internal resolution
 	uint frame;
-	uint pad;
+	uint flags;          // MarchExperiments.md switches (FLAG_*)
 } pc;
 
 #define DEBUG_SHADED 0
@@ -94,8 +95,16 @@ vec3 heat(float t) {
 	return mix(c[i], c[i + 1], x - float(i));
 }
 
+// MarchExperiments.md: switches in pc.flags.
+#define FLAG_EXPOSED 1u   // hits only where a ray crosses from air into solid
+#define FLAG_COLUMN 2u    // column max-height skip (heights pyramid)
+#define FLAG_LOD 4u       // non-empty leaf (and further, brick) counts as a hit past a distance
+#define FLAG_ROWMAJOR 8u  // threads row-major in the 8x8 tile instead of Morton order
+#define FLAG_CACHE 32u    // keep the current sector and brick nodes between steps
+
 struct Hit {
 	bool hit;
+	bool inside;  // FLAG_EXPOSED gave up skipping solid: the camera is deep in the ground
 	uint value;
 	ivec3 cell;
 	int axis;
@@ -103,14 +112,42 @@ struct Hit {
 	uint steps;
 };
 
+// Height (voxels, exclusive) above which the column cell of `level` holding (x, z) is empty.
+uint column_height(int level, ivec2 xz) {
+	ivec2 w = pc.grid.xz * 4;
+	uint off = 0u;
+	for (int l = 0; l < level; l++) {
+		off += uint(w.x * w.y);
+		w = (w + 3) / 4;
+	}
+	ivec2 c = xz >> (4 + 2 * level);
+	return heights[off + uint(c.x + c.y * w.x)];
+}
+
+// A colour for a whole non-empty leaf seen from far away (FLAG_LOD): its uniform value, the brick's
+// fill value, or its first voxel.
+uint leaf_lod_value(uvec4 b, uvec4 f, uint li) {
+	if (mask_bit(f.xy, li)) {
+		return f.z;
+	}
+	uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
+	uvec2 m = leaf_masks[lidx];
+	uint vi = (m.x != 0u) ? uint(findLSB(m.x)) : 32u + uint(findLSB(m.y));
+	return fetch_voxel(b, lidx, m, vi);
+}
+
 // March in voxel units from o along d (normalised), from t0 to t1.
 Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 	Hit h;
 	h.hit = false;
+	h.inside = false;
 	h.value = 0u;
 	h.steps = 0u;
 	h.axis = entry_axis;
 	h.t = t0;
+	uint flags = pc.flags;
+	float lod_leaf = ((flags & FLAG_LOD) != 0u) ? pc.sky_color.w : 1e30;
+	float lod_brick = lod_leaf * 4.0;
 	ivec3 dims = pc.grid.xyz * 64;
 	vec3 inv_d = 1.0 / max(abs(d), vec3(1e-9)) * sign(d + vec3(1e-30));
 	ivec3 cell = clamp(ivec3(floor(o + d * t0)), ivec3(0), dims - 1);
@@ -118,64 +155,133 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 		// Entered through a face of the grid: snap that axis to the boundary cell.
 		cell[entry_axis] = d[entry_axis] > 0.0 ? 0 : dims[entry_axis] - 1;
 	}
+	// A ray that starts inside the grid may start inside solid: with FLAG_EXPOSED it skips solid
+	// until it reaches air, so only faces between air and solid are ever hit.
+	bool in_solid = (flags & FLAG_EXPOSED) != 0u && entry_axis < 0;
 	float t = t0;
+	bool cache = (flags & FLAG_CACHE) != 0u;
+	// Cached nodes (FLAG_CACHE): the sector and brick the last step was in.
+	ivec3 cur_sc = ivec3(-1);
+	uvec4 s = uvec4(0u);
+	ivec3 cur_bc = ivec3(-1);
+	uint r = 0u;
+	uvec4 b = uvec4(0u);
+	uvec4 f = uvec4(0u);
+	bool coarse = true;  // the last step left an empty sector or brick (or a column)
 	for (uint i = 0u; i < step_cap; i++) {
 		h.steps = i + 1u;
-		int size;
-		uint value = 0u;
-		ivec3 sc = cell >> 6;
-		uint slot = uint(sc.x + pc.grid.x * (sc.y + pc.grid.y * sc.z));
-		uvec4 s = sectors[slot];
-		if (s.w == 0u) {
-			size = 64;
-		} else if ((s.w & UNIFORM_FLAG) != 0u) {
-			value = s.w & VALUE_MASK;
-			size = 0;
-		} else {
-			uint bi = child_index(uvec3((cell >> 4) & 3));
-			if (!mask_bit(s.xy, bi)) {
-				size = 16;
+		vec3 lo;
+		vec3 hi;
+		bool skip_column = false;
+		if ((flags & FLAG_COLUMN) != 0u && !in_solid && coarse) {
+			for (int level = 3; level >= 0; level--) {
+				uint ch = column_height(level, cell.xz);
+				if (uint(cell.y) >= ch) {
+					int cs = 16 << (2 * level);
+					ivec2 c0 = (cell.xz / cs) * cs;
+					lo = vec3(float(c0.x), float(ch), float(c0.y));
+					hi = vec3(float(c0.x + cs), float(dims.y), float(c0.y + cs));
+					skip_column = true;
+					break;
+				}
+			}
+		}
+		if (!skip_column) {
+			int size;
+			int solid_size = 1;
+			uint value = 0u;
+			ivec3 sc = cell >> 6;
+			if (!cache || sc != cur_sc) {
+				uint slot = uint(sc.x + pc.grid.x * (sc.y + pc.grid.y * sc.z));
+				s = sectors[slot];
+				cur_sc = sc;
+				cur_bc = ivec3(-1);
+			}
+			if (s.w == 0u) {
+				size = 64;
+			} else if ((s.w & UNIFORM_FLAG) != 0u) {
+				value = s.w & VALUE_MASK;
+				size = 0;
+				solid_size = 64;
 			} else {
-				uint r = refs[s.z + popc_below(s.xy, bi)];
-				if ((r & UNIFORM_FLAG) != 0u) {
-					value = r & VALUE_MASK;
-					size = 0;
+				uint bi = child_index(uvec3((cell >> 4) & 3));
+				if (!mask_bit(s.xy, bi)) {
+					size = 16;
 				} else {
-					uvec4 b = bricks[2u * r];
-					uint li = child_index(uvec3((cell >> 2) & 3));
-					uvec4 f = bricks[2u * r + 1u];
-					if (!mask_bit(b.xy, li)) {
-						size = 4;
-					} else if (mask_bit(f.xy, li)) {
-						value = f.z;  // a full leaf of the brick's fill value: no entry
+					ivec3 bc = cell >> 4;
+					if (!cache || bc != cur_bc) {
+						r = refs[s.z + popc_below(s.xy, bi)];
+						if ((r & UNIFORM_FLAG) == 0u) {
+							b = bricks[2u * r];
+							f = bricks[2u * r + 1u];
+						}
+						cur_bc = bc;
+					}
+					if ((r & UNIFORM_FLAG) != 0u) {
+						value = r & VALUE_MASK;
 						size = 0;
+						solid_size = 16;
 					} else {
-						uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
-						uvec2 m = leaf_masks[lidx];
-						uint vi = child_index(uvec3(cell & 3));
-						if (!mask_bit(m, vi)) {
-							size = 1;
-						} else {
-							value = fetch_voxel(b, lidx, m, vi);
+						uint li = child_index(uvec3((cell >> 2) & 3));
+						if (t > lod_brick) {
+							// Far: the whole brick is one hit, coloured by its fill value or a leaf.
+							value = (f.z != 0u) ? f.z : leaf_lod_value(b, f, uint(findLSB(b.x != 0u ? b.x : b.y)) + (b.x != 0u ? 0u : 32u));
 							size = 0;
+							solid_size = 16;
+						} else if (!mask_bit(b.xy, li)) {
+							size = 4;
+						} else if (mask_bit(f.xy, li)) {
+							value = f.z;  // a full leaf of the brick's fill value: no entry
+							size = 0;
+							solid_size = 4;
+						} else if (t > lod_leaf) {
+							value = leaf_lod_value(b, f, li);
+							size = 0;
+							solid_size = 4;
+						} else {
+							uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
+							uvec2 m = leaf_masks[lidx];
+							uint vi = child_index(uvec3(cell & 3));
+							if (!mask_bit(m, vi)) {
+								size = 1;
+							} else {
+								value = fetch_voxel(b, lidx, m, vi);
+								size = 0;
+							}
 						}
 					}
 				}
 			}
-		}
-		if (size == 0) {
-			if (value != 0u) {
-				h.hit = true;
-				h.value = value;
-				h.cell = cell;
-				h.t = t;
-				return h;
+			if (size == 0) {
+				if (value == 0u) {
+					size = 1;  // uniform air (never stored, but safe)
+					in_solid = false;
+				} else if (in_solid && i < 32u) {
+					size = solid_size;  // still inside the ground: skip the solid node
+				} else if (in_solid) {
+					// Deep inside the ground: stop skipping (it would cost up to the step cap) and
+					// show the material here, darkened.
+					h.hit = true;
+					h.inside = true;
+					h.value = value;
+					h.cell = cell;
+					h.t = t;
+					return h;
+				} else {
+					h.hit = true;
+					h.value = value;
+					h.cell = cell;
+					h.t = t;
+					return h;
+				}
+			} else {
+				in_solid = false;
 			}
-			size = 1;  // uniform air (never stored, but safe)
+			coarse = size >= 16;
+			lo = vec3(cell & ~(size - 1));
+			hi = lo + float(size);
 		}
-		// Leave the aligned cube of `size` containing `cell` through its far face.
-		vec3 lo = vec3(cell & ~(size - 1));
-		vec3 hi = lo + float(size);
+		// Leave the box [lo, hi) containing `cell` through its far face.
 		vec3 tm = (mix(lo, hi, greaterThan(d, vec3(0.0))) - o) * inv_d;
 		int axis = (tm.x < tm.y) ? ((tm.x < tm.z) ? 0 : 2) : ((tm.y < tm.z) ? 1 : 2);
 		t = tm[axis];
@@ -207,7 +313,8 @@ void main() {
 
 	uint tiles_x = (uint(pc.size.x) + 7u) / 8u;
 	uvec2 tile = uvec2(gl_WorkGroupID.x % tiles_x, gl_WorkGroupID.x / tiles_x);
-	ivec2 px = ivec2(tile * 8u + morton_decode(lid));
+	uvec2 local = ((pc.flags & FLAG_ROWMAJOR) != 0u) ? uvec2(lid & 7u, lid >> 3u) : morton_decode(lid);
+	ivec2 px = ivec2(tile * 8u + local);
 	bool inside = px.x < pc.size.x && px.y < pc.size.y;
 	uint step_cap = uint(pc.sun_dir.w);
 	int debug_view = pc.grid.w;
@@ -253,6 +360,7 @@ void main() {
 		vec2 motion = vec2(0.0);
 		Hit h;
 		h.hit = false;
+		h.inside = false;
 		h.steps = 0u;
 		if (t_enter < t_exit) {
 			h = march(o, rd, t_enter, t_exit, step_cap, entry_axis);
@@ -282,6 +390,9 @@ void main() {
 			float ndl = max(dot(n, normalize(pc.sun_dir.xyz)), 0.0);
 			vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, n.y * 0.5 + 0.5);
 			color = vec4(albedo * (pc.sun_color.rgb * ndl + ambient), 1.0);
+			if (h.inside) {
+				color.rgb = albedo * 0.12;
+			}
 			normal_out = vec4(n * 0.5 + 0.5, 1.0);
 
 			if (debug_view == DEBUG_NORMALS) {
@@ -326,6 +437,8 @@ void main() {
 			atomicAdd(stats[2], uint(min(pc.size.x - int(tile.x * 8u), 8) * min(pc.size.y - int(tile.y * 8u), 8)));
 			atomicAdd(stats[3], s_hits);
 			atomicAdd(stats[4], s_motion);
+			atomicAdd(stats[5], s_max);
+			atomicAdd(stats[6], 1u);
 		}
 	}
 }

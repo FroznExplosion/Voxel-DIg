@@ -45,6 +45,12 @@ public:
 	int get_step_cap() const { return step_cap_; }
 	void set_debug_view(int v) { debug_view_ = v; }
 	int get_debug_view() const { return debug_view_; }
+	// MarchExperiments.md switches: 1 exposed faces only, 2 column height skip, 4 leaf/brick LOD,
+	// 8 row-major threads, 16 int64 masks (a second pipeline), 32 node cache.
+	void set_march_flags(int v) { march_flags_ = v; }
+	int get_march_flags() const { return march_flags_; }
+	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
+	float get_lod_distance() const { return lod_distance_; }
 	void set_gather_stats(bool v) { gather_stats_ = v; }
 	bool get_gather_stats() const { return gather_stats_; }
 	void set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground);
@@ -60,6 +66,8 @@ private:
 	std::atomic<int> step_cap_{ 512 };
 	std::atomic<int> debug_view_{ 0 };
 	std::atomic<bool> gather_stats_{ false };
+	std::atomic<int> march_flags_{ 0 };
+	std::atomic<float> lod_distance_{ 40.0f };
 	Vector3 sun_dir_ = Vector3(0.4f, 0.8f, 0.3f);
 	Color sun_color_ = Color(1.0f, 0.95f, 0.85f);
 	Color sky_color_ = Color(0.38f, 0.46f, 0.6f);
@@ -69,6 +77,7 @@ private:
 	RenderingDevice *rd_ = nullptr;
 	bool init_done_ = false, init_failed_ = false;
 	RID march_shader_, march_pipeline_;
+	RID march64_shader_, march64_pipeline_;  // USE_INT64 variant
 	RID comp_shader_, comp_pipeline_;
 	int64_t comp_fb_format_ = -1;
 	RID bufs_[vox::BUF_COUNT];
@@ -86,7 +95,8 @@ private:
 	double march_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
 	uint64_t upload_bytes_ = 0, upload_ranges_ = 0, upload_total_ = 0;
 	uint64_t steps_sum_ = 0, steps_max_ = 0, rays_ = 0, hits_ = 0;
-	double motion_px_avg_ = 0.0;  // mean voxel motion vector length, internal pixels
+	double motion_px_avg_ = 0.0;
+	double group_max_avg_ = 0.0;  // mean over 8x8 tiles of the tile's slowest ray, in steps  // mean voxel motion vector length, internal pixels
 	Vector2i internal_size_;
 	String status_ = "not run";
 
@@ -97,7 +107,7 @@ private:
 	void free_images();
 	void read_timestamps();
 	void on_stats(const PackedByteArray &data);
-	RID compile(const String &path, const String &name);
+	RID compile(const String &path, const String &name, const String &defines = String());
 };
 
 } // namespace godot

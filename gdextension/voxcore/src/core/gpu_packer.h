@@ -43,10 +43,12 @@ private:
 
 struct GpuCapacity {
 	uint32_t sector_slots = 0;  // = the world's top-grid slots
+	int world_nx = 0, world_nz = 0;  // sectors, for the heights pyramid
 	uint32_t refs = 0;          // uints
 	uint32_t bricks = 0;        // brick slots
 	uint32_t leaves = 0;        // leaf masks and leaf data entries
 	uint32_t payload = 0;       // uints
+	uint32_t heights = 0;       // the heights pyramid (gpu_layout.h, buffer 6)
 	uint64_t bytes(GpuBuffer b) const;
 	uint64_t total_bytes() const;
 };
@@ -105,6 +107,13 @@ private:
 	std::vector<SectorState> states_;
 	std::vector<int32_t> free_states_;
 	uint64_t bricks_live_ = 0, overflows_ = 0;
+
+	// Column height pyramid (CPU copy; changed cells are emitted with the batch).
+	HeightsLayout hl_{};
+	std::vector<uint32_t> heights_;
+	std::vector<uint8_t> column_dirty_;  // per sector column
+	std::vector<uint32_t> dirty_columns_;
+	void update_heights(const World &w, UploadBatch &out);
 
 	void free_gpu_brick(uint32_t gslot);
 	uint32_t pack_brick(const Brick &b, UploadBatch &out);  // returns gpu slot or NONE

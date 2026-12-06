@@ -6,7 +6,13 @@ extends Node3D
 ## must occlude and be occluded by voxels), and the settings scaffold applied at runtime.
 ##
 ## Passes (flags after `--`): `--bench` runs the fixed camera shots of tools/shots/bench_pass.gd
-## and quits. A pass never saves settings.
+## and quits; `--sweep` compares march switches (tools/shots/march_sweep.gd). A pass never saves settings.
+
+## March switches always on (Docs/MarchExperiments.md, measured 2026-12-06): exposed faces only (1),
+## column height skip (2), node cache (32), int64 masks (16, used only if the device has them).
+## The far LOD (4) is the far_lod setting.
+const MARCH_FLAGS := 1 | 2 | 16 | 32
+const MARCH_FLAG_LOD := 4
 
 ## Upload byte cap per frame (D2): large while loading, small in play.
 const UPLOAD_CAP_LOADING := 64 << 20
@@ -59,11 +65,22 @@ func _ready() -> void:
 	for def in Settings.all_defs():
 		_on_setting(def["id"], Settings.get_value(def["id"]))
 
+	if "--sweep" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/march_sweep.gd")
 	if "--bench" in OS.get_cmdline_user_args():
-		var pass_script: GDScript = load("res://tools/shots/bench_pass.gd")
-		var p: Node = pass_script.new()
-		p.scene = self
-		add_child(p)
+		_start_pass("res://tools/shots/bench_pass.gd")
+
+
+## A pass that fails to load must not leave a window idling on the user's machine: quit.
+func _start_pass(path: String) -> void:
+	var script := load(path) as GDScript
+	if script == null or not script.can_instantiate():
+		push_error("pass %s failed to load" % path)
+		get_tree().quit(1)
+		return
+	var p: Node = script.new()
+	p.scene = self
+	add_child(p)
 
 
 ## Top of the ground (metres) at a world position, from the CPU world (no renderer read-back).
@@ -87,6 +104,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			renderer.set_step_cap(int(value))
 		&"debug_view":
 			renderer.set_debug_view(int(value))
+		&"far_lod":
+			renderer.set_march_flags(MARCH_FLAGS | (MARCH_FLAG_LOD if int(value) == 1 else 0))
 
 
 func _process(_delta: float) -> void:
