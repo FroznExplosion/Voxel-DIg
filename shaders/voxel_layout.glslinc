@@ -1,0 +1,73 @@
+// THE GPU BUFFER LAYOUT of the voxel world, GLSL side. The authority is
+// gdextension/voxcore/src/core/gpu_layout.h: read it there, change both together.
+//
+// sectors    uvec4 per top-grid slot {brick_mask.lo, brick_mask.hi, refs_base, state}
+//            state 0 empty, UNIFORM_FLAG|value uniform, SECTOR_HAS_BRICKS: refs at refs_base.
+// refs       uint per non-empty brick (popcount order): UNIFORM_FLAG|value, or a brick slot.
+// bricks     uvec4 per brick slot {leaf_mask.lo, leaf_mask.hi, leaf_base, data_base|DIRECT_FLAG}
+// leaf_masks uvec2 per non-empty leaf (index leaf_base + popcount).
+// leaf_data  uint per leaf: UNIFORM_FLAG|value, or byte offset of its voxels from the block start.
+// payload    blocks: uint palette_count, uint palette[], then voxel bytes (palette index, or
+//            3 bytes RGB565 lo, hi, material when DIRECT).
+// A value is RGB565 (bits 0..15) + material (16..23); 0 is air.
+// Child index in a 4^3 node: x | y << 2 | z << 4.
+
+#define UNIFORM_FLAG 0x80000000u
+#define DIRECT_FLAG 0x80000000u
+#define VALUE_MASK 0x00FFFFFFu
+#define SECTOR_HAS_BRICKS 1u
+
+#ifndef VOXEL_SET
+#define VOXEL_SET 1
+#endif
+
+layout(set = VOXEL_SET, binding = 0, std430) restrict readonly buffer Sectors { uvec4 sectors[]; };
+layout(set = VOXEL_SET, binding = 1, std430) restrict readonly buffer Refs { uint refs[]; };
+layout(set = VOXEL_SET, binding = 2, std430) restrict readonly buffer Bricks { uvec4 bricks[]; };
+layout(set = VOXEL_SET, binding = 3, std430) restrict readonly buffer LeafMasks { uvec2 leaf_masks[]; };
+layout(set = VOXEL_SET, binding = 4, std430) restrict readonly buffer LeafData { uint leaf_data[]; };
+layout(set = VOXEL_SET, binding = 5, std430) restrict readonly buffer Payload { uint payload[]; };
+
+// 64-bit masks as uvec2 {lo, hi} with bitCount (Handoff-Phase0.md 4.4; int64 is spike 5).
+bool mask_bit(uvec2 m, uint i) {
+	return (((i < 32u) ? (m.x >> i) : (m.y >> (i - 32u))) & 1u) != 0u;
+}
+
+uint popc_below(uvec2 m, uint i) {
+	if (i < 32u) {
+		return uint(bitCount(m.x & ((1u << i) - 1u)));
+	}
+	return uint(bitCount(m.x)) + uint(bitCount(m.y & ((1u << (i - 32u)) - 1u)));
+}
+
+uint child_index(uvec3 c) {
+	return c.x | (c.y << 2u) | (c.z << 4u);
+}
+
+uint payload_byte(uint byte_index) {
+	return (payload[byte_index >> 2u] >> ((byte_index & 3u) * 8u)) & 0xFFu;
+}
+
+// The value of voxel `vi` of leaf `lidx` (occupancy `m`) of brick `b`. The voxel must be set.
+uint fetch_voxel(uvec4 b, uint lidx, uvec2 m, uint vi) {
+	uint d = leaf_data[lidx];
+	if ((d & UNIFORM_FLAG) != 0u) {
+		return d & VALUE_MASK;
+	}
+	uint base = b.w & ~DIRECT_FLAG;
+	uint k = popc_below(m, vi);
+	uint at = base * 4u + d;
+	if ((b.w & DIRECT_FLAG) != 0u) {
+		at += 3u * k;
+		return payload_byte(at) | (payload_byte(at + 1u) << 8u) | (payload_byte(at + 2u) << 16u);
+	}
+	return payload[base + 1u + payload_byte(at + k)];
+}
+
+vec3 value_rgb(uint v) {
+	return vec3(float((v >> 11u) & 31u) / 31.0, float((v >> 5u) & 63u) / 63.0, float(v & 31u) / 31.0);
+}
+
+uint value_material(uint v) {
+	return (v >> 16u) & 0xFFu;
+}
