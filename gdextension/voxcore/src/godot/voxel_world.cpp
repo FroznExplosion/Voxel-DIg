@@ -35,6 +35,7 @@ void VoxelWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_brick", "brick_coord"), &VoxelWorld::debug_brick);
 	ClassDB::bind_method(D_METHOD("generate_test_world", "seed", "threads"), &VoxelWorld::generate_test_world);
 	ClassDB::bind_method(D_METHOD("get_stats"), &VoxelWorld::get_stats);
+	ClassDB::bind_method(D_METHOD("get_test_world_info"), &VoxelWorld::get_test_world_info);
 	ClassDB::bind_method(D_METHOD("set_gpu_capacity", "capacity"), &VoxelWorld::set_gpu_capacity);
 	ClassDB::bind_method(D_METHOD("get_gpu_capacity"), &VoxelWorld::get_gpu_capacity);
 	ClassDB::bind_method(D_METHOD("auto_gpu_capacity", "headroom"), &VoxelWorld::auto_gpu_capacity);
@@ -157,7 +158,15 @@ Dictionary VoxelWorld::debug_brick(Vector3i bc) const {
 double VoxelWorld::generate_test_world(int seed, int threads) {
 	create(Vector3i(vox::TEST_WORLD_NX, vox::TEST_WORLD_NY, vox::TEST_WORLD_NZ));
 	const auto t0 = std::chrono::steady_clock::now();
-	vox::generate_test_world(*world_, uint32_t(seed), std::max(1, threads));
+	const vox::TestWorldInfo info = vox::generate_test_world(*world_, uint32_t(seed), std::max(1, threads));
+	auto v = [](vox::IVec3 p) { return Vector3i(p.x, p.y, p.z); };
+	test_info_ = Dictionary();
+	test_info_["building_lo"] = v(info.building_lo);
+	test_info_["building_hi"] = v(info.building_hi);
+	test_info_["quarry_lo"] = v(info.quarry_lo);
+	test_info_["quarry_hi"] = v(info.quarry_hi);
+	test_info_["spawn"] = v(info.spawn);
+	test_info_["ground_at_spawn"] = info.ground_at_spawn;
 	return ms_since(t0);
 }
 
