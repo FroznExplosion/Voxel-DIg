@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Micro-Voxel Engine Plan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering design document for a small team, conclusion first, every source kept
+   IDEA a demolition contractor's site plan: layered build sheet, safety orange on concrete and white
+   PICTURE the engine stack drawn as three slabs (Godot shell, C++ core, GPU passes), plus a live ray-through-bricks diagram
+   COLOUR white ground, near-black ink, safety orange accent, steel blue support, concrete grey panels
+   TYPE Archivo 800 display + Inter text, JetBrains Mono only for API names
+   LAYOUT title and verdict figures across the top, stack diagram full width beneath; ranked tables per system below; phone stacks */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121416);--ink:light-dark(#15171a,#ebe8e3);--mut:light-dark(#5b5f66,#a3a7ad);--acc:light-dark(#d9480f,#ff7a45);--steel:light-dark(#1f5f8b,#7fb4dc);--pan:light-dark(#f3f1ee,#1b1e22);--rule:light-dark(#dedad3,#2d3136);--slab:light-dark(#15171a,#0a0b0c);--slabink:#ece9e4}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+a{color:var(--steel)}
+h1,h2,h3{font-family:Archivo,Inter,sans-serif;line-height:1.08;letter-spacing:-.02em;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,5vw,50px);font-weight:800}
+h2{font-size:clamp(24px,3vw,32px);font-weight:800;margin-bottom:10px}
+h3{font-size:19px;font-weight:600;margin:22px 0 8px}
+p{margin:0 0 12px;max-width:72ch}
+code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em;overflow-wrap:anywhere}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{border-top:10px solid var(--acc)}
+.lede{font-size:18px;max-width:68ch;margin-top:14px}
+.verd{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:14px;margin-top:24px}
+.verd div{border-top:3px solid var(--ink);padding-top:10px}
+.verd b{display:block;font:800 22px/1.15 Archivo,sans-serif;letter-spacing:-.01em}
+.verd span{color:var(--mut);font-size:15px}
+.verd div:first-child{border-color:var(--acc)}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-block:1px solid var(--rule);background:var(--bg);white-space:nowrap}
+nav.scroll a{flex:none;text-decoration:none;color:var(--ink);font-size:14px;padding:10px 12px;border-radius:6px;min-height:44px;display:inline-flex;align-items:center}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--pan);outline:2px solid var(--acc);outline-offset:-2px}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+.stack3{display:grid;gap:0;margin-top:26px}
+.slab{border-radius:10px;padding:16px 18px;display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:16px;align-items:start}
+.slab h3{margin:0 0 4px;font-size:18px}
+.slab p{font-size:14px;margin:0;color:inherit;opacity:.85}
+.s1{background:var(--pan);border:1px solid var(--rule)}
+.s2{background:color-mix(in srgb,var(--acc) 14%,var(--bg));border:2px solid var(--acc)}
+.s3{background:var(--slab);color:var(--slabink)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips span{font-size:14px;padding:6px 10px;border-radius:6px;background:var(--bg);border:1px solid var(--rule);color:var(--ink)}
+.s2 .chips span{border-color:color-mix(in srgb,var(--acc) 45%,var(--rule))}
+.s3 .chips span{background:#24272b;border-color:#3a3e44;color:var(--slabink)}
+.link{display:flex;gap:10px;align-items:center;padding:8px 0 8px 24px;font-size:14px;color:var(--mut)}
+.link::before{content:"";width:2px;height:26px;background:var(--acc);flex:none}
+.note{font-size:14px;color:var(--mut)}
+.sec{border-top:1px solid var(--rule)}
+.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:28px;align-items:start}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px;margin:10px 0 6px}
+th{text-align:left;font-weight:600;font-size:13px;color:var(--mut);border-bottom:2px solid var(--ink);padding:8px 10px 6px}
+td{border-bottom:1px solid var(--rule);padding:10px;vertical-align:top}
+td.n{font:800 20px/1 Archivo,sans-serif;color:var(--mut);width:40px}
+tr.best td.n{color:var(--acc)}
+tr.best td:nth-child(2) b{color:var(--acc)}
+.fit{display:flex;align-items:center;gap:8px;min-width:96px}
+.fit i{display:block;height:8px;background:var(--rule);border-radius:4px;flex:1}
+.fit i em{display:block;height:100%;border-radius:4px;background:var(--steel)}
+tr.best .fit i em{background:var(--acc)}
+.fit small{font-variant-numeric:tabular-nums;white-space:nowrap}
+.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fig{position:relative;min-height:340px;background:var(--pan);border-radius:10px;border:1px solid var(--rule)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;margin-top:10px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{width:12px;height:12px;border-radius:50%;display:inline-block}
+ul.tight{margin:6px 0 12px;padding-left:20px}
+ul.tight li{margin:4px 0;max-width:80ch}
+.lessons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:14px;margin-top:16px}
+.lessons div{background:var(--pan);border-radius:8px;padding:14px 16px}
+.lessons b{display:block;font-family:Archivo,sans-serif;font-size:17px;margin-bottom:4px}
+.lessons .t{font-size:13px;color:var(--mut)}
+.lessons .k{font:800 26px/1.1 Archivo,sans-serif;color:var(--acc);display:block;margin:6px 0 2px;white-space:nowrap}
+.res{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:10px 28px}
+.res h3{grid-column:1/-1;border-bottom:2px solid var(--ink);padding-bottom:6px}
+.res a{font-weight:600}
+.res p{font-size:15px;margin:0 0 10px}
+.tag{font-size:12px;padding:1px 7px;border-radius:4px;background:var(--pan);border:1px solid var(--rule);color:var(--mut);margin-left:6px;white-space:nowrap}
+.tag.c{border-color:var(--acc);color:var(--acc)}
+.calc{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:12px 0}
+label{font-size:14px;font-weight:600;display:grid;gap:4px}
+input,select{font:16px Inter,sans-serif;padding:10px;border:1px solid var(--mut);border-radius:6px;background:var(--bg);color:var(--ink);min-height:44px;width:100%}
+input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:1px}
+.bar{height:10px;background:var(--steel);border-radius:3px;min-width:2px}
+.phase{display:grid;grid-template-columns:minmax(0,140px) minmax(0,1fr);gap:14px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.phase b{font-family:Archivo,sans-serif;font-size:18px}
+.phase .wk{color:var(--mut);font-size:14px;display:block}
+.gate{font-size:14px;color:var(--acc);font-weight:600}
+.caveat{background:var(--pan);border-left:4px solid var(--steel);padding:12px 16px;border-radius:0 8px 8px 0;font-size:15px;max-width:none}
+footer{font-size:14px;color:var(--mut)}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.slab{grid-template-columns:minmax(0,1fr);gap:8px}.phase{grid-template-columns:minmax(0,1fr);gap:4px}table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:6.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6em;margin-inline-start:-6.5em;color:var(--mut);font-size:12px;white-space:normal}.stack td:empty{display:none}td.n{width:auto}}
+@media(prefers-reduced-motion:no-preference){#rayPath{stroke-dasharray:6 5;animation:march 1.6s linear infinite}@keyframes march{to{stroke-dashoffset:-22}}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band top">
+<div class="wrap">
+<h1>Micro-voxel destruction engine: research and build plan</h1>
+<p class="lede">The renderer you want is proven: Teardown ships it at 10&nbsp;cm, and the AI-built engine in the video reaches 2.5&nbsp;cm cubes, about 9&nbsp;billion of them, at 57+ fps. Build the engine as your own C++ library, draw voxels with compute-shader ray marching, and keep Godot only as the shell for player, UI and audio. Everything is 5&nbsp;cm voxels: dirt, water, buildings, and machines built as destructible voxel grids. Clipmap LOD rings carry the view out to kilometres on a Legion Go.</p>
+<div class="verd">
+<div><b>Rendering: feasible</b><span>Ray marching only touches visible voxels. Hidden cubes and faces cost nothing, with no separate culling pass.</span></div>
+<div><b>Stack: C++20 core + Godot shell</b><span>The core is engine-agnostic, written as a GDExtension. Rust works too. Bevy ranks lower.</span></div>
+<div><b>5&nbsp;cm voxels everywhere</b><span>Nothing is smooth. A sparse 64-tree stores one byte per voxel, and LOD rings double the voxel size with distance.</span></div>
+<div><b>Lighting: path tracing, cached per face</b><span>Start with Teardown-style shadows and AO, then add a per-voxel-face radiance cache.</span></div>
+</div>
+
+<div class="stack3" aria-label="Proposed engine architecture">
+<div class="slab s1"><div><h3>Godot 4.6+ shell</h3><p>GDScript or C#. Everything that isn't voxels.</p></div>
+<div class="chips"><span>Player controller logic</span><span>UI, menus, skill tree</span><span>Audio</span><span>Input</span><span>Animated characters and held tools (meshes)</span><span>Level scripting, economy</span><span>Save and load</span></div></div>
+<div class="link">Calls into the core: <code>carve()</code> <code>sweep_capsule()</code> <code>spawn_vehicle()</code> <code>pour()</code>. Results come back as transforms and events.</div>
+<div class="slab s2"><div><h3>voxcore: C++20 library</h3><p>Loaded through GDExtension. No Godot types inside, so the shell can be swapped.</p></div>
+<div class="chips"><span>World store: 64-tree + clipmap LOD rings</span><span>Edits and debris</span><span>Structure: islands + load graph</span><span>Physics: own Jolt + voxel box compounds</span><span>Machines as voxel grids</span><span>Granular voxel soil</span><span>Liquids</span><span>Streaming and job system</span></div></div>
+<div class="link">Uploads to the GPU: dirty bricks, body transforms and particle spawns, through a ring buffer.</div>
+<div class="slab s3"><div><h3>GPU passes</h3><p>SPIR-V compute dispatched on Godot's RenderingDevice in a CompositorEffect. The same shaders run on raw Vulkan later.</p></div>
+<div class="chips"><span>Primary ray march + depth</span><span>Shadow and AO rays</span><span>Face radiance cache</span><span>Ballistic debris particles</span><span>Water and sand kernels</span><span>Terrain generation</span><span>Streaming decode + feedback</span><span>Mips and column heights after edits</span><span>Denoise, TAA, upscale</span></div></div>
+</div>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#video">Video lessons</a><a href="#stack">Engine stack</a><a href="#data">World data</a><a href="#render">Rendering</a><a href="#light">Lighting</a><a href="#destroy">Destruction</a><a href="#struct">Structure</a><a href="#phys">Physics and vehicles</a><a href="#dig">Machinery and soil</a><a href="#liquid">Liquids</a><a href="#gpu">GPU compute</a><a href="#games">Games studied</a><a href="#code">Code and reading</a><a href="#budget">Budget</a><a href="#plan">Roadmap</a>
+</nav>
+
+<section class="band" id="video"><div class="wrap">
+<h2>The video shows that a few skip structures matter more than raw speed</h2>
+<p>From the transcript of “AI Wrote Its Own Voxel Engine in 2 Days” (Dec 5, 2026). The engine is about 14,000 lines, with no general-purpose engine underneath. The cost model to remember: <em>you pay per ray step, not per cube</em>. Every fix below either removes steps or removes per-voxel CPU work. The author also lists what was missing: an editor, animated characters and water. A Godot shell supplies the first two.</p>
+<div class="lessons" id="lessons"></div>
+</div></section>
+
+<section class="band sec" id="stack"><div class="wrap">
+<h2>Keep Godot as a shell; the engine is your own library</h2>
+<p>The video's reason to skip Godot, Unity and Unreal was that they turn cubes into triangles. That objection disappears when your compute shader draws the voxels and Godot only hosts it. Godot's <a href="https://docs.godotengine.org/en/4.5/tutorials/rendering/compositor.html">Compositor</a> lets you dispatch your own compute passes inside its Vulkan frame (Forward+ and Mobile renderers only). You write voxel depth there, so Godot's meshes, such as characters, hands and tools, depth-test correctly against the voxel world. The real limits come from the <a href="https://docs.godotengine.org/en/4.6/classes/class_renderingdevice.html">RenderingDevice</a> abstraction. Hardware ray tracing is only arriving with <a href="https://phoronix.com/news/godot-4.7-dev-1-vulkan-rt">Godot 4.7's Vulkan RT work</a>. You also don't get your own async-compute queue or full memory control. So write the core with no Godot types and its shaders as plain SPIR-V. If those limits bite, you replace the shell, not the engine.</p>
+<div id="t-stack"></div>
+<p class="note"><b>C++ or Rust?</b> The language matters less than GPU access. Both can reach Vulkan directly: C++ with volk and VMA, Rust with ash. C++ wins on reference code (BrickMap, NVIDIA papers, Teardown-style articles), on first-party <code>godot-cpp</code>, on native Jolt and on Tracy profiling. Rust is a fine choice if your team knows it, and <a href="https://godot-rust.github.io/docs/gdext/master/godot/classes/struct.RenderingDevice.html">godot-rust (gdext)</a> exposes RenderingDevice too. Bevy adds an ECS but routes rendering through wgpu, which hides some Vulkan features. You would bypass most of Bevy for the heavy systems anyway.</p>
+<p class="note"><b>The player controller in Godot</b> still needs your voxel collision. <code>CharacterBody3D</code> can't see the voxel world, so the shell's controller calls <code>voxcore.sweep_capsule()</code> and moves itself. The controller logic stays in GDScript; only the collision query runs in C++.</p>
+</div></section>
+
+<section class="band sec" id="data"><div class="wrap">
+<h2>Store the world as a sparse 64-tree with one byte per voxel; give every moving object its own grid</h2>
+<p>Every level has a 4³ fan-out with a 64-bit child mask: sector 64³ → brick 16³ → leaf 4³ → 5&nbsp;cm voxel. Children are packed and found by popcount. A solid voxel stores one byte, an index into its brick's palette of colour + material. Masks live apart from that payload, so shadow and AO rays read only bits. Nodes that are all air or all one material are stored as a single value, so solid ground costs almost nothing and memory follows surface area, not volume. Gustafsson's next engine uses a related idea: <a href="https://blog.voxagon.se/2024/12/29/year-summary.html">8×8×8 chunks tracked by a 3D bitmap</a>. The world gets a sparse brick grid. Vehicles, props and debris bodies each get a small grid with a transform.</p>
+<div id="t-data"></div>
+</div></section>
+
+<section class="band sec" id="render"><div class="wrap">
+<h2>Ray marching only touches visible voxels, so hidden cubes cost nothing</h2>
+<div class="two">
+<div>
+<p>Your idea of finding the visible cubes and then drawing them is already built into ray marching. Each pixel's ray stops at the first solid voxel, so voxels and faces behind it are never read. The axis of the last DDA step gives the face normal, so every hit is a true flat square with no triangles. Speed comes from skipping. A height map or column-height test skips whole columns while the ray is above the terrain. Brick occupancy skips empty 8³ boxes, and voxel bits are read only inside the brick that is hit.</p>
+<p>The diagram runs that march over a 2D slice of the world. The step count in its caption is computed live from the diagram.</p>
+<div class="legend"><span><i style="background:transparent;border:2px solid var(--acc)"></i>Column skipped (height map)</span><span><i style="background:var(--steel)"></i>Empty brick jumped</span><span><i style="background:var(--acc);width:8px;height:8px"></i>Voxel step in hit brick</span><span><i style="background:var(--ink)"></i>Hit</span></div>
+<p class="note" id="rayCap"></p>
+</div>
+<div class="fig" id="rayFig" style="min-height:360px"><svg id="raySvg" role="img" aria-label="Ray marching through a brick grid with height-map skips"></svg></div>
+</div>
+<div id="t-render"></div>
+<h3>Level of detail and the remaining tricks</h3>
+<ul class="tight">
+<li><b>LOD rings (clipmap).</b> As in the video, each ring has voxels twice as large as the ring inside it, starting where a voxel covers about one pixel: 5&nbsp;cm to 26&nbsp;m at 720p, 10&nbsp;cm to 51&nbsp;m, and so on to 25.6&nbsp;m voxels at 13&nbsp;km. Every ring is about 1024 voxels across, so each doubling of view distance adds one ring of a few MB. Rings are wrap-around grids: moving one sector regenerates one slab. Far rings come straight from the generator. Coarse voxels average only exposed children's colours.</li>
+<li><b>Mips per brick.</b> Teardown traces into mipmapped volumes, which act as an octree for skipping. Use the same mips for distant LOD and for cheap secondary rays.</li>
+<li><b>Coarse depth pre-pass.</b> March at 1/8 resolution to find conservative start distances, then start the full-resolution rays from there.</li>
+<li><b>Hi-Z occlusion</b> for box-rasterised dynamic objects, as in <a href="https://arxiv.org/abs/2505.02017v1">Aokana</a>.</li>
+<li><b>Upscale and TAA.</b> Trace at 67–77% resolution and reconstruct. Secondary rays can run at half resolution.</li>
+</ul>
+</div></section>
+
+<section class="band sec" id="light"><div class="wrap">
+<h2>Path-traced lighting is possible; cache it per voxel face to keep it cheap</h2>
+<p>Teardown uses no global illumination, only ray-traced AO, soft shadows and specular occlusion. Gustafsson's new prototype is a <a href="https://blog.voxagon.se/2024/12/29/year-summary.html">full path tracer using hardware RT with intersection shaders</a>, and John Lin reported noiseless path tracing at 60&nbsp;fps HD. Cubes have one big advantage here. Every surface is a discrete face, which makes a natural key for a world-space light cache. Destroying a voxel simply evicts its six faces from the cache.</p>
+<div id="t-light"></div>
+</div></section>
+
+<section class="band sec" id="destroy"><div class="wrap">
+<h2>Edit in brick jobs, upload only dirty bricks, and take falling voxels out of the world</h2>
+<p>The CPU owns the voxel truth, because physics and structure need it. An edit is a CSG operation (sphere, box, capsule, or another body's grid) applied as one job per touched brick. Each job updates the occupancy bits, marks the brick dirty and emits the removed voxels as debris. Each frame uploads only dirty bricks through a staging ring with a fixed byte budget. Log edits deterministically: Teardown syncs multiplayer destruction <a href="https://80.lv/articles/teardown-developer-breaks-down-multiplayer-and-voxel-destruction-tech">through determinism, not voxel data</a>.</p>
+<div id="t-destroy"></div>
+</div></section>
+
+<section class="band sec" id="struct"><div class="wrap">
+<h2>Detect islands first, add stress second, and run both off the main thread</h2>
+<p>Collapse has two layers. Connectivity asks whether a piece still reaches the ground. Load asks whether it can carry its own weight. Ship connectivity first: it is what Teardown players feel most. Then add a coarse load graph so long spans and gutted floors fail believably.</p>
+<div id="t-struct"></div>
+<p class="note">For incremental connectivity, see the <a href="https://legalian.github.io/voxel/2018/03/19/voxel-continuity-algorithm.html">voxel continuity algorithm</a> write-up and union-find labelling. Bound the flood fill: once a fill touches an anchored brick, that whole region is supported and the search stops early.</p>
+</div></section>
+
+<section class="band sec" id="phys"><div class="wrap">
+<h2>Use Jolt for bodies, vehicles and joints; write the voxel collision yourself</h2>
+<p>A movable voxel grid is a rigid body that carries its own dense volume or small brickmap. It is drawn by rasterising its oriented box and marching inside it in object space. A carve on a body runs the same island split as the world, so a car can be cut in half. Contacts come from sampling the surface voxels of body A against the occupancy or distance field of body B. That is the particle method from <a href="https://developer.nvidia.com/gpugems/GPUGems3/gpugems3_ch29.html">GPU Gems 3, chapter 29</a>, and the approach Teardown uses on the CPU.</p>
+<div id="t-phys"></div>
+</div></section>
+
+<section class="band sec" id="dig"><div class="wrap">
+<h2>Heavy machinery: voxel-grid machines, a bucket that carves voxels, and soil that settles as cubes</h2>
+<p>Every machine part (chassis, boom, arm, bucket, blade, wheels, tracks) is its own 5&nbsp;cm voxel grid, destructible like the terrain. Jolt bodies are built from greedy box compounds of each part’s voxels. Wheels use cylinder casts with suspension, so 5&nbsp;cm steps feel like gravel. Hydraulics are motors with force limits, so a bucket stalls in rock. Terrain voxels inside the bucket are carved into its contents: a count plus a colour and material mix, drawn as a voxel pile filling the bucket, which keeps volume exact. Dumping turns the pile into debris voxels that fly on the GPU, land, and settle under a cube automaton. Each material’s slide distance sets its angle of repose.</p>
+<div id="t-dig"></div>
+<p class="caveat">Do Dirt Town and Zirtola's Dirt Digger use SDF terrain? Unconfirmed: neither developer has published how its dirt works. Both describe a smooth, volume-conserving surface that settles at a slope, which fits an SDF or density grid but also a layered height field plus particles. To tell from their footage, dig under a ledge: if the overhang holds, it is a volumetric field; if it slumps into a column at once, it is a height field. Claybook (2018) shows a fully SDF world ray traced at 60 fps on consoles.</p>
+</div></section>
+
+<section class="band sec" id="liquid"><div class="wrap">
+<h2>Water as volume-conserving 5 cm voxels that sleep when calm</h2>
+<p>Plan liquids into the data layout from day one, and share the kernel with soil: both move fill between cells, with different rules. Every brick gets an optional fluid payload, so water knows where the solids are by reading the same occupancy bits. Store water as integer amounts so volume is conserved exactly. Each tick moves water down, then levels it with neighbours, then lets a cell overfill slightly under pressure, which lets U-bends and siphons rise. Water cells are the same 5&nbsp;cm voxels, each holding an amount (255 is a full voxel), drawn as blocky water voxels. Active bricks and sleeping keep the cost down, and large calm bodies collapse into one level per column. Bricks with settled water go to sleep and wake when a neighbour is edited, so breaching a dam wakes exactly the right region.</p>
+<div id="t-liquid"></div>
+<h3>Rendering and coupling</h3>
+<ul class="tight">
+<li><b>Surface.</b> March the fluid level field: a cell's level sets the surface height inside it, and normals come from neighbour levels. Absorption depends on depth, the reflection comes from the same rays as specular, and a flow map drives foam.</li>
+<li><b>Buoyancy.</b> Displaced fluid cells × density pushes bodies, and flow velocity drags debris.</li>
+<li><b>Materials.</b> Water plus soil becomes mud with a lower angle of repose. Water also adds weight to the structure load graph.</li>
+</ul>
+</div></section>
+
+<section class="band sec" id="gpu"><div class="wrap">
+<h2>GPU compute: give it everything the screen needs or that can wait a frame</h2>
+<p>The rule that decides placement is latency. A GPU result reaches the CPU one to three frames late. Work that only the screen needs, or that tolerates that delay, belongs on the GPU: rendering, cosmetic simulation, generation, streaming support, acceleration-structure rebuilds. Work that gameplay needs in the same frame stays on the CPU: player collision, Jolt bodies, the authoritative voxel copy and connectivity. Terrain generation and streaming are both strong GPU jobs, each with one catch, noted in the table.</p>
+<div class="scroll"><table class="stack" id="t-gpu"><thead><tr><th>Job</th><th>GPU fit</th><th>How</th><th>Watch out for</th></tr></thead><tbody></tbody></table></div>
+<p class="note">In Godot, <code>RenderingServer.create_local_rendering_device()</code> gives you a second device for compute on another thread, which suits generation and voxelising. It is a separate device, so its results return through CPU memory rather than being shared directly with the renderer.</p>
+</div></section>
+
+<section class="band sec" id="games"><div class="wrap">
+<h2>What to take from the games and engines studied</h2>
+<div class="scroll"><table class="stack" id="t-games"><thead><tr><th>Game or engine</th><th>Scale and status</th><th>How it works</th><th>Take this</th></tr></thead><tbody></tbody></table></div>
+</div></section>
+
+<section class="band sec" id="code"><div class="wrap">
+<h2>Where the code and the best explanations are</h2>
+<p class="note">Items tagged <span class="tag c">code</span> have source you can read. Check each licence before you copy anything. I couldn't open GitHub from this session, so stars, licences and activity are unverified.</p>
+<div class="res" id="res"></div>
+</div></section>
+
+<section class="band sec" id="budget"><div class="wrap">
+<h2>Memory follows surface area, and halving the voxel size quadruples it</h2>
+<div class="two">
+<div>
+<p>Uniform bricks are nearly free, so memory is roughly <em>mixed bricks × (512 voxels × bytes per voxel + 72 bytes)</em>. The number of mixed bricks scales with surface area divided by the brick face area. Edit the play area to see why 2.5&nbsp;cm everywhere needs LOD rings and streaming, and why 5&nbsp;cm is the safer default for the simulated core.</p>
+<div class="calc">
+<label for="cw">Area width (m)<input id="cw" type="number" min="10" max="5000" value="200"></label>
+<label for="cd">Area depth (m)<input id="cd" type="number" min="10" max="5000" value="200"></label>
+<label for="ck">Surface detail<select id="ck"><option value="1">Open terrain (1×)</option><option value="3" selected>Town (3×)</option><option value="6">Dense field or forest (6×)</option></select></label>
+<label for="cb">Material storage<select id="cb"><option value="0.5">4-bit palette</option><option value="1" selected>1 byte</option><option value="2">2 bytes</option></select></label>
+</div>
+<div class="scroll"><table id="calcT"><thead><tr><th>Voxel</th><th class="r">Mixed bricks</th><th class="r">Memory</th><th style="width:34%">Relative</th></tr></thead><tbody></tbody></table></div>
+<p class="note">This is an estimate for full-resolution storage, before LOD rings. Mixed bricks ≈ footprint × detail × 1.5 ÷ brick face area. The design keeps full resolution only in the simulation region (192–384&nbsp;m) and uses clipmap rings of about 5–10&nbsp;MB each beyond it.</p>
+</div>
+<div>
+<h3 style="margin-top:0">Frame budget at 1440p and 60 fps (16.6 ms)</h3>
+<div class="scroll"><table><thead><tr><th>GPU pass</th><th class="r">Target</th></tr></thead><tbody id="gpuT"></tbody></table></div>
+<p class="note">These are starting targets to profile against, not measurements. The CPU runs in parallel: physics, edits and structure on worker threads (6–8 ms across cores), plus 1–2 ms for Godot's main thread and gameplay.</p>
+</div>
+</div>
+</div></section>
+
+<section class="band sec" id="plan"><div class="wrap">
+<h2>Roadmap: terrain generation, editing, destruction, then stress collapse</h2>
+<div id="phases"></div>
+<p class="caveat" style="margin-top:18px"><b>About the sources.</b> I couldn't open the YouTube video, GitHub or most article pages from this session, so the video section uses the transcript you supplied. Other facts come from search-result summaries, linked where cited. Fit scores and frame budgets are my engineering judgement for this project, not benchmarks.</p>
+</div></section>
+
+<footer class="band sec"><div class="wrap">Research compiled December 6, 2026.</div></footer>
+
+<script>
+{
+const L=[
+['Bricks with empty skip','3:39','~300 fps','A 2-billion-voxel mountain renders this fast because a ray jumps any empty brick in one step.'],
+['LOD rings','5:13','8 B+ voxels','Each ring doubles the voxel size and starts where one voxel is about one pixel. The farm is ~600 M voxels; the land around it is over 8 B.'],
+['Height-map ray skip','6:05','~½ the steps','A map of land height per place lets rays above the terrain skip whole blocks. That paid for fog, sky and long shadows.'],
+['Column max height','8:10','20 → 56 fps','Thin grass blocked empty-skipping for shadow rays. Storing one tallest-grass height per brick column fixed it with no visual change.'],
+['Debris leaves the world','7:30','15× faster','Moving a voxel inside the world cost ~70 changes and a GPU upload. Cut voxels now fly free and re-enter only when they stop.'],
+['GPU-predicted flight','9:49','2 → 80 fps','With 4 M+ voxels airborne, each new voxel gets its landing spot and time once. The GPU animates the flight with no further CPU work.'],
+['Script-built assets','4:48','1 M+ plants','Plants are modelled by a Blender script and voxelised by a second script. Even the skill-tree icons are voxel models.'],
+['Measure, then fix','7:04','tractor ≈ free','The suspected bottleneck (the tractor model) was nearly free. Profiling found the real costs: debris and grass shadows.']];
+document.getElementById('lessons').innerHTML=L.map(l=>`<div><b>${l[0]}</b><span class="k">${l[2]}</span><span class="t">at ${l[1]}</span><p style="font-size:15px;margin:6px 0 0">${l[3]}</p></div>`).join('');
+
+const T={
+stack:[
+['Godot 4.6+ shell + engine-agnostic C++20 core (GDExtension) with its own Jolt, voxels drawn by your compute passes',9,'Editor, UI, audio, input and animation for free. Characters and held tools can be meshes that depth-test against voxel depth. Gameplay iterates in GDScript. Godot’s built-in Jolt is not exposed to extensions, so the core links its own.','RenderingDevice abstraction: no hardware RT until the 4.7 work lands, no async-compute queue control, callbacks run on the render thread. Player collision against voxels is still yours to write.','Start here'],
+['Standalone C++20 + Vulkan 1.3 (SDL3, volk, VMA, Dear ImGui, Tracy, Jolt)',8,'Full control: hardware RT, async compute, bindless, frame pacing. This is the route Teardown, Voxagon and the video took.','You build the editor, UI, audio, asset pipeline and animation yourself. That adds months before the game is fun.','Move here if Godot limits you'],
+['Rust core (ash or wgpu) with its own shell, or inside Godot via godot-rust',7,'Memory safety for heavily threaded simulation. Octo shows Rust + wgpu ray marching works, natively and in WASM.','Fewer voxel and rendering references. Jolt only through bindings. wgpu hides Vulkan features, and its ray queries are experimental.','If the team prefers Rust'],
+['Bevy',5,'A strong ECS for gameplay and many entities. Experimental ray-traced lighting (Solari).','You would replace its renderer and physics for every heavy system, leaving little but ECS and windowing. Breaking releases every few months, and no editor.','Not recommended'],
+['Unreal or Unity',3,'Mature tools.','Triangle engines. Voxel plugins mesh the voxels, which is exactly what fails at 2.5 cm (video, 2:25).','No']],
+data:[
+['Sparse 64-tree, 3 levels (sector 64³ → brick 16³ → leaf 4³), masks apart from a 1-byte palette payload, uniform nodes, per-column max height, under a clipmap grid per LOD ring',10,'Popcount addressing, very fast traversal (dubiousconst282), memory follows surface, local edits, bricks as the upload unit.','More complex to build than flat bricks.','World and every LOD ring'],
+['Flat brickmap: pointer grid → 8³ bricks with 512-bit masks',8,'Simplest O(1) edits. Used by the video and, as 8³ chunks, by Voxagon’s next engine.','Larger top grid, more steps through empty bricks than a 64-tree.','Fallback if the 64-tree stalls'],
+['Dense small volume per object, with mips (Teardown style)',8,'Trivial to move or rotate as a whole, and you march it in object space.','Memory scales with the bounding box.','Vehicles, props, debris bodies'],
+['SVO / SVDAG (ESVO, Aokana)',5,'Extreme compression: Aokana renders tens of billions of voxels with up to 9× less memory.','Deduplicated nodes make every edit expensive, which is a poor fit for destruction.','Read-only distant rings'],
+['Run-length columns (Voxlap)',4,'Compact for heightfield-like terrain.','Awkward to traverse on a GPU, and overhangs fragment the runs.','Historical reference']],
+render:[
+['Compute-shader DDA over the brickmap with hierarchical skips (column heights → brick bits → voxel bits)',10,'Proven: 2 B voxels at ~300 fps in the video. Cost is per step, and hidden geometry is free.','Thin features (grass, fences) defeat empty-skipping unless you store column heights.','Static world'],
+['Rasterise bounding boxes, then march inside (Teardown)',9,'The hardware does culling and depth, and the output mixes naturally with Godot meshes.','Overdraw with many overlapping boxes. Sort front to back and use Hi-Z.','Dynamic bodies'],
+['Hardware RT, AABB intersection shaders (Voxagon)',7,'A TLAS over thousands of moving bodies, and fast incoherent secondary rays.','Needs an RT-capable GPU. Godot is only gaining RT plumbing in 4.7. Destruction forces BLAS refits.','Phase 2 option for GI rays'],
+['Binary greedy meshing + raster',4,'Works in any engine, at about 50–200 µs per 64³ chunk.','At 2.5 cm the triangle counts explode, and every cut forces a remesh.','Far LOD or tools only'],
+['Point splatting',3,'Simple for static scans.','Holes, overdraw, and no clean cube faces.','No']],
+light:[
+['Sun shadow rays per pixel + per-voxel-face radiance cache filled by a budget of path-traced rays each frame, with TAA',9,'Faces are natural cache keys, so lighting stays stable under motion and denoises cheaply. DoonEngine lights per voxel.','Cache memory. Lighting lags fast changes, so tune the update rate near edits.','Target GI'],
+['Screen-space ReSTIR DI/GI + SVGF denoise',8,'Highest quality, many lights. NAADF (2026) reports 2× faster voxel GI.','Complex. Ghosting and disocclusion noise during heavy destruction.','Many-light scenes later'],
+['Teardown baseline: RT AO, soft shadows, specular occlusion, no GI',7,'Proven at 60 fps on modest GPUs, and simple.','Flat-looking interiors.','Ship first'],
+['Probe GI (DDGI, radiance cascades)',5,'Cheap and smooth.','Light leaks through thin 2.5–5 cm walls unless the probes are dense.','Outdoor fill only'],
+['Voxel cone tracing (SVOGI)',3,'Well documented.','Leaky and blurry. Superseded.','No']],
+destroy:[
+['Carved voxels leave the world as free particles and re-enter only at rest',10,'The video measured 15× faster than rewriting the world each frame.','Particles need simple collision against bricks, but no world writes.','Always'],
+['Crowd mode: past N airborne voxels, solve the landing analytically at spawn; the GPU animates the flight',9,'2 → 80 fps with 4 M voxels in the air (video).','Landing ignores later changes. Re-check on arrival and stack upward if the target cell is full.','Mass cutting, explosions, spills'],
+['Clusters above a size threshold become rigid bodies with their own grid (Teardown)',9,'Chunks tumble and collide believably.','Needs voxel collision and body splitting.','Walls, beams, vehicle parts'],
+['Moving voxels by rewriting the world every frame',1,'Simple.','About 70 changes plus a GPU upload per voxel per move. This was the original slow path.','Never']],
+struct:[
+['Connectivity: bounded flood fill from the neighbours of carved voxels, brick level first, voxel level inside touched bricks only',10,'Exact and incremental. Anything that can’t reach an anchor becomes a body.','Large flood fills spike. Run them as an async job with a frame-delayed result.','Ship first'],
+['Coarse load graph: 4³–8³ voxel nodes with mass and material strength; accumulate load along support paths to anchors and break overloaded links',8,'Long spans sag and gutted floors drop. It is cheap because the graph is about 500× smaller than the voxels.','Tuning, and links must be re-derived after edits.','Second layer'],
+['Per-block support values (7 Days to Die: max load ÷ mass; vertical support free, horizontal limited)',6,'Cheap and easy to read, and players can learn the rules.','Gamey, with chain failures that feel arbitrary.','Fallback'],
+['Spring networks or FEM per voxel',2,'Physically rich.','Far too slow at millions of voxels.','Only on a coarse graph']],
+phys:[
+['Jolt Physics linked into the core: voxel-grid parts as bodies with greedy box compounds, TrackedVehicleController and WheeledVehicleController with cylinder casts, force-limited hinge and slider motors as hydraulics, joints that break when anchor voxels go',9,'MIT licence, multithreaded, battle-tested. Tracked vehicles out of the box. Force limits make a bucket stall in rock.','Not built for piles of tens of thousands of tiny bodies. The voxel-vs-voxel shape needs careful contact reduction.','Start here'],
+['Custom substepping solver (XPBD or small steps) with parallel islands',8,'Gustafsson’s new engine replaces solver iterations with substeps and solves large piles on many threads.','A big build.','When debris piles outgrow Jolt'],
+['GPU rigid bodies (Harada particles, AVBD)',6,'Huge counts: the three-avbd demo ran 94,000 voxel bodies in a Teardown-like city.','Gameplay needs results read back to the CPU, and coupling to vehicles is hard.','Cosmetic debris'],
+['Godot’s built-in physics',2,'Already there.','No voxel shapes, and not built for this load.','No']],
+dig:[
+['Cubes everywhere (5 cm): bucket carves voxels into a counted voxel pile, dumps as GPU debris, granular cube automaton with slide distance per material (chosen)',9,'One look and one data format. Volume-exact. Hundreds to thousands of voxels per scoop for little cost. Reuses the debris and particle systems.','Steps visible in piles (intended). Wheels need cylinder casts and suspension.','Recommended (decided)'],
+['Smooth fill-fraction soil field (10 cm) + cube structures',6,'Dirt Town-style smooth dirt.','Two looks and two brick types. Rejected: everything is voxels.','Rejected'],
+['Heightfield soil with erosion (like RoadCraft or Mudrunner)',6,'Fast and smooth.','No tunnels or overhangs, and not cubes.','No'],
+['Particle DEM / multiscale granular (Algoryx)',5,'Accurate. The multiscale model runs over 1000× faster than its reference while staying within 10–25%.','Still heavy for a game, and commercial.','Reference only'],
+['Marching-cubes soil mesh (U. Regina thesis)',3,'GPU real-time soil behaviour.','A mesh to rebuild on every edit, the cost ray marching avoids.','No']],
+liquid:[
+['3D automaton with integer amounts per cell: down → sideways equalise → slight overfill for pressure; GPU kernels over active bricks; the same 5 cm cells',9,'Volume is conserved exactly, it reads solids straight from the occupancy bits, and destruction wakes it naturally.','Flow looks viscous unless you add velocity.','Recommended core'],
+['Virtual pipes / shallow water per column (multi-layer)',8,'Rivers, lakes and dam breaks look great and are cheap. The Engineer devlog uses virtual pipes for flow maps.','No 3D flow inside caves or pipes.','Large calm bodies'],
+['Momentum automaton (Utrecht thesis: advection + compression constraints, GPU)',7,'Splashes and momentum while staying a simple automaton.','Research code, so more tuning.','Upgrade path'],
+['FLIP on a sparse grid (GVDB-FLIP)',4,'Beautiful splashes.','High particle counts. A heavy GPU cost on top of path tracing.','Cutscene-scale only'],
+['SPH',2,'Common in demos.','Compressible-looking, and expensive at scale.','No']]
+};
+const head='<thead><tr><th>Rank</th><th>Approach</th><th>Fit</th><th>Strengths</th><th>Weaknesses</th><th>Use</th></tr></thead>';
+for(const k in T){const el=document.getElementById('t-'+k);if(!el)continue;
+el.innerHTML='<div class="scroll"><table class="stack">'+head+'<tbody>'+T[k].map((r,i)=>`<tr class="${i?'':'best'}"><td class="n">${i+1}</td><td><b>${r[0]}</b></td><td><div class="fit"><i><em style="width:${r[1]*10}%"></em></i><small>${r[1]}/10</small></div></td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>`).join('')+'</tbody></table></div>';}
+
+const G=[
+['Teardown (Tuxedo Labs)','10 cm voxels, released','OpenGL 3.3. Rasterises each object’s box and ray marches its volume, with mips as an octree. RT AO, soft shadows and specular occlusion, no GI. Large levels hold ~0.5 B voxels. CPU voxel-vs-voxel collision. MagicaVoxel assets.','Box-raster + march for bodies, island splitting, deterministic multiplayer'],
+['Voxagon’s next engine (Gustafsson)','In development, single-player game','Vulkan path tracer using hardware RT with intersection shaders and importance sampling. 8³ chunks tracked by a 3D bitmap. Substepped, parallel physics solver.','8³ bricks, substeps over iterations, path tracing as the end goal'],
+['AI-built engine in the video','2.5 cm, ~9 B voxels, Dec 2026','Bricks, LOD rings, a height-map skip, column heights for shadow rays, free-flying debris, GPU-predicted crowds. No water, editor or animation.','The step-cost mindset and all eight fixes above'],
+['Voxile (VoxRay Games)','Micro-voxels, early access since Mar 2025','Its own ray-traced engine and its own language (Lobster). Build and destroy at the level of single voxels.','Proof that a tiny team can ship a ray-traced micro-voxel game'],
+['Lay of the Land (solo developer)','Pixel-sized voxels, 1.0 on Apr 8, 2026','Simulated fire, collapsing sand, flowing water and gas. Procedural shape building. 80.lv reports Unreal Engine 5 (unverified).','Layered simulations as gameplay, and sand plus water together'],
+['John Lin’s sandbox','Prototype','Claimed noiseless path tracing at 60 fps HD. Water physics PC Gamer called the best it had seen.','The quality bar for water and GI'],
+['Octo (Douglas Dwyer)','Rust engine','Compute-shader ray marching, native and WebGPU/WASM, WASM mods.','A Rust reference design'],
+['A Game About Digging A Hole Together','Dec 4, 2026, 4-player co-op','Voxel digging, with voxel technology from Solarpunk.','Digging as the core loop'],
+['Dirt Town (Skyturns)','Early access Dec 4, 2026, Windows and Apple Silicon Mac','One persistent volume with layers of sand, clay, gravel and rock. Angle of repose, moisture changes grip, flowing water, every cubic metre stays. Technique and engine unpublished.','Volume accounting, materials that differ, moisture as gameplay'],
+['Dirt Digger (Zirtola Devs)','Early access','Placer gold mining with excavator, dozer, loader, truck and wash plant. Simulated hydraulics and real weights. Soil counted per cubic metre, piles with sloped sides, clods tumbling down the face, windrows. Technique unpublished.','Hydraulic feel, bucket-to-truck volume, clods'],
+['Claybook (Second Order)','Shipped 2018','A fully deformable SDF world ray traced on the GPU, with a clay and fluid simulation, 60 fps on consoles, on top of UE4.','Proof that a ray-traced deformable field runs at 60 fps'],
+['Go! Go! Shovelcar! · Groundwork Simulator','Late 2026 releases','Heavy machinery in deformable, granular dirt. Voxel use unconfirmed.','Trenching, hydraulics'],
+['7 Days to Die','Block-based','Structural integrity from mass, vertical and horizontal support. A visualiser shows weak blocks.','Readable stress rules and a debug view'],
+['DwarfCorp','Block-based','Water cells per voxel with a level of 0–255, a flow vector and a fluid type.','A compact fluid cell layout'],
+['Voxlap (Ken Silverman)','2005 source release','A CPU voxel renderer using run-length columns.','History. Ports exist on GitHub']];
+const GP=[
+['Rendering: ray march, shadows, AO, radiance cache, denoise, TAA',10,'Already planned as compute passes.','Keep the march coherent: tile rays in 8×8 groups and sort secondary rays by direction.'],
+['Acceleration rebuild after edits: brick occupancy, mips, column heights, per-brick distance fields',10,'One dispatch over the dirty-brick list each frame, so the CPU never downsamples.','The CPU needs its own column heights for physics queries. Rebuild those cheaply there too.'],
+['Terrain and world generation',9,'Evaluate noise, erosion, caves and biome rules per brick in compute. Write the results straight into the GPU brick pool and stream far LOD rings this way. That is thousands of bricks per frame instead of tens.','Physics needs the same voxels on the CPU. Either read back only the bricks near the player, or run the same deterministic generator on the CPU for the simulated core. Keep generator math identical on both, using integer hashes rather than float trig.'],
+['Streaming: feedback, page table, decompression',9,'The ray marcher writes “brick or LOD missing here” into a feedback buffer, like virtual texturing. The CPU reads it back and loads from disk. A compute pass decodes palette or RLE-compressed bricks into the pool and updates the brick pointer table.','Disk I/O and priorities stay on the CPU. Keep a coarse LOD resident so a missing brick shows lower detail instead of a hole.'],
+['Asset voxelising (mesh → voxels)',9,'Conservative voxelisation in compute at load time, or at runtime for props spawned from meshes. This replaces the video’s offline Blender script step.','Thin parts need solid-fill rules (inside or outside tests) to stay watertight.'],
+['Debris particles and ballistic crowds',10,'Spawn buffers in, flight fully on the GPU, landing events back to the CPU so voxels re-enter the world.','Landing events arrive late, so re-validate the target cell before writing.'],
+['Water and sand automata',9,'Integer kernels over the active-brick list, double-buffered, with atomics for exact volume.','Buoyancy and other gameplay readers get the data a frame late. That is fine for water, not for the player’s feet, so keep a CPU copy of water levels near the player.'],
+['Batched gameplay ray queries (AI sight, bullets, sound occlusion)',7,'Queue hundreds of rays per frame and answer them all with the renderer’s traversal code.','Answers are one frame late. Shots that must hit this frame use the CPU brickmap.'],
+['Edits (CSG) on the GPU copy',7,'Apply the same edit op to the GPU pool instead of uploading whole bricks. Use this for big explosions.','Both copies must stay bit-identical, so use deterministic integer shapes.'],
+['Connectivity labelling for huge collapses',5,'GPU label propagation can find islands across millions of voxels at once.','The latency and readback make the CPU’s bounded flood fill better for normal edits.'],
+['Cosmetic rigid debris (AVBD or particle bodies)',6,'Tens of thousands of tumbling chunks that gameplay ignores.','Never let these affect gameplay or networking.'],
+['Player collision, vehicles, Jolt, structure decisions',1,'Keep on the CPU.','Same-frame answers and branchy logic. GPU round trips would add input lag.']];
+document.querySelector('#t-gpu tbody').innerHTML=GP.map((g,i)=>`<tr><td><b>${g[0]}</b></td><td><div class="fit"><i><em style="width:${g[1]*10}%"></em></i><small>${g[1]}/10</small></div></td><td>${g[2]}</td><td>${g[3]}</td></tr>`).join('');
+document.querySelector('#t-games tbody').innerHTML=G.map(g=>`<tr><td><b>${g[0]}</b></td><td>${g[1]}</td><td>${g[2]}</td><td>${g[3]}</td></tr>`).join('');
+
+const R=[
+['Rendering and world data',[
+['A guide to fast voxel ray tracing using sparse 64-trees','https://dubiousconst282.github.io/2024/10/03/voxel-ray-tracing/','The best modern traversal write-up, comparing brickmaps and 64-trees with node layouts and timings.',0],
+['stijnherfst/BrickMap','https://github.com/stijnherfst/BrickMap','A real-time CUDA voxel path tracer built on brickmaps. Port its traversal to GLSL.',1],
+['Aokana (arXiv 2505.02017)','https://arxiv.org/abs/2505.02017v1','GPU-driven SVDAG with LOD, streaming and Hi-Z. Tens of billions of voxels.',0],
+['Efficient Sparse Voxel Octrees (Laine and Karras)','https://nvidia.com/docs/io/88972/nvr-2010-001.pdf','The classic ESVO paper. Its reference code is open source.',1],
+['cgerikj/binary-greedy-meshing','https://github.com/cgerikj/binary-greedy-meshing','Bitmask meshing in 50–200 µs per chunk, with a Rust crate port. For far LOD and tools.',1],
+['Teardown frame teardown (Steven Wittens)','https://acko.net/blog/teardown-frame-teardown/','A pass-by-pass analysis of a real Teardown frame.',0],
+['Teardown breakdown','https://juandiegomontoya.github.io/teardown_breakdown.html','Box raster, DDA with mips, renderer structure.',0]]],
+['Lighting',[
+['Voxagon blog: year summary 2024','https://blog.voxagon.se/2024/12/29/year-summary.html','Gustafsson on a hardware-RT path tracer, 8³ chunks and the substep solver.',0],
+['NAADF voxel ReSTIR (TU Wien, 2026)','https://www.cg.tuwien.ac.at/research/publications/2026/ulschmid-2026-naadf/ulschmid-2026-naadf-paper.pdf','A multilayer distance cache, 2× faster voxel GI, SVGF and TAA baseline.',0],
+['frozein/DoonEngine','https://github.com/frozein/DoonEngine','Voxel path tracing with lighting stored per voxel, close to the face-cache idea.',1],
+['swr06/VoxelPathTracer','https://github.com/swr06/VoxelPathTracer','An open real-time voxel path tracer to study denoising choices.',1],
+['Surfel radiance cascades','https://github.com/II-Day-II/src-dgi','Experimental diffuse GI, MIT licence.',1],
+['Dynamic voxel-based GI (CGF 2025)','https://diglib.eg.org/bitstreams/16460d30-fb65-401e-8473-375c528bc25b/download','Traces static and dynamic content separately to cut recompute.',0]]],
+['Physics, structure and destruction',[
+['Jolt Physics','https://github.com/jrouwe/JoltPhysics','MIT licence, with wheeled and tracked vehicles, constraints and custom shapes.',1],
+['GPU Gems 3, ch. 29: rigid bodies as particles','https://developer.nvidia.com/gpugems/GPUGems3/gpugems3_ch29.html','One particle per voxel for collisions between arbitrary shapes.',0],
+['sbobyn/three-avbd','https://github.com/sbobyn/three-avbd/wiki','A GPU AVBD solver with a Teardown-style city of 94,000 voxel bodies.',1],
+['Teardown creator’s new physics engine (80.lv)','https://80.lv/articles/see-what-s-new-in-teardown-creator-s-custom-voxel-physics-engine','Substepping and a parallel pile solver.',0],
+['Voxel continuity algorithm','https://legalian.github.io/voxel/2018/03/19/voxel-continuity-algorithm.html','Incremental detection of disconnected pieces.',0],
+['Teardown multiplayer and destruction tech (80.lv)','https://80.lv/articles/teardown-developer-breaks-down-multiplayer-and-voxel-destruction-tech','Determinism instead of sending voxel data.',0],
+['Software Engineering Daily: Teardown interview','https://softwareengineeringdaily.com/wp-content/uploads/2024/12/SED1772-Teardown.txt','The full transcript with Gustafsson on engine design.',0]]],
+['Liquids and soil',[
+['Cellular automata fluid physics for voxel engines (Utrecht)','https://studenttheses.uu.nl/handle/20.500.12932/42762','A GPU automaton with momentum and compression constraints, running in real time.',0],
+['GPU Gems 3, ch. 30: real-time 3D fluids','https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-30-real-time-simulation-and-rendering-3d-fluids','Grid fluids on the GPU, including rendering.',0],
+['How water works in DwarfCorp','https://gamedeveloper.com/programming/how-water-works-in-dwarfcorp','A compact cell layout and flow ordering.',0],
+['Engineer devlog: water rendering (Godot)','https://engineer-game.org/devlog/2025/12/22/water-rendering.html','Virtual pipes per slice for flow maps.',0],
+['Engineer devlog: playing with water','https://engineer-game.org/devlog/2025/05/14/playing-with-water.html','Pressure lets water rise, and stable water sleeps (based on a Zylann demo).',0],
+['Claybook GDC talk (Aaltonen): GPU clay simulation and ray tracing','https://gdcvault.com/play/1025030/Advanced-Graphics-Techniques-Tutorial-GPU','An SDF world ray traced and simulated on the GPU at 60 fps.',0],
+['Dirt Digger changelog (Zirtola)','https://www.zirtola.com/games/dirt-digger/changelog','Piles, clods, windrows and blade behaviour as they were built.',0],
+['Real-time multiscale terrain (Algoryx)','https://www.algoryx.se/papers/terrain/multiscale_terrain.pdf','Excavator digging, over 1000× faster than the reference model.',0],
+['Voxel-based real-time sands and soils (U. Regina)','https://ourspace.uregina.ca/handle/10294/6563','GPU soil behaviour on a voxel grid.',0]]],
+['Godot integration',[
+['Godot docs: The Compositor','https://docs.godotengine.org/en/4.5/tutorials/rendering/compositor.html','Custom compute passes inside Godot’s frame.',0],
+['Godot docs: RenderingDevice','https://docs.godotengine.org/en/4.6/classes/class_renderingdevice.html','The low-level GPU API. Includes local devices for compute on other threads.',0],
+['Godot 4.7 Vulkan ray tracing work (Phoronix)','https://phoronix.com/news/godot-4.7-dev-1-vulkan-rt','The first RT plumbing in 4.7 dev builds.',0],
+['GodotCon Amsterdam 2026 talk','https://talks.godotengine.org/godotcon-ams-2026/talk/JDYVQ3/','Hardware RT exposed through RenderingDevice.',0],
+['Zylann/godot_voxel','https://github.com/Zylann/godot_voxel','A mature C++ Godot voxel module (meshing-based). Good for integration patterns.',1]]],
+['Engines, tools and assets',[
+['Octo engine (Douglas Dwyer)','https://relatedrepos.com/gh/DouglasDwyer/octo-release','A Rust and WebGPU ray-marched voxel engine.',0],
+['Voxolith','https://voxolith.github.io/','An MIT WebGPU voxel engine written mostly by Claude under human direction.',1],
+['vengi','https://vengi-voxel.github.io/vengi/blog/devlog_26_03','An open-source voxel editor and converter for your asset pipeline.',1],
+['Voxlap source (Ken Silverman)','https://dcmpx.remotevs.com/net/advsys/www/PL/ken/voxlap/voxlap05.htm','The 2005 source release. Historical.',1],
+['Voxile: own engine and own language','https://dev.to/guy_d/voxile-a-ray-traced-game-made-in-its-own-engine-and-programming-language-41ja','How a ray-traced micro-voxel game shipped on a custom stack.',0]]]];
+document.getElementById('res').innerHTML=R.map(g=>`<h3>${g[0]}</h3>`+g[1].map(x=>`<p><a href="${x[1]}">${x[0]}</a>${x[3]?'<span class="tag c">code</span>':''}<br>${x[2]}</p>`).join('')).join('');
+
+const B=[['Primary ray march + depth','3.0 ms'],['Dynamic bodies (box raster + march)','1.5 ms'],['Shadow and AO rays (half resolution)','2.0 ms'],['Face radiance cache update','2.5 ms'],['Water, sand and debris kernels','2.0 ms'],['Denoise, TAA, upscale','1.5 ms'],['Godot meshes, UI, post','1.5 ms'],['Brick uploads','0.5 ms'],['Headroom','2.1 ms']];
+document.getElementById('gpuT').innerHTML=B.map(b=>`<tr><td>${b[0]}</td><td class="r">${b[1]}</td></tr>`).join('');
+
+const P=[
+['P0','2–3 weeks','Foundations','New repo. Godot 4.6 shell, C++ GDExtension with its own Jolt, the sparse 64-tree, upload ring, compositor ray marcher writing depth and velocity, settings tiers, headless probes.','Gate: a static scene renders correctly and probes pass on the Legion Go.'],
+['P1','4–6 weeks','Terrain generation and LOD','A deterministic 2.5D generator (biomes, strata, colours, caves in bands), identical on CPU and GPU. Clipmap rings with wrap-around slab updates, exposed-colour downsampling, sky and aerial perspective.','Gate: 60 fps on Low with a 3 km view while flying at 50 m/s, and no visible ring lines.'],
+['P2','4–6 weeks','Terrain editing','Dig, place, carve and paint tools. Sector-delta edit store with save and load, mip propagation to far rings, voxel collision boxes, a player controller on voxels.','Gate: 100,000 voxels edited in one frame with no frame over 20 ms.'],
+['P3a','4–6 weeks','Destruction','Free-flying debris, GPU crowd mode, islands that become Jolt bodies with their own grids, the damage hash, the objects render pass.','Gate: a 50 m structure collapses at 60 fps mean, worst frame under 33 ms.'],
+['P3b','3–4 weeks','Stress collapse','A cluster graph with a bond table per material pair and structure ids, cascading on workers.','Gate: long spans and gutted floors fail believably, with the solve under 3 ms a tick.'],
+['P4–P6','Ongoing','Machines, liquids, light','Voxel-grid machinery and digging, the voxel water layer, then RT AO, soft shadows and the face radiance cache.','Gate: an excavator loads a truck at 60 fps on Low, and the High preset holds 60 fps on a mid desktop GPU.']];
+document.getElementById('phases').innerHTML=P.map(p=>`<div class="phase"><div><b>${p[0]}</b><span class="wk">${p[1]}</span></div><div><b style="font-size:16px">${p[2]}.</b> ${p[3]}<br><span class="gate">${p[4]}</span></div></div>`).join('');
+
+const fmtN=n=>n>=1e9?(n/1e9).toFixed(1)+' B':n>=1e6?(n/1e6).toFixed(1)+' M':n>=1e3?(n/1e3).toFixed(0)+' K':Math.round(n)+'';
+const fmtB=n=>n>=1e9?(n/1e9).toFixed(2)+' GB':(n/1e6).toFixed(0)+' MB';
+const calc=()=>{const w=Math.max(10,+document.getElementById('cw').value||200),d=Math.max(10,+document.getElementById('cd').value||200),k=+document.getElementById('ck').value,b=+document.getElementById('cb').value;
+const rows=[[0.10,'10 cm (Teardown)'],[0.05,'5 cm'],[0.025,'2.5 cm (video)']].map(([s,n])=>{const e=8*s,mb=w*d*k*1.5/(e*e),mem=mb*(512*b+72);return{n,mb,mem}});
+const mx=rows[rows.length-1].mem;
+document.querySelector('#calcT tbody').innerHTML=rows.map(r=>`<tr><td style="white-space:nowrap">${r.n}</td><td class="r">${fmtN(r.mb)}</td><td class="r">${fmtB(r.mem)}</td><td><div class="bar" style="width:${Math.max(1,r.mem/mx*100)}%"></div></td></tr>`).join('');};
+['cw','cd','ck','cb'].forEach(id=>document.getElementById(id).addEventListener('input',calc));calc();
+
+const s=document.getElementById('raySvg'),cap=document.getElementById('rayCap');
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const draw=()=>{const W=s.clientWidth,H=s.clientHeight;if(!W||!H)return;
+const cols=W<520?10:16,b=W/cols,v=b/8,rows=Math.ceil(H/b);
+const surf=x=>H*(0.56+0.13*Math.sin(x/W*5.2+0.4)+0.05*Math.sin(x/W*19+1.3));
+const top=[],bot=[];for(let c=0;c<cols;c++){let mn=1e9,mx=-1;for(let i=0;i<=16;i++){const y=surf(c*b+i*b/16);mn=Math.min(mn,y);mx=Math.max(mx,y)}top.push(mn);bot.push(mx)}
+const solid=(vx,vy)=>surf((vx+.5)*v)<(vy+.5)*v;
+let o='';
+for(let c=0;c<cols;c++)for(let r=0;r<rows;r++){const x=c*b,y=r*b;
+if(y+b<top[c]){o+=`<rect x="${x}" y="${y}" width="${b}" height="${b}" fill="none" stroke="var(--rule)" stroke-width="1"/>`;continue}
+if(y>bot[c]){o+=`<rect x="${x}" y="${y}" width="${b}" height="${b}" fill="var(--mut)" fill-opacity=".38" stroke="var(--bg)" stroke-width="1"/>`;continue}
+o+=`<rect x="${x}" y="${y}" width="${b}" height="${b}" fill="var(--acc)" fill-opacity=".07" stroke="var(--rule)" stroke-width="1"/>`;
+for(let i=0;i<8;i++)for(let j=0;j<8;j++){const vx=Math.floor(x/v)+i,vy=Math.floor(y/v)+j;if(solid(vx,vy))o+=`<rect x="${vx*v+.5}" y="${vy*v+.5}" width="${v-1}" height="${v-1}" fill="var(--mut)" fill-opacity=".55"/>`}}
+let hp='';for(let c=0;c<cols;c++)hp+=`${c?'L':'M'}${c*b},${top[c]} L${(c+1)*b},${top[c]} `;
+o+=`<path d="${hp}" fill="none" stroke="var(--steel)" stroke-width="2" stroke-dasharray="4 4"/>`;
+const ex=W*0.03,ey=H*0.07,tx=W*0.74,ty=surf(W*0.74)+v*1.5;let dx=tx-ex,dy=ty-ey;const dl=Math.hypot(dx,dy);dx/=dl;dy/=dl;
+let px=ex,py=ey,m='',hit=null,nS=0,nB=0,nV=0,g=0;
+while(g++<400&&px<W&&py<H){const c=Math.floor(px/b);if(c>=cols)break;
+const tX=((c+1)*b-px)/dx,yE=py+dy*tX;
+if(Math.max(py,yE)<top[c]){m+=`<circle cx="${px}" cy="${py}" r="5" fill="var(--bg)" stroke="var(--acc)" stroke-width="2"/>`;nS++;px+=dx*(tX+.01);py+=dy*(tX+.01);continue}
+const r=Math.floor(py/b),y0=r*b;
+if(y0>bot[c]){hit=[px,py];break}
+if(y0+b<top[c]){const t=Math.min(tX,((r+1)*b-py)/dy);m+=`<circle cx="${px}" cy="${py}" r="4.5" fill="var(--steel)"/>`;nB++;px+=dx*(t+.01);py+=dy*(t+.01);continue}
+let k=0,out=false;while(k++<64){const vx=Math.floor(px/v),vy=Math.floor(py/v);if(solid(vx,vy)){hit=[px,py];break}
+m+=`<rect x="${px-2.5}" y="${py-2.5}" width="5" height="5" fill="var(--acc)"/>`;nV++;
+const t=Math.min(((vx+1)*v-px)/dx,((vy+1)*v-py)/dy);px+=dx*(t+.01);py+=dy*(t+.01);
+if(Math.floor(px/b)!==c||Math.floor(py/b)!==r){out=true;break}}
+if(hit)break;}
+const hx=hit?hit[0]:px,hy=hit?hit[1]:py;
+o+=`<line id="rayPath" x1="${ex}" y1="${ey}" x2="${hx}" y2="${hy}" stroke="var(--ink)" stroke-width="2"/>`+m;
+o+=`<circle cx="${ex}" cy="${ey}" r="7" fill="var(--ink)"/>`;
+if(hit)o+=`<circle cx="${hx}" cy="${hy}" r="7" fill="var(--ink)" stroke="var(--bg)" stroke-width="2"/>`;
+s.innerHTML=o;
+const naive=Math.round((Math.abs(hx-ex)+Math.abs(hy-ey))/v);
+cap.textContent=`In this slice the ray reached its hit in ${nS+nB+nV} steps: ${nS} column skips, ${nB} brick jumps and ${nV} voxel steps. Walking voxel by voxel would take about ${naive}. In 3D the gap grows, because every skipped brick hides 512 voxels and every skipped column hides a whole stack of bricks.`;};
+const ro=new ResizeObserver(draw);ro.observe(s);
+}
+</script>
+</body>
+</html>
