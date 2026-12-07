@@ -43,6 +43,11 @@ static func config_name(f: int) -> String:
 
 func _run() -> void:
 	scene.measuring = true
+	# --no-vsync: frames uncapped, so the GPU stays at full clock. Capped at 60 fps the iGPU idles
+	# part of each frame and the driver lowers its clock, which roughly doubles every pass's time
+	# (MarchExperiments.md, round 4).
+	if "--no-vsync" in OS.get_cmdline_user_args():
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	scene.renderer.set_gather_stats(true)
 	scene.camera.scripted = true
 	while scene.loading:
@@ -56,7 +61,7 @@ func _run() -> void:
 	var g: float = scene.info.ground_at_spawn * vs
 	shots.append(["buried", Vector3(spawn.x, g - 2.0, spawn.z), Vector3(spawn.x + 50.0, g - 2.0, spawn.z + 10.0)])
 	var t_start := Time.get_time_string_from_system()
-	print("[sweep] start %s  lod %.0f m  int64 %s" % [t_start, scene.renderer.get_lod_distance(), scene.renderer.get_stats().int64_available])
+	print("[sweep] start %s  lod %.0f m  int64 %s  vsync %s" % [t_start, scene.renderer.get_lod_distance(), scene.renderer.get_stats().int64_available, DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED])
 	var lines := ["config,shot,march_ms,march_max,steps_avg,group_max_avg,steps_max,hit_pct,diff_pct"]
 	var summary := {}
 	for f in _configs():

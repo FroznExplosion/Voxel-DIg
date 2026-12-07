@@ -81,9 +81,15 @@ non-empty leaves of which 9.0 M are full one-value leaves. No direct-mode bricks
 unreliable): carving a 100k-voxel sphere at the surface takes 0.56-0.68 ms; packing its dirty bricks
 for upload 0.05-0.09 ms (~31 KB).
 
+**Update 2026-12-07 (Docs/MarchExperiments.md):** these gate numbers were taken with vsync on, where
+the iGPU lowers its clock, and before the march work. Measured uncapped (full clock), quiet machine,
+the default primary march is now **2.12 ms** over the same five shots (base 3.54 ms), within the
+2.5 ms budget; capped at 60 fps it reads 5.1-5.2 ms because of the lower clock.
+
 ### Known limitations
 
-- **The primary march is over its budget:** 4.7-7.8 ms against SystemDesign.md 5's 2.5 ms. Rays
+- **(Resolved 2026-12-07: 2.12 ms at full clock, MarchExperiments.md.)** The primary march was over its budget:
+  4.7-7.8 ms against SystemDesign.md 5's 2.5 ms (measured with vsync on). Rays
   over open terrain spend 40-50 steps on average and grazing rays reach the 256-step cap and fall back
   to the sky colour (small sky-coloured specks along the far ridge line in the grazing shot). Phase 1 brings what is
   designed to cut this: the beam pre-pass (R9), the column max-height skip (R8) and the LOD rings

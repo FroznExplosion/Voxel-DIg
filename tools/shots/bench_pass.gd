@@ -8,7 +8,9 @@ extends Node
 ## Trust the numbers only with the Godot editor closed, nothing else running, and the machine warm
 ## (CLAUDE.md, "Measuring performance"); then report heat with brickcity's heat_sum.py over the
 ## printed start and end times. Writes a table and pictures to shots/.
-##     godot --path . res://scenes/main.tscn -- --bench     (from a worktree with override.cfg)
+##     godot --path . res://scenes/main.tscn -- --bench [--no-vsync]   (worktree with override.cfg)
+## Pass costs (march ms against its budget) need --no-vsync: capped at 60 fps the iGPU lowers its
+## clock and every timestamp roughly doubles.
 
 const WARM := 60
 const FRAMES := 180
@@ -44,6 +46,10 @@ func _shots() -> Array:
 
 func _run() -> void:
 	scene.measuring = true
+	# --no-vsync: uncapped, so the GPU stays at full clock and pass times are costs, not clock-limited
+	# (Docs/MarchExperiments.md, round 4).
+	if "--no-vsync" in OS.get_cmdline_user_args():
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	scene.renderer.set_gather_stats(true)
 	scene.camera.scripted = true
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)

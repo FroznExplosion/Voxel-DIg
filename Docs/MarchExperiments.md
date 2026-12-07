@@ -106,6 +106,32 @@ Another chat's windowed bench ran during this one too. **All absolute march time
 therefore unreliable; the within-run ratios hold** (default 0.62 x base, far LOD 0.47 x).
 A quiet re-measure is the next step.
 
+## Round 4, 2026-12-07 05:23-05:29: quiet re-measure, and why the numbers swung
+
+Editor closed, no other Godot runs (one may have started just before the last run), on AC, Balanced
+power plan, warm (avg 74-80 C, peaks 84-98 C, never held back; the last run waited until under 80 C).
+
+| Run | base | default E+C+64+K+S | + far LOD |
+|---|---|---|---|
+| vsync on (60 fps cap), run 1 | 7.45 | 5.24 | 4.35 |
+| vsync on, run 2 | 7.46 | 5.12 | 4.25 |
+| **vsync off** (uncapped) | **3.54** | **2.12** | **1.84** |
+
+Per shot, vsync off: default spawn 1.64, building 1.83, quarry 1.66, grazing 2.12, overview 3.33 ms;
+buried 9.2 ms.
+
+**Why the swing:** with frames capped at 60 fps the iGPU sits idle part of each frame and the
+driver lowers its clock, so every GPU timestamp roughly doubles. Round 3's fast numbers came from
+another chat's GPU-heavy bench holding the clock up. So:
+- **Cost of a pass (for comparisons and the 2.5 ms budget): measure uncapped** (`--no-vsync`).
+- **What the player gets:** capped at 60 fps the frame still fits (GPU frame ~9 ms of 16.7), the
+  clock just drops; the uncapped number is the headroom.
+- Rounds 1-2 were measured capped: their ratios hold, their absolute times are clock-limited.
+
+**Result:** at full clock the default march is **2.12 ms**, inside the 2.5 ms budget
+(SystemDesign.md 5); 1.84 ms with far LOD. The overview shot (45 m up, whole world in view) is the
+worst at 3.33 ms (2.21 with far LOD).
+
 ## Next candidates
 
 - Beam pre-pass (R9): rays start at a conservative depth per 8x8 tile.
