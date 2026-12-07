@@ -381,6 +381,24 @@ void main() {
 			vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, n.y * 0.5 + 0.5);
 			color = vec4(albedo * (pc.sun_color.rgb * ndl + ambient), 1.0);
 			normal_out = vec4(n * 0.5 + 0.5, 1.0);
+			// Fog and haze (V4): Godot's own Environment fog, from its scene data and with its formula
+			// (scene_forward_clustered.glsl fog_process: exponential distance fog, height fog, sun
+			// scatter), so voxels, Godot's meshes and the sky fade together and the edge of the last
+			// ring dissolves into the horizon. Godot does not fog our pixels itself: they are
+			// composited after its mesh shading.
+			if ((scene.data.flags & 16u) != 0u) {  // SCENE_DATA_FLAGS_USE_FOG
+				float dist = length(rel);
+				float fog = 1.0 - exp(min(0.0, -dist * scene.data.fog_density));
+				if (abs(scene.data.fog_height_density) >= 0.0001) {
+					float y = cam_now.y + rel.y;
+					fog = max(fog, 1.0 - exp(min(0.0, (y - scene.data.fog_height) * scene.data.fog_height_density)));
+				}
+				vec3 fog_color = scene.data.fog_light_color;
+				if (scene.data.fog_sun_scatter > 0.001) {
+					fog_color += pc.sun_color.rgb * pow(max(dot(rd, normalize(pc.sun_dir.xyz)), 0.0), 8.0) * scene.data.fog_sun_scatter;
+				}
+				color.rgb = mix(color.rgb, fog_color, fog);
+			}
 			if (debug_view == DEBUG_NORMALS) {
 				color = vec4(n * 0.5 + 0.5, 1.0);
 			} else if (debug_view == DEBUG_DEPTH) {

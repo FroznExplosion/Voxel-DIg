@@ -37,6 +37,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_cycle(&"upscaler")
 		KEY_F5:
 			_cycle(&"far_lod")
+		KEY_F6:
+			_cycle(&"fog")
 		KEY_F4:
 			var caps := [64, 128, 256, 512, 1024]
 			var i := caps.find(Settings.get_value(&"step_cap"))
@@ -63,7 +65,7 @@ func text() -> String:
 	var vp := get_viewport().get_viewport_rid()
 	var r: Dictionary = scene.renderer.get_stats()
 	var w: Dictionary = scene.world.get_stats()
-	var view_names: Array = Settings.DEFS[4]["options"]
+	var view_names: Array = Settings.DEFS[5]["options"]
 	var up_names: Array = Settings.DEFS[1]["options"]
 	var lines := [
 		"%d fps   frame cpu %.2f ms   gpu %.2f ms" % [Engine.get_frames_per_second(),
@@ -75,7 +77,7 @@ func text() -> String:
 		"voxel memory: GPU data %.0f MB (pools %.0f MB)   CPU %.0f MB   %.0f B/surface leaf" % [
 				w.get("packed_bytes", 0) / 1e6, w.get("gpu_pool_bytes", 0) / 1e6, w.get("heap_bytes", 0) / 1e6, w.get("bytes_per_surface_leaf", 0.0)],
 		"uploads: %d dirty sectors, %.1f KB last frame" % [w.get("dirty_sectors", 0), r.upload_bytes / 1024.0],
-		"internal %s  scale %.2f  %s   view %s   far LOD %s   [F2 view  F3 upscaler  F4 step cap  F5 far LOD]" % [r.internal_size,
+		"internal %s  scale %.2f  %s   view %s   far LOD %s   [F2 view  F3 upscaler  F4 step cap  F5 far LOD  F6 fog]" % [r.internal_size,
 				Settings.get_value(&"render_scale"), up_names[Settings.get_value(&"upscaler")], view_names[Settings.get_value(&"debug_view")],
 				"on" if Settings.get_value(&"far_lod") == 1 else "off"],
 		"camera %s" % [scene.camera.global_position.snapped(Vector3(0.1, 0.1, 0.1))],

@@ -73,6 +73,10 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			renderer.set_step_cap(int(value))
 		&"debug_view":
 			renderer.set_debug_view(int(value))
+		&"fog":
+			var env: Environment = $WorldEnvironment.environment
+			env.fog_enabled = int(value) > 0
+			env.fog_density = [0.0, 0.0003, 0.00045][int(value)]
 
 
 func _process(_delta: float) -> void:

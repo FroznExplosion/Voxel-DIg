@@ -3,6 +3,63 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-07: Phase 1 (terrain generation and LOD rings): gate met for flight
+
+Plan and decisions: [Phase1Plan.md](Phase1Plan.md). Scene: `scenes/rings.tscn` (the Phase 0 test
+world stays in `scenes/main.tscn`).
+
+### What runs
+
+- **Generator** (`core/terrain_gen`): 2.5D, integer-only fixed-point value noise (hills, mountains
+  under a low-frequency mask, -74..+526 m over +-100 km), grass / dry grass / snow (above ~420 m) /
+  cliff (steep) surface, 0.8 m dirt, strata bands; generates any ring level at its own resolution
+  (3/8 occupancy rule, fine octaves dropped). 70 ns per height, 39 us per brick.
+- **LOD rings** (`core/rings`, `VoxelRings`): 8 cubes of 16^3 sectors, 5 cm to 6.4 m voxels, a
+  3.3 km view radius, toroidal slots. Built on worker threads (below-normal priority, near rings
+  first, 12 threads), committed and packed on the main thread within time and byte budgets, never
+  waited on. Moves: shrink the render window, regenerate the slab, grow it back (in the same ordered
+  upload stream), with hysteresis; column heights cached so vertical moves reuse them.
+- **Ring march** (`shaders/voxel_rings_march.glsl`): the finest ring holding each point, ring
+  boundaries jittered per pixel (0 or 1 sector) for TAA to blend; exposed faces only, column skip
+  clamped to each ring's window, node cache; Godot's own Environment fog applied with Godot's formula
+  so voxels, meshes and sky fade together and the last ring's edge is hidden. Debug view "Rings".
+- Settings: Fog (Off / Light / Normal, F6). Probes: `gen_probe` (16), `ring_probe` (16), passing.
+  Flight pass: `res://scenes/rings.tscn -- --fly [--no-vsync]` (tools/shots/fly_pass.gd).
+
+### Gate measurement, 2026-12-07 08:44-08:45
+
+Legion Go, Low (1280 x 800, scale 0.67, FSR2, internal 857 x 536), 8 rings (3.3 km), fog Normal.
+Editor closed, no other Godot runs, warm (avg 74-77 C), **peak 88.1 C, not held back**, RAM >= 4.9 GB
+free. Flight: straight 1 km at **50 m/s**, 30 m above the highest ground ahead, 20 s.
+
+| | Capped (vsync, as played) | Uncapped (full GPU clock) |
+|---|---|---|
+| Frames | **1199 in 1200 vblanks: 1 dropped (59.9 fps)** | 3431 (5.83 ms mean, p99 13.2, max 25.3) |
+| Primary march | 7.08 ms mean (lowered clock) | **2.74 ms mean**, max 8.9 |
+| GPU frame | 11.16 ms mean, max 15.6 | 4.83 ms mean, max 13.8 |
+| Rings update (main thread) | 0.64 ms mean, max 6.9 | 0.37 ms mean, max 11.5 |
+| Streaming | 929 ring moves, ~300 MB uploaded (~250 KB/frame), never more than 1 MB a frame | |
+
+Static views (uncapped): near 2.3 ms, horizon 2.5, high 1.9 ms march. Rings build from nothing in
+1.4 s. Voxel data ~51-81 MB for 8 rings (GPU pools allocated 209 MB, live ~55-88 MB, no overflow).
+
+**Gate (SystemDesign.md 12):** 60 fps on Low with a 3 km view at 50 m/s: **met** (1 dropped frame
+in 20 s). No visible ring lines: rings switch at a jittered boundary and the ring debug view shows
+smooth bands; not yet checked by a probe. Generation within budget: workers keep up (the main
+thread's share is 0.4-0.6 ms a frame).
+
+### Phase 1 not built yet (known)
+
+- Physically based sky / aerial perspective LUTs (V3): Godot's procedural sky + fog stand in.
+- Dynamic resolution (R16), beam pre-pass (R9): not needed for the gate so far.
+- GPU generation (D13) and the bit-exact GPU port of the generator (D12 is CPU-only for now).
+- Caves (3D noise bands), streaming feedback (D14), the editable full-res simulation region (D15).
+- Ring transitions are not measured by a probe; "no visible lines" is by eye.
+- Uniform sectors under the ground are generated but never drawn; a camera deep inside terrain in
+  the ring scene costs as in Phase 0 (rays skip solid until air).
+- Pools are sized by hand (209 MB) instead of from measurement.
+
+
 ## 2026-12-06: Phase 0 (foundations) built
 
 ### What runs
