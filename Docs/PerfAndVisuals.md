@@ -25,16 +25,16 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | R5 | **Step cap per ray** with a fog or sky fallback | Bounded worst case at grazing angles | P0, **Built** (0dc04c3): default cap 256, sky fallback | All | — |
 | R6 | **8×8 thread tiles in Morton order** | Ray coherence, fewer divergent warps | P0, **Built** (0dc04c3) | All | — |
 | R7 | **Render scale + FSR2 upscale**, with voxel **depth and motion vectors** written into Godot's buffers | 2–2.5× fewer rays at near-native look. Stable under TAA | P0, **Built** (0dc04c3): FSR2 at 0.67; depth and velocity via the composite pass (Status.md spikes 1-2) | All (scale varies) | Godot FSR2; brickcity's FSR 2.2 option |
-| R8 | **Per-column max-height skip** for primary, shadow and AO rays | Video: ~half the steps; the worst case went from 20 to 56 fps in grass | P1 | All | The video |
+| R8 | **Per-column max-height skip** for primary, shadow and AO rays | Video: ~half the steps; the worst case went from 20 to 56 fps in grass | P1, **Built** early (MarchExperiments.md): voxel-exact max-height pyramid, also per ring | All | The video |
 | R9 | **Beam pre-pass**: march at 1/8 resolution for a conservative start depth per tile | Primary rays skip the empty space above terrain | P1 | All | [ESVO, Laine & Karras](https://research.nvidia.com/sites/default/files/publications/laine2010tr1_paper.pdf) |
-| R10 | **Clipmap LOD rings**: the voxel size doubles where a voxel reaches about 1 px. Every ring is about 1024 voxels across | Each doubling of view distance costs one ring (5–10 MB). About 13 km at 720p with ten rings | P1 | Rings: 7 / 8 / 9 / 10 | The video; [NVIDIA 3D clipmaps](https://cgvr.cs.uni-bremen.de/theses/finishedtheses/VoxelConeTracing/S4552-rt-voxel-based-global-illumination-gpus.pdf) |
-| R11 | **Toroidal (wrap-around) ring addressing**: moving one sector regenerates one slab, nothing is copied | Camera motion costs a thin slab per ring | P1 | All | [GPU Gems 2 ch. 2](https://developer.nvidia.com/gpugems/GPUGems2/gpugems2_chapter02.html) |
-| R12 | **Far rings generated directly** at their own resolution | A far view without full-res data | P1 | All | — |
-| R13 | **Hysteresis** on slab updates | No regeneration churn while the camera sits at a sector edge | P1 | All | — |
+| R10 | **Clipmap LOD rings**: the voxel size doubles where a voxel reaches about 1 px. Every ring is about 1024 voxels across | Each doubling of view distance costs one ring (5–10 MB). About 13 km at 720p with ten rings | P1, **Built** (Phase 1, 2026-12-07): 8 rings of 16^3 sectors, 5 cm to 6.4 m, 3.3 km | Rings: 7 / 8 / 9 / 10 | The video; [NVIDIA 3D clipmaps](https://cgvr.cs.uni-bremen.de/theses/finishedtheses/VoxelConeTracing/S4552-rt-voxel-based-global-illumination-gpus.pdf) |
+| R11 | **Toroidal (wrap-around) ring addressing**: moving one sector regenerates one slab, nothing is copied | Camera motion costs a thin slab per ring | P1, **Built** (Phase 1, 2026-12-07) | All | [GPU Gems 2 ch. 2](https://developer.nvidia.com/gpugems/GPUGems2/gpugems2_chapter02.html) |
+| R12 | **Far rings generated directly** at their own resolution | A far view without full-res data | P1, **Built** (Phase 1, 2026-12-07): CPU workers | All | — |
+| R13 | **Hysteresis** on slab updates | No regeneration churn while the camera sits at a sector edge | P1, **Built** (Phase 1, 2026-12-07): a ring moves when the camera is 2 sectors past centre | All | — |
 | R14 | **Secondary rays step to coarser rings** as they travel (cone rule `level = max(ring, log2(t/d0))`) | Far shadows and large AO in a few steps | P1 | All | Voxel cone tracing |
 | R15 | **Cached light-space sun shadow map**, time-sliced and refreshed for edited regions | Replaces a shadow ray per pixel on Low (the sun moves slowly, edits are local) | P1 | Low, Medium | Brickcity's baked sun shadows (Terrain.md 19.9) |
 | R16 | **Dynamic resolution** to a frame-time target | Holds 60 fps through heat throttling on the Legion Go | P1 | All | Brickcity heat log: 90–99 °C under load |
-| R17 | **Stochastic ring boundaries** (blue-noise jitter of switch distance ±10%, resolved by TAA) | No visible LOD lines, with no extra rays | P1 | All | [NVIDIA spatiotemporal blue noise](https://developer.nvidia.com/blog/rendering-in-real-time-with-spatiotemporal-blue-noise-textures-part-1) |
+| R17 | **Stochastic ring boundaries** (blue-noise jitter of switch distance ±10%, resolved by TAA) | No visible LOD lines, with no extra rays | P1, **Built** (Phase 1, 2026-12-07): per-pixel jitter of 0 or 1 sector, resolved by TAA | All | [NVIDIA spatiotemporal blue noise](https://developer.nvidia.com/blog/rendering-in-real-time-with-spatiotemporal-blue-noise-textures-part-1) |
 | R18 | **Objects pass with per-tile object lists** (vehicles, debris bodies, each marched in object space) | Dozens of machines and hundreds of bodies without per-object full-screen cost | P3a | All | Teardown's box raster + march |
 | R19 | **Half-res AO and shadows**, bilateral upsample | ~4× fewer secondary rays | P6 | Medium+ | — |
 | R20 | **Per-voxel-face radiance cache** (path-traced GI amortised over frames) | Bounce light at a fixed ray budget. Discrete faces make stable cache keys | P6 | High, Ultra | DoonEngine; [NAADF](https://www.cg.tuwien.ac.at/research/publications/2026/ulschmid-2026-naadf/ulschmid-2026-naadf-paper.pdf) |
@@ -55,8 +55,8 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | D8 | **Sparse side layers** for damage, fluid, fire, moisture | Zero cost where inactive | P2+ | All | Brickcity `BrickFluid` |
 | D9 | **Edit store as compressed sector deltas** over the deterministic generator | Small saves. Edits can be re-applied at any LOD | P2 | All | — |
 | D10 | **GPU mip rebuild of dirty sectors** (exposed-colour averaging) | Edits show at every ring without CPU work | P2 | All | — |
-| D11 | **2.5D-first generation**: column heights and strata, 3D noise only in cave and overhang bands | Slab generation an order of magnitude cheaper | P1 | All | — |
-| D12 | **Deterministic integer-hash generator, identical on CPU and GPU** | Physics (CPU) and rendering (GPU) agree to the bit, with no uploads of generated terrain | P1 | All | Brickcity GpuOffload.md 2.3 |
+| D11 | **2.5D-first generation**: column heights and strata, 3D noise only in cave and overhang bands | Slab generation an order of magnitude cheaper | P1, **Built** (Phase 1, 2026-12-07) | All | — |
+| D12 | **Deterministic integer-hash generator, identical on CPU and GPU** | Physics (CPU) and rendering (GPU) agree to the bit, with no uploads of generated terrain | P1, **partly built**: integer-only generator on the CPU; the GPU port is pending | All | Brickcity GpuOffload.md 2.3 |
 | D13 | **Background generation on a local RenderingDevice** | Generation off the render thread | P1 | All | Godot `create_local_rendering_device` |
 | D14 | **Streaming feedback buffer**: the ray marcher flags missing sectors and the CPU loads them | Loads exactly what is seen | P1–P2 | All | Virtual texturing |
 | D15 | **Simulation region** at full res around the player: 192 / 256 / 384 m | CPU memory ~90 / 160 / 350 MB | P1 | Varies | SystemDesign.md 2.2 |
@@ -83,9 +83,9 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | # | Feature | What it adds | Phase | Tier | Source |
 |---|---|---|---|---|---|
 | V1 | **Per-voxel palette colour + hashed per-material variation** (±4–8% value) | Grain and speckle with no memory cost | P0–P1, **Built** in P0 (0dc04c3): ±3–8% by material in the march shader | All | Teardown look |
-| V2 | **Exposed-colour downsampling + per-material occupancy threshold** for far rings | Far terrain keeps its true colours. Thin things (poles, trunks) survive LOD | P1 | All | The video's "balls on sticks" |
+| V2 | **Exposed-colour downsampling + per-material occupancy threshold** for far rings | Far terrain keeps its true colours. Thin things (poles, trunks) survive LOD | P1, **partly built**: far rings take the top voxel's colour (grass) and a 3/8 occupancy rule at generation; downsampling of edits comes with P2 | All | The video's "balls on sticks" |
 | V3 | **Physically based sky + aerial perspective** (LUT-based) | Scale and depth in far views. Hides LOD. Day and night colour for free | P1 | All | [Hillaire 2020](https://diglib.eg.org/handle/10.1111/cgf14050) |
-| V4 | **Height fog** | Valleys and atmosphere | P1 | All | — |
+| V4 | **Height fog** | Valleys and atmosphere | P1, **Built** (Phase 1, 2026-12-07): Godot Environment fog applied in the march with Godot's formula (setting Fog) | All | — |
 | V5 | **Voxel-corner AO** from neighbour masks at the hit | Crisp contact darkening near the camera | P1 | All | Classic voxel AO |
 | V6 | **Tonemap (AgX), exposure, colour grading LUT, FSR sharpening (RCAS)** | A finished image | P1 | All | Brickcity LightRig (AgX, its own exposure) |
 | V7 | **Per-voxel scorch, wet and paint** (recolour the palette entry or switch the brick to direct mode) | Destruction leaves marks | P3a | All | — |

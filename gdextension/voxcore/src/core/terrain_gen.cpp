@@ -50,7 +50,7 @@ struct Octave {
 constexpr Octave OCTAVES[] = { { 14, 2400 }, { 12, 1100 }, { 10, 320 }, { 8, 90 }, { 6, 22 }, { 4, 5 } };
 constexpr int32_t BASE_HEIGHT = 1600;      // 80 m
 constexpr int32_t MOUNTAIN_AMP = 7000;     // up to +350 m where the mountain mask is high
-constexpr int32_t SNOW_LINE = 7000;        // 350 m
+constexpr int32_t SNOW_LINE = 8400;        // 420 m
 constexpr int32_t DIRT_DEPTH = 16;         // 0.8 m
 
 constexpr uint32_t GRASS[2][4] = {

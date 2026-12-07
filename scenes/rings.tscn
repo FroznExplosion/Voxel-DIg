@@ -6,7 +6,7 @@
 [sub_resource type="ProceduralSkyMaterial" id="SkyMat"]
 sky_top_color = Color(0.32, 0.48, 0.75, 1)
 sky_horizon_color = Color(0.68, 0.76, 0.86, 1)
-ground_bottom_color = Color(0.3, 0.28, 0.25, 1)
+ground_bottom_color = Color(0.66, 0.73, 0.82, 1)
 ground_horizon_color = Color(0.68, 0.76, 0.86, 1)
 
 [sub_resource type="Sky" id="Sky"]
@@ -24,6 +24,14 @@ ssil_enabled = false
 sdfgi_enabled = false
 glow_enabled = false
 volumetric_fog_enabled = false
+fog_enabled = true
+fog_light_color = Color(0.66, 0.74, 0.85, 1)
+fog_light_energy = 1.0
+fog_sun_scatter = 0.15
+fog_density = 0.00045
+fog_sky_affect = 0.25
+fog_height = 60.0
+fog_height_density = 0.0
 
 
 [node name="Main" type="Node3D"]

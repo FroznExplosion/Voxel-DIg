@@ -21,6 +21,8 @@ const DEFS := [
 		"doc": "Most march steps per ray; past it the ray returns the sky colour (R5)."},
 	{"id": &"far_lod", "default": 0, "options": ["Off", "On"],
 		"doc": "Past ~40 m a non-empty 20 cm leaf (past ~160 m an 80 cm brick) is drawn as one block: faster, slightly chunkier far away (MarchExperiments.md, switch L)."},
+	{"id": &"fog", "default": 2, "options": ["Off", "Light", "Normal"],
+		"doc": "Distance haze (Godot Environment fog, matched by the voxel march). It also hides the edge of the farthest LOD ring."},
 	{"id": &"debug_view", "default": 0, "options": ["Shaded", "Steps", "Normals", "Depth", "Albedo", "Motion", "Rings"],
 		"doc": "The voxel renderer's output: shaded, step-count heat map, normals, linear depth, albedo."},
 ]
