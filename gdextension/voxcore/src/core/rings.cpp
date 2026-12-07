@@ -1,0 +1,370 @@
+// Engine-agnostic. NO Godot headers here.
+#include "core/rings.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace vox {
+
+// ---------------------------------------------------------------------------------------------
+// JobPool
+
+JobPool::JobPool(int threads) {
+	threads = std::max(1, threads);
+	for (int i = 0; i < threads; ++i) {
+		threads_.emplace_back([this]() {
+#ifdef _WIN32
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+			for (;;) {
+				std::function<void()> job;
+				{
+					std::unique_lock<std::mutex> lock(mutex_);
+					cv_.wait(lock, [this]() { return stop_ || queued_ > 0; });
+					if (stop_) {
+						return;
+					}
+					for (auto &q : jobs_) {
+						if (!q.empty()) {
+							job = std::move(q.front());
+							q.pop_front();
+							break;
+						}
+					}
+					queued_--;
+					running_++;
+				}
+				job();
+				running_--;
+			}
+		});
+	}
+}
+
+JobPool::~JobPool() {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		stop_ = true;
+		for (auto &q : jobs_) {
+			q.clear();  // unstarted jobs are dropped; running ones finish
+		}
+		queued_ = 0;
+	}
+	cv_.notify_all();
+	for (std::thread &t : threads_) {
+		t.join();
+	}
+}
+
+void JobPool::push(int priority, std::function<void()> job) {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		jobs_[std::clamp(priority, 0, PRIORITIES - 1)].push_back(std::move(job));
+		queued_++;
+	}
+	cv_.notify_one();
+}
+
+size_t JobPool::pending() const {
+	std::lock_guard<std::mutex> lock(mutex_);
+	return queued_ + size_t(running_.load());
+}
+
+// ---------------------------------------------------------------------------------------------
+// RingSet
+
+namespace {
+inline int32_t floor_div64(double v, int64_t size) {
+	return int32_t(std::floor(v / double(size)));
+}
+inline uint32_t ring_slot(int32_t x, int32_t y, int32_t z) {
+	return uint32_t(x & 15) + 16u * (uint32_t(y & 15) + 16u * uint32_t(z & 15));
+}
+} // namespace
+
+RingSet::RingSet(int rings, uint32_t seed, int threads) :
+		gen_(seed) {
+	rings = std::clamp(rings, 1, MAX_RINGS);
+	for (int i = 0; i < rings; ++i) {
+		auto r = std::make_unique<Ring>();
+		r->level = i;
+		r->world = std::make_unique<World>(RING_SECTORS, RING_SECTORS, RING_SECTORS);
+		rings_.push_back(std::move(r));
+	}
+	pool_ = std::make_unique<JobPool>(threads);
+	cache_.resize(rings_.size());
+}
+
+std::shared_ptr<const RingSet::ColumnHeights> RingSet::column_heights(int ring, int32_t sx, int32_t sz) {
+	const uint64_t key = (uint64_t(uint32_t(sx)) << 32) | uint32_t(sz);
+	{
+		std::lock_guard<std::mutex> lock(cache_mutex_);
+		auto it = cache_[ring].find(key);
+		if (it != cache_[ring].end()) {
+			return it->second;
+		}
+	}
+	auto h = std::make_shared<ColumnHeights>();
+	h->hmax = INT32_MIN;
+	for (int j = 0; j < 4; ++j) {
+		for (int i = 0; i < 4; ++i) {
+			gen_.brick_column(rings_[ring]->level, sx * 4 + i, sz * 4 + j, h->cols[j * 4 + i]);
+			h->hmax = std::max(h->hmax, h->cols[j * 4 + i].hmax);
+		}
+	}
+	std::lock_guard<std::mutex> lock(cache_mutex_);
+	auto [it, inserted] = cache_[ring].emplace(key, h);
+	return it->second;
+}
+
+void RingSet::evict_columns(int ring, int axis, int32_t fixed) {
+	if (axis == 1) {
+		return;  // a vertical move keeps every column
+	}
+	std::lock_guard<std::mutex> lock(cache_mutex_);
+	auto &m = cache_[ring];
+	for (auto it = m.begin(); it != m.end();) {
+		const int32_t sx = int32_t(uint32_t(it->first >> 32)), sz = int32_t(uint32_t(it->first));
+		if ((axis == 0 ? sx : sz) == fixed) {
+			it = m.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+RingSet::~RingSet() {
+	pool_.reset();  // joins the workers before the rings they write to go away
+}
+
+IVec3s RingSet::camera_sector(const Ring &r) const {
+	const int64_t size = int64_t(SECTOR_VOX) << r.level;
+	IVec3s c;
+	for (int a = 0; a < 3; ++a) {
+		c[a] = floor_div64(cam_[a], size);
+	}
+	return c;
+}
+
+void RingSet::set_camera(double x, double y, double z) {
+	cam_[0] = x;
+	cam_[1] = y;
+	cam_[2] = z;
+	for (auto &rp : rings_) {
+		Ring &r = *rp;
+		if (!r.started) {
+			start_ring(r, camera_sector(r));
+		} else {
+			try_move(r);
+		}
+	}
+}
+
+void RingSet::start_ring(Ring &r, const IVec3s &centre) {
+	r.started = true;
+	for (int a = 0; a < 3; ++a) {
+		r.storage_lo[a] = centre[a] - RING_SECTORS / 2;
+	}
+	r.render_lo = r.storage_lo;
+	r.render_hi = r.storage_lo;  // empty until the whole ring is built
+	r.move_id++;
+	r.grow_pending = true;
+	r.grow_lo = r.storage_lo;
+	for (int a = 0; a < 3; ++a) {
+		r.grow_hi[a] = r.storage_lo[a] + RING_SECTORS;
+	}
+	window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
+	schedule_all(r);
+}
+
+void RingSet::schedule_all(Ring &r) {
+	r.jobs_left = RING_SECTORS * RING_SECTORS * RING_SECTORS;
+	for (int z = 0; z < RING_SECTORS; ++z) {
+		for (int x = 0; x < RING_SECTORS; ++x) {
+			schedule_column(r, r.storage_lo[0] + x, r.storage_lo[2] + z, r.storage_lo[1], r.storage_lo[1] + RING_SECTORS);
+		}
+	}
+}
+
+void RingSet::schedule_slab(Ring &r, int axis, int32_t fixed) {
+	if (axis == 1) {
+		r.jobs_left = RING_SECTORS * RING_SECTORS;
+		for (int z = 0; z < RING_SECTORS; ++z) {
+			for (int x = 0; x < RING_SECTORS; ++x) {
+				schedule_column(r, r.storage_lo[0] + x, r.storage_lo[2] + z, fixed, fixed + 1);
+			}
+		}
+		return;
+	}
+	r.jobs_left = RING_SECTORS * RING_SECTORS;
+	for (int i = 0; i < RING_SECTORS; ++i) {
+		const int32_t sx = axis == 0 ? fixed : r.storage_lo[0] + i;
+		const int32_t sz = axis == 2 ? fixed : r.storage_lo[2] + i;
+		schedule_column(r, sx, sz, r.storage_lo[1], r.storage_lo[1] + RING_SECTORS);
+	}
+}
+
+void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int32_t y_hi) {
+	const int ring = r.level;
+	const int level = r.level;
+	const uint64_t move_id = r.move_id;
+	pool_->push(level, [this, ring, level, move_id, sx, sz, y_lo, y_hi]() {
+		const auto t0 = std::chrono::steady_clock::now();
+		const std::shared_ptr<const ColumnHeights> ch = column_heights(ring, sx, sz);
+		const TerrainGen::BrickColumn *cols = ch->cols;
+		const int32_t hmax = ch->hmax;
+		std::unique_ptr<Value[]> dense(new Value[BRICK_VOXELS]);
+		std::vector<std::unique_ptr<Build>> out;
+		for (int32_t sy = y_lo; sy < y_hi; ++sy) {
+			auto b = std::make_unique<Build>();
+			b->ring = ring;
+			b->move_id = move_id;
+			b->sector[0] = sx;
+			b->sector[1] = sy;
+			b->sector[2] = sz;
+			const int64_t sector_bottom = int64_t(sy) * (int64_t(SECTOR_VOX) << level);
+			if (sector_bottom > hmax) {
+				std::fill(std::begin(b->build.kinds), std::end(b->build.kinds), NodeKind::Empty);
+				std::fill(std::begin(b->build.refs), std::end(b->build.refs), 0u);
+			} else {
+				for (int bi = 0; bi < 64; ++bi) {
+					const int lx = bi & 3, ly = (bi >> 2) & 3, lz = bi >> 4;
+					const TerrainGen::BrickColumn &col = cols[lz * 4 + lx];
+					Value u = 0;
+					NodeKind k = gen_.classify_brick(col, sy * 4 + ly, u);
+					if (k == NodeKind::Mixed) {
+						gen_.fill_brick(col, sy * 4 + ly, dense.get());
+						b->build.bricks.emplace_back();
+						k = encode_brick(dense.get(), b->build.bricks.back(), u);
+						if (k != NodeKind::Mixed) {
+							b->build.bricks.pop_back();
+						}
+					}
+					b->build.kinds[bi] = k;
+					b->build.refs[bi] = k == NodeKind::Empty ? 0u : (k == NodeKind::Uniform ? (UNIFORM_FLAG | u) : uint32_t(b->build.bricks.size() - 1));
+				}
+			}
+			out.push_back(std::move(b));
+		}
+		gen_ns_ += uint64_t(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		for (auto &b : out) {
+			results_.push_back(std::move(b));
+		}
+	});
+}
+
+void RingSet::try_move(Ring &r) {
+	if (r.jobs_left > 0 || r.grow_pending) {
+		return;  // one move at a time
+	}
+	const IVec3s cs = camera_sector(r);
+	for (int a = 0; a < 3; ++a) {
+		const int32_t centre = r.storage_lo[a] + RING_SECTORS / 2;
+		const int32_t diff = cs[a] - centre;
+		if (diff >= 2 || diff <= -2) {  // hysteresis: more than one sector past centre
+			r.move_id++;
+			moves_++;
+			r.grow_pending = true;
+			int32_t fixed;
+			evict_columns(r.level, a, diff > 0 ? r.storage_lo[a] : r.storage_lo[a] + RING_SECTORS - 1);
+			if (diff > 0) {
+				// Drop the slab at lo, regenerate it as the slab at the old hi.
+				r.render_lo[a] = r.storage_lo[a] + 1;
+				r.storage_lo[a] += 1;
+				fixed = r.storage_lo[a] + RING_SECTORS - 1;
+			} else {
+				r.render_hi[a] = r.storage_lo[a] + RING_SECTORS - 1;
+				r.storage_lo[a] -= 1;
+				fixed = r.storage_lo[a];
+			}
+			window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
+			r.grow_lo = r.storage_lo;
+			for (int b = 0; b < 3; ++b) {
+				r.grow_hi[b] = r.storage_lo[b] + RING_SECTORS;
+			}
+			schedule_slab(r, a, fixed);
+			return;
+		}
+	}
+}
+
+int RingSet::poll(double budget_ms) {
+	const auto t0 = std::chrono::steady_clock::now();
+	std::vector<std::unique_ptr<Build>> taken;
+	{
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		taken.swap(results_);
+	}
+	int n = 0;
+	size_t i = 0;
+	for (; i < taken.size(); ++i) {
+		if (n > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > budget_ms) {
+			break;
+		}
+		Build &b = *taken[i];
+		Ring &r = *rings_[b.ring];
+		if (b.move_id == r.move_id) {
+			r.world->commit_sector(ring_slot(b.sector[0], b.sector[1], b.sector[2]), b.build);
+			r.jobs_left--;
+			committed_++;
+			n++;
+		}
+	}
+	if (i < taken.size()) {
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		for (; i < taken.size(); ++i) {
+			results_.push_back(std::move(taken[i]));
+		}
+	}
+	return n;
+}
+
+void RingSet::after_pack(int ring) {
+	Ring &r = *rings_[ring];
+	if (r.grow_pending && r.jobs_left == 0 && r.world->dirty_slot_count() == 0) {
+		r.render_lo = r.grow_lo;
+		r.render_hi = r.grow_hi;
+		r.grow_pending = false;
+		window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
+	}
+}
+
+void RingSet::take_window_changes(std::vector<WindowChange> &out) {
+	out.insert(out.end(), window_changes_.begin(), window_changes_.end());
+	window_changes_.clear();
+}
+
+RingSet::Stats RingSet::stats() const {
+	Stats s;
+	s.rings = int(rings_.size());
+	s.jobs_pending = int(pool_->pending());
+	{
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		s.builds_waiting = int(results_.size());
+	}
+	s.sectors_committed = committed_;
+	s.moves = moves_;
+	s.gen_ms_total = double(gen_ns_.load()) / 1e6;
+	for (const auto &r : rings_) {
+		bool full = true;
+		for (int a = 0; a < 3; ++a) {
+			full = full && (r->render_hi[a] - r->render_lo[a] >= RING_SECTORS - 1);
+		}
+		s.rings_ready += full ? 1 : 0;
+	}
+	return s;
+}
+
+} // namespace vox

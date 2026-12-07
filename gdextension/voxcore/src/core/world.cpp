@@ -686,33 +686,12 @@ void World::generate(const Generator &g, int threads) {
 				}
 			}
 			std::lock_guard<std::mutex> lock(pool_mutex);
-			const uint32_t old = top_[slot];
-			if (old != 0 && !(old & UNIFORM_FLAG)) {
-				free_sector(old - 1);
-			}
-			if (all_same && first_ref != 0xFFFFFFFFu) {
-				top_[slot] = first_ref;  // 0 or UNIFORM_FLAG|v
-			} else {
-				const uint32_t sid = alloc_sector();
-				Sector &s = sectors_[sid];
-				s.brick_mask = 0;
-				s.refs.clear();
-				for (int bi = 0; bi < 64; ++bi) {
-					if (kinds[bi] == NodeKind::Empty) {
-						continue;
-					}
-					s.brick_mask |= bit64(bi);
-					if (kinds[bi] == NodeKind::Uniform) {
-						s.refs.push_back(refs[bi]);
-					} else {
-						const uint32_t id = alloc_brick();
-						bricks_[id] = std::move(local[refs[bi]]);
-						s.refs.push_back(id);
-					}
-				}
-				top_[slot] = sid + 1;
-			}
-			mark_dirty(slot, ~uint64_t(0));
+			SectorBuild b;
+			std::copy(std::begin(kinds), std::end(kinds), std::begin(b.kinds));
+			std::copy(std::begin(refs), std::end(refs), std::begin(b.refs));
+			b.bricks.swap(local);
+			commit_sector(slot, b);
+			local.swap(b.bricks);
 		}
 	};
 
@@ -724,6 +703,46 @@ void World::generate(const Generator &g, int threads) {
 	for (std::thread &t : pool) {
 		t.join();
 	}
+}
+
+void World::commit_sector(uint32_t slot, SectorBuild &b) {
+	bool all_same = true;
+	uint32_t first = 0;
+	for (int bi = 0; bi < 64; ++bi) {
+		const uint32_t key = b.kinds[bi] == NodeKind::Mixed ? 0xFFFFFFFFu : (b.kinds[bi] == NodeKind::Empty ? 0u : b.refs[bi]);
+		if (bi == 0) {
+			first = key;
+		} else if (key != first) {
+			all_same = false;
+		}
+	}
+	const uint32_t old = top_[slot];
+	if (old != 0 && !(old & UNIFORM_FLAG)) {
+		free_sector(old - 1);
+	}
+	if (all_same && first != 0xFFFFFFFFu) {
+		top_[slot] = first;  // 0 or UNIFORM_FLAG|v
+	} else {
+		const uint32_t sid = alloc_sector();
+		Sector &s = sectors_[sid];
+		s.brick_mask = 0;
+		s.refs.clear();
+		for (int bi = 0; bi < 64; ++bi) {
+			if (b.kinds[bi] == NodeKind::Empty) {
+				continue;
+			}
+			s.brick_mask |= bit64(bi);
+			if (b.kinds[bi] == NodeKind::Uniform) {
+				s.refs.push_back(b.refs[bi]);
+			} else {
+				const uint32_t id = alloc_brick();
+				bricks_[id] = std::move(b.bricks[b.refs[bi]]);
+				sectors_[sid].refs.push_back(id);
+			}
+		}
+		top_[slot] = sid + 1;
+	}
+	mark_dirty(slot, ~uint64_t(0));
 }
 
 WorldStats World::stats() const {
