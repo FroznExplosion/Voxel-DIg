@@ -81,6 +81,31 @@ peaks 87-90 C, never held back)
 
 Still over the 2.5 ms budget (default 4.5 ms, 3.8 ms with far LOD).
 
+## Round 3, 2026-12-07 00:44-00:47 (user feedback on the look)
+
+- **Far LOD colour:** a leaf or brick seen from far away took its first stored voxel, which is its
+  bottom (dirt), so far hills turned brown. It now takes the top voxel of the top leaf (grass).
+- **LOD by chunk:** the level is chosen per sector (3.2 m) from the camera's distance to the
+  sector's centre, not per ray distance, so LOD boundaries follow the chunk grid instead of a circle
+  sliding with the camera. (Proper per-sector rings with toroidal streaming are Phase 1.)
+- **Inside the terrain:** the 32-step cap made a "sphere" around the camera (inside it solid was
+  skipped, beyond it buried voxels were drawn darkened). The cap is gone: a ray inside solid skips
+  until air, so only faces touching air are ever drawn, as with mesh face culling (with caves, the
+  cave walls and the surface show). Full leaves are skipped whole while inside solid. Cost with the
+  camera buried: ~9.5 ms (only while inside the ground).
+
+| Config (one run) | spawn | building | quarry | grazing | overview | Mean | buried |
+|---|---|---|---|---|---|---|---|
+| base | 2.88 | 2.92 | 2.47 | 4.63 | 6.18 | 3.82 | 0.22 |
+| **default E+C+64+K+S** | 1.72 | 1.94 | 1.75 | 2.84 | 3.51 | **2.35** | 9.49 |
+| default + far LOD | 1.68 | 1.80 | 1.60 | 1.74 | 2.19 | 1.80 | 9.34 |
+
+Same steps per ray as rounds 1-2 (base spawn 38.5), but every time is far lower: earlier runs
+overlapped other chats' CPU-heavy probes, and on the Legion Go CPU and GPU share one power budget.
+Another chat's windowed bench ran during this one too. **All absolute march times so far are
+therefore unreliable; the within-run ratios hold** (default 0.62 x base, far LOD 0.47 x).
+A quiet re-measure is the next step.
+
 ## Next candidates
 
 - Beam pre-pass (R9): rays start at a conservative depth per 8x8 tile.

@@ -135,16 +135,29 @@ uint column_height(int level, ivec2 xz) {
 	return heights[off + uint(c.x + c.y * w.x)];
 }
 
-// A colour for a whole non-empty leaf seen from far away (FLAG_LOD): its uniform value, the brick's
-// fill value, or its first voxel.
+// The index of a set child in the highest occupied row (y) of a 4^3 mask (child = x | y << 2 | z << 4).
+uint top_child(uvec2 m) {
+	for (int y = 3; y >= 0; y--) {
+		uvec2 row = m & (uvec2(0x000F000Fu) << uint(4 * y));
+		if (row.x != 0u) {
+			return uint(findLSB(row.x));
+		}
+		if (row.y != 0u) {
+			return 32u + uint(findLSB(row.y));
+		}
+	}
+	return 0u;
+}
+
+// A colour for a whole non-empty leaf seen from far away (FLAG_LOD): its TOP voxel, so a surface leaf
+// shows its grass, not the dirt under it (user, 2026-12-07). Fill leaves are one value.
 uint leaf_lod_value(uvec4 b, uvec4 f, uint li) {
 	if (mask_bit(f.xy, li)) {
 		return f.z;
 	}
 	uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
 	uvec2 m = leaf_masks[lidx];
-	uint vi = (m.x != 0u) ? uint(findLSB(m.x)) : 32u + uint(findLSB(m.y));
-	return fetch_voxel(b, lidx, m, vi);
+	return fetch_voxel(b, lidx, m, top_child(m));
 }
 
 // March in voxel units from o along d (normalised), from t0 to t1.
@@ -179,6 +192,9 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 	uvec4 b = uvec4(0u);
 	uvec4 f = uvec4(0u);
 	bool coarse = true;  // the last step left an empty sector or brick (or a column)
+	// FLAG_LOD picks the level per SECTOR (3.2 m chunk), from the camera's distance to the sector's
+	// centre, so LOD boundaries follow the chunk grid instead of a circle that slides with the camera.
+	float sector_dist = 0.0;
 	for (uint i = 0u; i < step_cap; i++) {
 		h.steps = i + 1u;
 		vec3 lo;
@@ -208,6 +224,7 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 				cur_sc = sc;
 				cur_bc = ivec3(-1);
 			}
+			sector_dist = length(vec3(sc * 64 + 32) - o);
 			if (s.w == 0u) {
 				size = 64;
 			} else if ((s.w & UNIFORM_FLAG) != 0u) {
@@ -234,9 +251,9 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 						solid_size = 16;
 					} else {
 						uint li = child_index(uvec3((cell >> 2) & 3));
-						if (t > lod_brick) {
-							// Far: the whole brick is one hit, coloured by its fill value or a leaf.
-							value = (f.z != 0u) ? f.z : leaf_lod_value(b, f, uint(findLSB(b.x != 0u ? b.x : b.y)) + (b.x != 0u ? 0u : 32u));
+						if (sector_dist > lod_brick) {
+							// Far: the whole brick is one hit, coloured by the top voxel of its top leaf.
+							value = leaf_lod_value(b, f, top_child(b.xy));
 							size = 0;
 							solid_size = 16;
 						} else if (!mask_bit(b.xy, li)) {
@@ -245,7 +262,7 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 							value = f.z;  // a full leaf of the brick's fill value: no entry
 							size = 0;
 							solid_size = 4;
-						} else if (t > lod_leaf) {
+						} else if (sector_dist > lod_leaf) {
 							value = leaf_lod_value(b, f, li);
 							size = 0;
 							solid_size = 4;
@@ -258,6 +275,9 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 							} else {
 								value = fetch_voxel(b, lidx, m, vi);
 								size = 0;
+								if (all(equal(m, uvec2(0xFFFFFFFFu)))) {
+									solid_size = 4;  // a full leaf: skip it whole when inside solid
+								}
 							}
 						}
 					}
@@ -267,17 +287,10 @@ Hit march(vec3 o, vec3 d, float t0, float t1, uint step_cap, int entry_axis) {
 				if (value == 0u) {
 					size = 1;  // uniform air (never stored, but safe)
 					in_solid = false;
-				} else if (in_solid && i < 32u) {
-					size = solid_size;  // still inside the ground: skip the solid node
 				} else if (in_solid) {
-					// Deep inside the ground: stop skipping (it would cost up to the step cap) and
-					// show the material here, darkened.
-					h.hit = true;
-					h.inside = true;
-					h.value = value;
-					h.cell = cell;
-					h.t = t;
-					return h;
+					// Still inside the ground: skip the solid node. Only faces touching air are ever
+					// drawn, so from inside the terrain you see the surfaces beyond it (user, 2026-12-07).
+					size = solid_size;
 				} else {
 					h.hit = true;
 					h.value = value;
