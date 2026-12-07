@@ -1,0 +1,60 @@
+// Engine-agnostic. NO Godot headers here.
+//
+// The Phase 1 terrain generator (Docs/Phase1Plan.md, SystemDesign.md 4.2-4.3, PerfAndVisuals D11/D12):
+// 2.5D (one surface height per column, strata by absolute height), deterministic, INTEGER ARITHMETIC
+// ONLY, so a GPU port gives the same bits. It generates any ring level directly at its own
+// resolution: a level-L voxel is 2^L level-0 (5 cm) voxels on each axis.
+//
+// Coordinates are level-0 voxel units unless named otherwise (int32: +-107,000 km).
+#pragma once
+
+#include "core/gpu_layout.h"
+#include "core/world.h"
+
+#include <cstdint>
+
+namespace vox {
+
+enum GenMaterial : uint32_t {
+	GMAT_GRASS = 1,
+	GMAT_DIRT = 2,
+	GMAT_ROCK = 3,
+	GMAT_SAND = 7,
+	GMAT_SNOW = 8,
+};
+
+class TerrainGen {
+public:
+	explicit TerrainGen(uint32_t seed = 1) :
+			seed_(seed) {}
+	uint32_t seed() const { return seed_; }
+
+	// Surface height at level-0 column (x, z), in level-0 voxels: voxels with y < height are ground.
+	// `level` drops octaves finer than twice that level's voxel (filtering by omission), so far rings
+	// do not alias; level 0 has every octave.
+	int32_t height(int32_t x, int32_t z, int level = 0) const;
+
+	// The heights a brick column needs at `level`: 18 x 18 level-L columns (the brick's 16 x 16 and a
+	// border of one for slopes), sampled at level-L column centres.
+	struct BrickColumn {
+		int level = 0;
+		int32_t bx = 0, bz = 0;  // brick coordinates at that level
+		int32_t h[18 * 18];      // level-0 voxels
+		int32_t hmin = 0, hmax = 0;  // over the inner 16 x 16
+		int32_t at(int x, int z) const { return h[(z + 1) * 18 + (x + 1)]; }  // x, z in -1..16
+	};
+	void brick_column(int level, int32_t bx, int32_t bz, BrickColumn &out) const;
+
+	// Brick (bx, by, bz) at `level`: empty, one value, or mixed (then fill writes 16^3 values).
+	NodeKind classify_brick(const BrickColumn &col, int32_t by, Value &uniform) const;
+	void fill_brick(const BrickColumn &col, int32_t by, Value *dense) const;
+
+	// One voxel at `level` (for probes): the value fill_brick would write.
+	Value voxel(int level, int32_t x, int32_t y, int32_t z) const;  // level-L voxel coordinates
+
+private:
+	uint32_t seed_;
+	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
+};
+
+} // namespace vox
