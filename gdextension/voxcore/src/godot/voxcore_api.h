@@ -16,6 +16,12 @@ public:
 	// Handoff-Phase0.md 4.2 / jolt_probe: drop a box onto a static box in our own Jolt world.
 	static Dictionary jolt_smoke_test(int steps, float drop_height);
 	static String version();
+	// Phase 1 terrain generator (core/terrain_gen.h), for gen_probe.
+	static int gen_height(int seed, int x, int z, int level);
+	static int gen_voxel(int seed, int level, int x, int y, int z);
+	// Classify vs fill agreement over `count` bricks around the origin at `level`.
+	static Dictionary gen_check_bricks(int seed, int level, int count);
+	static Dictionary gen_bench(int seed);
 };
 
 } // namespace godot
