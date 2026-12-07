@@ -60,6 +60,8 @@ func _run() -> void:
 	var march := []
 	var gpu := []
 	var upd := []
+	var up_bytes := []
+	var pack_ms := []
 	var jobs := 0
 	var prev := Time.get_ticks_usec()
 	var elapsed := 0.0
@@ -70,14 +72,21 @@ func _run() -> void:
 		prev = now
 		elapsed += d
 		pos.x += SPEED * d
-		pos.y = lerpf(pos.y, w.terrain_height(pos.x + 60.0, pos.z) + 30.0, minf(1.0, d * 2.0))
+		# 30 m above the highest ground under and ahead of the camera (never inside a hill: a buried
+		# camera is a different, expensive case).
+		var ground := -INF
+		for ahead in [0.0, 20.0, 40.0, 60.0, 90.0]:
+			ground = maxf(ground, w.terrain_height(pos.x + ahead, pos.z))
+		pos.y = maxf(ground + 12.0, lerpf(pos.y, ground + 30.0, minf(1.0, d * 2.0)))
 		scene.camera.look_from(pos, pos + Vector3(100, -15, 20))
 		dt.append(d * 1000.0)
 		var r: Dictionary = scene.renderer.get_stats()
 		march.append(r.march_gpu_ms)
 		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
-		var s: Dictionary = w.get_stats()
+		var s: Dictionary = w.get_frame_stats()
 		upd.append(s.last_update_ms)
+		pack_ms.append(s.last_pack_ms)
+		up_bytes.append(r.upload_bytes)
 		jobs = maxi(jobs, s.jobs_pending)
 	var t_end := Time.get_time_string_from_system()
 	get_viewport().get_texture().get_image().save_png("res://shots/fly_end.png")
@@ -86,7 +95,26 @@ func _run() -> void:
 		over[0] += 1 if v > 17.5 else 0
 		over[1] += 1 if v > 20.0 else 0
 		over[2] += 1 if v > 33.4 else 0
+	# The worst frames, with what else happened in them (the GPU and upload numbers lag a frame or two).
+	var order := range(dt.size())
+	order.sort_custom(func(a, b): return dt[a] > dt[b])
+	for k in mini(6, order.size()):
+		var i: int = order[k]
+		var near_up := 0
+		for j in range(maxi(0, i - 2), mini(dt.size(), i + 3)):
+			near_up = maxi(near_up, up_bytes[j])
+		print("[fly] worst #%d frame %d: %.1f ms  march %.2f  gpu %.2f  rings update %.2f ms (pack %.2f)  upload (+-2 frames) %.0f KB" % [
+				k + 1, i, dt[i], march[i], gpu[i], upd[i], pack_ms[i], near_up / 1024.0])
+	var total_up := 0
+	for b in up_bytes:
+		total_up += b
+	print("[fly] uploads: %.1f MB over the flight, %.0f KB per frame mean, max %.0f KB" % [total_up / 1e6, total_up / 1024.0 / maxf(1, up_bytes.size()), up_bytes.max() / 1024.0])
 	var st: Dictionary = w.get_stats()
+	# With vsync the measured frame times jitter around the vblank; what counts is frames presented
+	# against vblanks elapsed (60 Hz panel at 1280 x 800 on the Legion Go's Low preset).
+	if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED:
+		var vblanks := roundi(elapsed * 60.0)
+		print("[fly] vsync: %d frames in %d vblanks: %d dropped (%.1f fps)" % [dt.size(), vblanks, maxi(0, vblanks - dt.size()), dt.size() / elapsed])
 	print("[fly] flight %.0f m in %.1f s, %d frames: frame mean %.2f ms, max %.2f, p99 %.2f; over 17.5 ms %d, over 20 ms %d, over 33 ms %d" % [
 			SPEED * FLIGHT_S, elapsed, dt.size(), _mean(dt), dt.max(), _pct(dt, 0.99), over[0], over[1], over[2]])
 	print("[fly] march mean %.2f ms max %.2f; GPU frame mean %.2f ms max %.2f; rings update mean %.2f ms max %.2f; most jobs pending %d; ring moves %d" % [

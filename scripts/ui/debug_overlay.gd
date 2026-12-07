@@ -81,6 +81,8 @@ func text() -> String:
 		"camera %s" % [scene.camera.global_position.snapped(Vector3(0.1, 0.1, 0.1))],
 	]
 	if w.has("rings"):
+		var fs: Dictionary = scene.world.get_frame_stats()
+		w.merge(fs, true)
 		lines.append("rings: %d of %d ready, %d jobs, %d builds waiting, %d moves, update %.2f ms (commits %.2f ms, %d sectors)" % [
 				w.rings_ready, w.rings, w.jobs_pending, w.builds_waiting, w.moves, w.last_update_ms, w.last_commit_ms, w.last_committed])
 	return "\n".join(lines)

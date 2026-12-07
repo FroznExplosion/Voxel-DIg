@@ -84,7 +84,8 @@ public:
 	void begin_frame() { end_frame(); }
 	// Pack dirty sectors of `w` (region `region`) into `out` until `byte_cap` is reached (always at
 	// least one sector when any is dirty). Returns the bytes packed.
-	size_t pack(World &w, size_t byte_cap, UploadBatch &out, int region = 0);
+	// `time_budget_ms` > 0 also stops packing (after a whole sector) once that much time has passed.
+	size_t pack(World &w, size_t byte_cap, UploadBatch &out, int region = 0, double time_budget_ms = 0.0);
 	// The LOD rings' render windows (gpu_layout.h buffer 7), in the same ordered stream as the data.
 	static void emit_ring_window(int ring, const int32_t lo[3], const int32_t hi[3], int32_t level, UploadBatch &out);
 
