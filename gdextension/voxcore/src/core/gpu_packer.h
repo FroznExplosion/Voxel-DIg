@@ -49,6 +49,7 @@ struct GpuCapacity {
 	uint32_t leaves = 0;        // leaf masks and leaf data entries
 	uint32_t payload = 0;       // uints
 	uint32_t heights = 0;       // the heights pyramid (gpu_layout.h, buffer 6)
+	uint32_t rings = 0;         // ring windows (buffer 7)
 	uint64_t bytes(GpuBuffer b) const;
 	uint64_t total_bytes() const;
 };
@@ -72,9 +73,20 @@ public:
 	explicit GpuPacker(const GpuCapacity &cap);
 	const GpuCapacity &capacity() const { return cap_; }
 
-	// Pack dirty sectors of `w` into `out` until `byte_cap` is reached (always at least one sector
-	// when any is dirty). Returns the bytes packed.
-	size_t pack(World &w, size_t byte_cap, UploadBatch &out);
+	// Several worlds can share the pools (the LOD rings): each is a REGION with its own range of
+	// sector slots and of the heights buffer. Region 0 is made from the capacity's world_nx/nz.
+	// Heights are absolute: a world's local sector layer sy holds absolute layer
+	// y_lo + ((sy - y_lo) mod ny); a column with nothing in it gets `empty_height`.
+	int add_region(int nx, int ny, int nz, uint32_t slot_base, uint32_t heights_base, int32_t empty_height);
+	void set_region_y_lo(int region, int32_t y_lo) { regions_[region].y_lo = y_lo; }
+
+	// Once a frame, before the pack calls: frees from the previous frame become reusable.
+	void begin_frame() { end_frame(); }
+	// Pack dirty sectors of `w` (region `region`) into `out` until `byte_cap` is reached (always at
+	// least one sector when any is dirty). Returns the bytes packed.
+	size_t pack(World &w, size_t byte_cap, UploadBatch &out, int region = 0);
+	// The LOD rings' render windows (gpu_layout.h buffer 7), in the same ordered stream as the data.
+	static void emit_ring_window(int ring, const int32_t lo[3], const int32_t hi[3], int32_t level, UploadBatch &out);
 
 	struct Stats {
 		uint64_t bricks_live = 0;
@@ -108,12 +120,18 @@ private:
 	std::vector<int32_t> free_states_;
 	uint64_t bricks_live_ = 0, overflows_ = 0;
 
-	// Column height pyramid (CPU copy; changed cells are emitted with the batch).
-	HeightsLayout hl_{};
-	std::vector<uint32_t> heights_;
-	std::vector<uint8_t> column_dirty_;  // per sector column
-	std::vector<uint32_t> dirty_columns_;
-	void update_heights(const World &w, UploadBatch &out);
+	// Per region: slots, and the column height pyramid (CPU copy; changed cells go out with the batch).
+	struct Region {
+		int nx = 0, ny = 0, nz = 0;
+		uint32_t slot_base = 0, heights_base = 0;
+		int32_t y_lo = 0, empty_height = 0;
+		HeightsLayout hl{};
+		std::vector<uint32_t> heights;
+		std::vector<uint8_t> column_dirty;  // per sector column
+		std::vector<uint32_t> dirty_columns;
+	};
+	std::vector<Region> regions_;
+	void update_heights(const World &w, Region &rg, UploadBatch &out);
 
 	void free_gpu_brick(uint32_t gslot);
 	uint32_t pack_brick(const Brick &b, UploadBatch &out);  // returns gpu slot or NONE

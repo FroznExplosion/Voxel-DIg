@@ -50,7 +50,12 @@
 //                (16, 64, 256, 1024). Level 0 is (nx*4) x (nz*4) cells, each level is the previous
 //                divided by 4, rounded up; levels are stored one after another, row-major (x fastest).
 //                A cell holds the height (voxels, exclusive) above which its column is empty, exact to
-//                the voxel (the top occupied row of the column's highest brick). heights_layout() gives the sizes and offsets. Voxel v of a leaf with
+//                the voxel (the top occupied row of the column's highest brick). Stored as int32:
+//                absolute voxel height at that world's level (rings: a ring's own voxel units).
+//   7 rings      per LOD ring, {ivec4 window_lo, ivec4 window_hi}: the absolute sector coordinates the
+//                march may use, [lo, hi) (w of lo: the ring's level). Rings are cubes of 16^3 sectors in
+//                toroidal slots: sector c of ring r lives in slot r*4096 + (c.x&15) + 16*((c.y&15) +
+//                16*(c.z&15)); its heights at r * heights_layout(16,16).total. heights_layout() gives the sizes and offsets. Voxel v of a leaf with
 //                occupancy m is at byte offset popcount(m & ((1 << v) - 1)) (x3 when DIRECT).
 #pragma once
 
@@ -77,11 +82,12 @@ enum GpuBuffer : uint8_t {
 	BUF_LEAF_DATA = 4,
 	BUF_PAYLOAD = 5,
 	BUF_HEIGHTS = 6,
-	BUF_COUNT = 7,
+	BUF_RINGS = 7,
+	BUF_COUNT = 8,
 };
 
 // Bytes per element of each buffer.
-constexpr uint32_t GPU_ELEM_BYTES[BUF_COUNT] = { 16, 4, 32, 8, 4, 4, 4 };
+constexpr uint32_t GPU_ELEM_BYTES[BUF_COUNT] = { 16, 4, 32, 8, 4, 4, 4, 32 };
 
 constexpr int HEIGHT_LEVELS = 4;
 struct HeightsLayout {

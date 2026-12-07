@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/gpu_packer.h"
+#include "godot/voxel_rings.h"
 #include "godot/voxel_world.h"
 
 #include <godot_cpp/classes/compositor_effect.hpp>
@@ -42,6 +43,9 @@ public:
 
 	void set_world(const Ref<VoxelWorld> &w);
 	Ref<VoxelWorld> get_world() const;
+	// The Phase 1 LOD rings; when set, they are drawn instead of the world (shaders/voxel_rings_march.glsl).
+	void set_rings(const Ref<VoxelRings> &r);
+	Ref<VoxelRings> get_rings() const;
 	void set_step_cap(int v) { step_cap_ = v; }
 	int get_step_cap() const { return step_cap_; }
 	void set_debug_view(int v) { debug_view_ = v; }
@@ -64,6 +68,7 @@ public:
 
 private:
 	Ref<VoxelWorld> world_;
+	Ref<VoxelRings> rings_;
 	mutable std::mutex settings_mutex_;
 	std::atomic<int> step_cap_{ 512 };
 	std::atomic<int> debug_view_{ 0 };
@@ -80,6 +85,7 @@ private:
 	bool init_done_ = false, init_failed_ = false;
 	RID march_shader_, march_pipeline_;
 	RID march64_shader_, march64_pipeline_;  // USE_INT64 variant
+	RID rings_shader_, rings_pipeline_;      // the LOD rings march
 	// Specialised march pipelines (switch S = 64), by key flags | debug_view << 8 | stats << 12.
 	struct MarchVariant {
 		RID shader, pipeline;

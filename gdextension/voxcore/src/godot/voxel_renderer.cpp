@@ -68,6 +68,20 @@ struct MarchPush {
 };
 static_assert(sizeof(MarchPush) == 112, "push constant layout");
 
+// Push constants of voxel_rings_march.glsl (std430, 112 bytes).
+struct RingsPush {
+	int32_t cam[4];
+	float cam_frac[4];
+	float sun_dir[4];
+	float sun_color[4];
+	float sky_color[4];
+	float ground_color[4];
+	int32_t size[2];
+	uint32_t frame;
+	uint32_t flags;
+};
+static_assert(sizeof(RingsPush) == 112, "push constant layout");
+
 // Read a shader source under res://shaders/, expanding `#include "file"` (relative to that folder).
 String load_source(const String &path, int depth = 0) {
 	const String text = FileAccess::get_file_as_string(path);
@@ -100,6 +114,8 @@ String load_source(const String &path, int depth = 0) {
 void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_world", "world"), &VoxelRenderer::set_world);
 	ClassDB::bind_method(D_METHOD("get_world"), &VoxelRenderer::get_world);
+	ClassDB::bind_method(D_METHOD("set_rings", "rings"), &VoxelRenderer::set_rings);
+	ClassDB::bind_method(D_METHOD("get_rings"), &VoxelRenderer::get_rings);
 	ClassDB::bind_method(D_METHOD("set_step_cap", "steps"), &VoxelRenderer::set_step_cap);
 	ClassDB::bind_method(D_METHOD("get_step_cap"), &VoxelRenderer::get_step_cap);
 	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &VoxelRenderer::set_debug_view);
@@ -128,7 +144,7 @@ void VoxelRenderer::_notification(int p_what) {
 		return;
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_ }) {
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
@@ -152,6 +168,16 @@ void VoxelRenderer::set_world(const Ref<VoxelWorld> &w) {
 Ref<VoxelWorld> VoxelRenderer::get_world() const {
 	std::lock_guard<std::mutex> lock(settings_mutex_);
 	return world_;
+}
+
+void VoxelRenderer::set_rings(const Ref<VoxelRings> &r) {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	rings_ = r;
+}
+
+Ref<VoxelRings> VoxelRenderer::get_rings() const {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	return rings_;
 }
 
 void VoxelRenderer::set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground) {
@@ -275,6 +301,10 @@ bool VoxelRenderer::ensure_init() {
 		return false;
 	}
 	march_pipeline_ = rd_->compute_pipeline_create(march_shader_);
+	rings_shader_ = compile("res://shaders/voxel_rings_march.glsl", "VoxelRingsMarch");
+	if (rings_shader_.is_valid()) {
+		rings_pipeline_ = rd_->compute_pipeline_create(rings_shader_);
+	}
 	march64_shader_ = compile("res://shaders/voxel_march.glsl", "VoxelMarch64", "#extension GL_ARB_gpu_shader_int64 : require\n#define USE_INT64\n");
 	if (march64_shader_.is_valid()) {
 		march64_pipeline_ = rd_->compute_pipeline_create(march64_shader_);
@@ -328,18 +358,25 @@ void VoxelRenderer::free_buffers() {
 
 void VoxelRenderer::sync_world() {
 	Ref<VoxelWorld> w;
+	Ref<VoxelRings> rg;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
 		w = world_;
+		rg = rings_;
 	}
-	if (w.is_null()) {
+	if (w.is_null() && rg.is_null()) {
 		return;
 	}
 	const auto t0 = std::chrono::steady_clock::now();
 	batches_.clear();
 	uint64_t gen = 0;
 	vox::GpuCapacity cap;
-	w->take_batches(batches_, gen, cap);
+	if (rg.is_valid()) {
+		rg->take_batches(batches_, gen, cap);
+		gen |= 1ull << 63;  // rings and a world never share a generation number
+	} else {
+		w->take_batches(batches_, gen, cap);
+	}
 	if (gen != world_generation_ || cap.total_bytes() != cap_.total_bytes() || !bufs_[0].is_valid()) {
 		if (cap.refs == 0) {
 			return;  // no pools sized yet (pack_uploads sizes them)
@@ -445,10 +482,12 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	ensure_images(size);
 
 	Ref<VoxelWorld> w;
+	Ref<VoxelRings> rg;
 	MarchPush pc{};
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
 		w = world_;
+		rg = rings_;
 		pc.sun_dir[0] = sun_dir_.x;
 		pc.sun_dir[1] = sun_dir_.y;
 		pc.sun_dir[2] = sun_dir_.z;
@@ -462,9 +501,48 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		pc.ground_color[1] = ground_color_.g;
 		pc.ground_color[2] = ground_color_.b;
 	}
-	if (w.is_null()) {
+	if (w.is_null() && rg.is_null()) {
 		return;
 	}
+	const bool rings_mode = rg.is_valid() && rings_pipeline_.is_valid();
+	if (rg.is_valid() && !rings_mode) {
+		return;
+	}
+	if (rings_mode) {
+		w = Ref<VoxelWorld>();
+	}
+	PackedByteArray push;
+	RID shader, pipeline;
+	int nbufs = vox::BUF_RINGS;  // the Phase 0 march has no ring windows
+	if (rings_mode) {
+		RingsPush rp{};
+		const double vs = rg->get_voxel_size();
+		const Vector3 cam = sd->get_cam_transform().origin;
+		const double c[3] = { double(cam.x) / vs, double(cam.y) / vs, double(cam.z) / vs };
+		for (int a = 0; a < 3; ++a) {
+			rp.cam[a] = int32_t(std::floor(c[a]));
+			rp.cam_frac[a] = float(c[a] - std::floor(c[a]));
+		}
+		rp.cam[3] = rg->get_ring_count();
+		rp.cam_frac[3] = float(vs);
+		std::memcpy(rp.sun_dir, pc.sun_dir, sizeof(rp.sun_dir));
+		std::memcpy(rp.sun_color, pc.sun_color, sizeof(rp.sun_color));
+		std::memcpy(rp.sky_color, pc.sky_color, sizeof(rp.sky_color));
+		std::memcpy(rp.ground_color, pc.ground_color, sizeof(rp.ground_color));
+		rp.sun_dir[3] = float(std::max(1, int(step_cap_)));
+		rp.sun_color[3] = gather_stats_ ? 1.0f : 0.0f;
+		rp.sky_color[3] = float(int(debug_view_));
+		rp.size[0] = size.x;
+		rp.size[1] = size.y;
+		rp.frame = frame_++;
+		rp.flags = uint32_t(int(march_flags_));
+		push.resize(sizeof(RingsPush));
+		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
+		shader = rings_shader_;
+		pipeline = rings_pipeline_;
+		nbufs = vox::BUF_COUNT;
+	}
+	if (!rings_mode) {
 	const Vector3i sectors = w->get_size_sectors();
 	const Vector3 origin = w->get_origin();
 	const bool stats = gather_stats_;
@@ -485,8 +563,8 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	pc.flags = uint32_t(mflags) & ~16u;  // bit 16 picks the int64 pipeline instead
 	pc.sky_color[3] = lod_distance_ / std::max(1e-6f, w->get_voxel_size());
 	const bool use64 = (mflags & 16) && march64_pipeline_.is_valid();
-	RID shader = use64 ? march64_shader_ : march_shader_;
-	RID pipeline = use64 ? march64_pipeline_ : march_pipeline_;
+	shader = use64 ? march64_shader_ : march_shader_;
+	pipeline = use64 ? march64_pipeline_ : march_pipeline_;
 	if (mflags & 64) {
 		const uint32_t vflags = uint32_t(mflags) & (use64 ? ~0u : ~16u);
 		if (const MarchVariant *v = variant(vflags, debug_view_, gather_stats_)) {
@@ -494,9 +572,10 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 			pipeline = v->pipeline;
 		}
 	}
-	PackedByteArray push;
 	push.resize(sizeof(MarchPush));
 	std::memcpy(push.ptrw(), &pc, sizeof(MarchPush));
+	}
+	const bool stats = gather_stats_;
 
 	TypedArray<Ref<RDUniform>> frame_uniforms;
 	frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
@@ -506,7 +585,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
 	frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, stats_buf_));
 	TypedArray<Ref<RDUniform>> world_uniforms;
-	for (int b = 0; b < vox::BUF_COUNT; ++b) {
+	for (int b = 0; b < nbufs; ++b) {
 		world_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
 	}
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, frame_uniforms);

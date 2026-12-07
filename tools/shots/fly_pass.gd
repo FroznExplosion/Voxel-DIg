@@ -1,0 +1,109 @@
+extends Node
+
+## The Phase 1 flight (Docs/Phase1Plan.md; SystemDesign.md 12 gate: 60 fps on Low with a 3 km view
+## while flying at 50 m/s). After the rings are built: pictures from a few views (shaded and by
+## ring), then a straight flight at 50 m/s, 30 m above the ground, for FLIGHT_S seconds, recording
+## frame time, primary-march GPU ms, the rings' main-thread update ms and how far behind the rings
+## fall (jobs pending). Settings defaults, never saved. Timing: editor closed, nothing else running,
+## heat after (CLAUDE.md). `--no-vsync` for pass costs (MarchExperiments.md round 4).
+##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync]   (worktree with override.cfg)
+
+const SPEED := 50.0
+const FLIGHT_S := 20.0
+
+var scene: RingScene
+
+
+func _ready() -> void:
+	_run.call_deferred()
+
+
+func _shot(name: String, pos: Vector3, target: Vector3, view: int = 0) -> void:
+	scene.camera.look_from(pos, target)
+	scene.renderer.set_debug_view(view)
+	# Let the rings follow the camera before the picture.
+	var t0 := Time.get_ticks_msec()
+	while not scene.world.is_settled() and Time.get_ticks_msec() - t0 < 20000:
+		await get_tree().process_frame
+	for i in 20:
+		await get_tree().process_frame
+	get_viewport().get_texture().get_image().save_png("res://shots/fly_%s.png" % name)
+	var r: Dictionary = scene.renderer.get_stats()
+	print("[fly] shot %-10s march %.2f ms  steps avg %.1f max %d  hits %.0f%%" % [name, r.march_gpu_ms, r.steps_avg, r.steps_max, 100.0 * r.hits / maxf(1, r.rays)])
+
+
+func _run() -> void:
+	scene.measuring = true
+	scene.camera.scripted = true
+	scene.renderer.set_gather_stats(true)
+	if "--no-vsync" in OS.get_cmdline_user_args():
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	while scene.loading:
+		await get_tree().process_frame
+	print("[fly] rings ready after %.0f ms" % scene.load_ms)
+	var w := scene.world
+	var g := w.terrain_height(0.0, 0.0)
+	await _shot("near", Vector3(0, g + 25.0, 0), Vector3(200, g, 300))
+	await _shot("near_rings", Vector3(0, g + 25.0, 0), Vector3(200, g, 300), 6)
+	await _shot("horizon", Vector3(0, g + 60.0, 0), Vector3(3000, g + 40.0, 0))
+	await _shot("horizon_rings", Vector3(0, g + 60.0, 0), Vector3(3000, g + 40.0, 0), 6)
+	await _shot("high", Vector3(0, g + 400.0, 0), Vector3(2000, g, 2000))
+	scene.renderer.set_debug_view(0)
+
+	# The flight: straight along +x, the camera held 30 m above the generator's ground.
+	var t_start := Time.get_time_string_from_system()
+	var vp := get_viewport().get_viewport_rid()
+	var pos := Vector3(0, g + 30.0, 0)
+	scene.camera.look_from(pos, pos + Vector3(100, -15, 20))
+	var dt := []
+	var march := []
+	var gpu := []
+	var upd := []
+	var jobs := 0
+	var prev := Time.get_ticks_usec()
+	var elapsed := 0.0
+	while elapsed < FLIGHT_S:
+		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		var d := (now - prev) / 1e6
+		prev = now
+		elapsed += d
+		pos.x += SPEED * d
+		pos.y = lerpf(pos.y, w.terrain_height(pos.x + 60.0, pos.z) + 30.0, minf(1.0, d * 2.0))
+		scene.camera.look_from(pos, pos + Vector3(100, -15, 20))
+		dt.append(d * 1000.0)
+		var r: Dictionary = scene.renderer.get_stats()
+		march.append(r.march_gpu_ms)
+		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
+		var s: Dictionary = w.get_stats()
+		upd.append(s.last_update_ms)
+		jobs = maxi(jobs, s.jobs_pending)
+	var t_end := Time.get_time_string_from_system()
+	get_viewport().get_texture().get_image().save_png("res://shots/fly_end.png")
+	var over := [0, 0, 0]
+	for v in dt:
+		over[0] += 1 if v > 17.5 else 0
+		over[1] += 1 if v > 20.0 else 0
+		over[2] += 1 if v > 33.4 else 0
+	var st: Dictionary = w.get_stats()
+	print("[fly] flight %.0f m in %.1f s, %d frames: frame mean %.2f ms, max %.2f, p99 %.2f; over 17.5 ms %d, over 20 ms %d, over 33 ms %d" % [
+			SPEED * FLIGHT_S, elapsed, dt.size(), _mean(dt), dt.max(), _pct(dt, 0.99), over[0], over[1], over[2]])
+	print("[fly] march mean %.2f ms max %.2f; GPU frame mean %.2f ms max %.2f; rings update mean %.2f ms max %.2f; most jobs pending %d; ring moves %d" % [
+			_mean(march), march.max(), _mean(gpu), gpu.max(), _mean(upd), upd.max(), jobs, st.moves])
+	print("[fly] voxel data %.1f MB, GPU pools %.0f MB (live %.1f MB), overflows %d" % [st.packed_bytes / 1e6, st.gpu_pool_bytes / 1e6, st.gpu_bytes_reserved / 1e6, st.gpu_overflows])
+	print("[fly] start %s end %s (heat: python tools/heat_sum.py %s %s in brickcity)" % [t_start, t_end, t_start.substr(0, 5), t_end.substr(0, 5)])
+	get_tree().quit(0)
+
+
+func _mean(a: Array) -> float:
+	var s := 0.0
+	for v in a:
+		s += v
+	return s / maxf(1, a.size())
+
+
+func _pct(a: Array, p: float) -> float:
+	var b := a.duplicate()
+	b.sort()
+	return b[mini(b.size() - 1, int(p * b.size()))]

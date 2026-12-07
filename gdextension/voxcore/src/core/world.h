@@ -55,6 +55,14 @@ enum class NodeKind : uint8_t { Empty, Uniform, Mixed };
 NodeKind encode_brick(const Value *dense, Brick &out, Value &uniform);
 void decode_brick(const Brick &b, Value *dense);
 
+// A sector built away from the World (a worker's result), committed into a slot later by the thread
+// that owns the World. refs[bi]: UNIFORM_FLAG|value for Uniform, an index into `bricks` for Mixed.
+struct SectorBuild {
+	NodeKind kinds[64];
+	uint32_t refs[64];
+	std::vector<Brick> bricks;
+};
+
 struct WorldStats {
 	uint64_t top_slots = 0;
 	uint64_t sectors_mixed = 0;     // sectors with a brick list
@@ -101,6 +109,9 @@ public:
 		virtual void fill_brick(IVec3 origin, Value *dense) const = 0;
 	};
 	void generate(const Generator &g, int threads);
+	// Replace whatever the slot holds with a built sector (collapsing it to empty or uniform when it
+	// is all one value). Marks every brick of the slot dirty. Moves the bricks out of `b`.
+	void commit_sector(uint32_t slot, SectorBuild &b);
 
 	// Read and write one brick as a dense 16^3 (sector slot, brick index in the sector).
 	void read_brick(uint32_t slot, int bi, Value *dense) const;

@@ -73,11 +73,14 @@ func text() -> String:
 		"steps per ray: avg %.1f  max %d  (cap %d)   hits %.0f%%" % [r.steps_avg, r.steps_max, Settings.get_value(&"step_cap"),
 				100.0 * r.hits / max(1, r.rays)],
 		"voxel memory: GPU data %.0f MB (pools %.0f MB)   CPU %.0f MB   %.0f B/surface leaf" % [
-				w.packed_bytes / 1e6, w.get("gpu_pool_bytes", 0) / 1e6, w.heap_bytes / 1e6, w.bytes_per_surface_leaf],
-		"uploads: %d dirty sectors, %.1f KB last frame" % [w.dirty_sectors, r.upload_bytes / 1024.0],
+				w.get("packed_bytes", 0) / 1e6, w.get("gpu_pool_bytes", 0) / 1e6, w.get("heap_bytes", 0) / 1e6, w.get("bytes_per_surface_leaf", 0.0)],
+		"uploads: %d dirty sectors, %.1f KB last frame" % [w.get("dirty_sectors", 0), r.upload_bytes / 1024.0],
 		"internal %s  scale %.2f  %s   view %s   far LOD %s   [F2 view  F3 upscaler  F4 step cap  F5 far LOD]" % [r.internal_size,
 				Settings.get_value(&"render_scale"), up_names[Settings.get_value(&"upscaler")], view_names[Settings.get_value(&"debug_view")],
 				"on" if Settings.get_value(&"far_lod") == 1 else "off"],
 		"camera %s" % [scene.camera.global_position.snapped(Vector3(0.1, 0.1, 0.1))],
 	]
+	if w.has("rings"):
+		lines.append("rings: %d of %d ready, %d jobs, %d builds waiting, %d moves, update %.2f ms (commits %.2f ms, %d sectors)" % [
+				w.rings_ready, w.rings, w.jobs_pending, w.builds_waiting, w.moves, w.last_update_ms, w.last_commit_ms, w.last_committed])
 	return "\n".join(lines)

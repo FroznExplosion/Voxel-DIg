@@ -206,6 +206,7 @@ void VoxelWorld::set_gpu_capacity(Dictionary c) {
 	cap_.world_nx = world_->nx();
 	cap_.world_nz = world_->nz();
 	cap_.heights = vox::heights_layout(world_->nx(), world_->nz()).total;
+	cap_.rings = 1;  // unused by the single-world march, but every pool needs a non-empty buffer
 	cap_.refs = uint32_t(int64_t(c.get("refs", 0)));
 	cap_.bricks = uint32_t(int64_t(c.get("bricks", 0)));
 	cap_.leaves = uint32_t(int64_t(c.get("leaves", 0)));
@@ -265,6 +266,7 @@ int VoxelWorld::pack_uploads(int byte_cap) {
 	}
 	const auto t0 = std::chrono::steady_clock::now();
 	vox::UploadBatch batch;
+	packer_->begin_frame();
 	const size_t n = packer_->pack(*world_, size_t(std::max(1, byte_cap)), batch);
 	batch.coalesce();
 	last_pack_ms_ = ms_since(t0);
