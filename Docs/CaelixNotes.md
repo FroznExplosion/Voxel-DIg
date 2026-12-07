@@ -38,3 +38,30 @@ The Unity-side source (Runtime/) and the renderer's docs/ folder were not readab
    Phase 1 path.
 5. Path tracing with NRD/DLSS is far beyond the Legion Go's budget; the light-tree and per-brick light
    records are worth reading when High-tier GI is designed.
+
+## The video itself ("Caelix 03: MANY LIGHTS"), from the on-screen text the user transcribed
+
+The user could not get the audio transcript; this is the video's on-screen text (2026-12-07), with
+some gaps.
+
+- Scenes, mostly AI-generated: Rootfall, Concorecore, Emberdeep, Ancient Shroom Forest, Doverley
+  (map from Watabou). The point of the episode is lighting: "it used to struggle underground at
+  night, and now it's finally lit".
+- The previous renderer had no proper denoiser, and many lights "fell apart".
+- Better denoising and DLSS in Unity URP need native plugins, and Unity's ray-tracing API gave
+  trouble, so the renderer moved to a native **Vulkan plugin** ("with LLMs it was a quick move").
+  It now has **NVIDIA NRD (ReBLUR)** and **DLSS Ray Reconstruction**; the video compares the raw
+  signal, ReBLUR and DL-RR Quality ("really good").
+- **Many lights** defeat any denoiser: random paths rarely find a tiny lamp. Games normally sample
+  the lamps directly, but with many moving lights "listing them is not easy".
+- Tried **without light lists** (an NRD ReSTIR GI variant): it still flickered.
+- **Compromise kept:** a light list only for bright, rarely moving lights, held in a **BVH** and
+  sampled directly; also tried something like **ReGIR** (the test scenes were too complex for it).
+  BVHs are "a bit slower, it's okay". Updating voxels and entities is handled; "way better than
+  before".
+- Next: back to Unity, volumetrics.
+
+**For Voxel-DIg:** all of this is ray-traced, denoised lighting on an RTX-class GPU, which is the
+opt-in High tier here (SystemDesign.md 11). The lesson to keep for any light-heavy scene (caves,
+night, lamps, fire): emissive voxels need explicit light lists for the bright ones; relying on rays
+finding them by chance flickers even with ReSTIR.
