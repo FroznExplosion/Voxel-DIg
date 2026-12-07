@@ -36,6 +36,8 @@ public:
 	// `commit_ms`, pack uploads up to `byte_cap`. Returns the bytes packed.
 	int update(Vector3 camera, float commit_ms, int byte_cap);
 	Dictionary get_stats() const;
+	// Counters only, no scan of the ring worlds: cheap enough for every frame.
+	Dictionary get_frame_stats() const;
 	// Probe helpers: the voxel stored in ring `ring` at absolute ring-level voxel coords (0 outside
 	// the ring's render window), and that window ([lo, hi) in absolute sector coords).
 	int debug_voxel(int ring, Vector3i p) const;
@@ -55,7 +57,7 @@ private:
 	std::deque<vox::UploadBatch> pending_;
 	uint64_t generation_ = 1;
 	uint64_t packed_total_ = 0;
-	double last_update_ms_ = 0.0, last_commit_ms_ = 0.0;
+	double last_update_ms_ = 0.0, last_commit_ms_ = 0.0, last_pack_ms_ = 0.0;
 	int last_committed_ = 0;
 };
 

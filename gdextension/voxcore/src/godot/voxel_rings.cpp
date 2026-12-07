@@ -16,6 +16,7 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("terrain_height", "x", "z"), &VoxelRings::terrain_height);
 	ClassDB::bind_method(D_METHOD("update", "camera", "commit_ms", "byte_cap"), &VoxelRings::update);
 	ClassDB::bind_method(D_METHOD("get_stats"), &VoxelRings::get_stats);
+	ClassDB::bind_method(D_METHOD("get_frame_stats"), &VoxelRings::get_frame_stats);
 	ClassDB::bind_method(D_METHOD("debug_voxel", "ring", "p"), &VoxelRings::debug_voxel);
 	ClassDB::bind_method(D_METHOD("debug_window", "ring"), &VoxelRings::debug_window);
 	ClassDB::bind_method(D_METHOD("is_settled"), &VoxelRings::is_settled);
@@ -84,7 +85,8 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 		packer_->set_region_y_lo(r, set_->storage_y_lo(r));
 		const size_t left = size_t(std::max(1, byte_cap)) > n ? size_t(std::max(1, byte_cap)) - n : 1;
 		if (n < size_t(std::max(1, byte_cap))) {
-			n += packer_->pack(set_->world(r), left, batch, r);
+			// Time-boxed too (D6): a heavy sector column must not stall the frame; the rest goes next frame.
+			n += packer_->pack(set_->world(r), left, batch, r, double(commit_ms));
 		}
 		set_->after_pack(r);
 	}
@@ -92,6 +94,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	// any data of the slab it makes room for, which is packed next frame at the earliest).
 	set_->set_camera(double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs);
 	emit_changes();
+	last_pack_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
 	packed_total_ += batch.total_bytes;
 	last_commit_ms_ = std::chrono::duration<double, std::milli>(t1 - t0).count();
 	last_update_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -101,6 +104,24 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 		pending_.push_back(std::move(batch));
 	}
 	return int(n);
+}
+
+Dictionary VoxelRings::get_frame_stats() const {
+	Dictionary d;
+	if (!set_) {
+		return d;
+	}
+	const vox::RingSet::Stats s = set_->stats();
+	d["rings"] = s.rings;
+	d["rings_ready"] = s.rings_ready;
+	d["jobs_pending"] = s.jobs_pending;
+	d["builds_waiting"] = s.builds_waiting;
+	d["moves"] = int64_t(s.moves);
+	d["last_update_ms"] = last_update_ms_;
+	d["last_commit_ms"] = last_commit_ms_;
+	d["last_pack_ms"] = last_pack_ms_;
+	d["last_committed"] = last_committed_;
+	return d;
 }
 
 Dictionary VoxelRings::get_stats() const {

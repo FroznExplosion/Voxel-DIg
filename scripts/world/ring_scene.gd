@@ -13,7 +13,7 @@ const SEED := 7
 ## Main-thread budgets per frame (D6): ms of sector commits, bytes of uploads. Larger while loading.
 const COMMIT_MS_PLAY := 2.0
 const COMMIT_MS_LOADING := 12.0
-const UPLOAD_CAP_PLAY := 6 << 20
+const UPLOAD_CAP_PLAY := 1 << 20
 const UPLOAD_CAP_LOADING := 64 << 20
 
 @onready var camera: FreeFlyCamera = $Camera

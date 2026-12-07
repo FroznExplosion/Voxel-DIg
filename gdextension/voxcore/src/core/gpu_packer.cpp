@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstring>
 
 namespace vox {
@@ -251,15 +252,16 @@ void GpuPacker::release_slot(uint32_t slot) {
 	slot_state_[slot] = -1;
 }
 
-size_t GpuPacker::pack(World &w, size_t byte_cap, UploadBatch &out, int region) {
+size_t GpuPacker::pack(World &w, size_t byte_cap, UploadBatch &out, int region, double time_budget_ms) {
 	const size_t start = out.total_bytes;
+	const auto t_start = std::chrono::steady_clock::now();
 	if (region < 0 || region >= int(regions_.size())) {
 		return 0;
 	}
 	Region &rg = regions_[region];
 	uint32_t lslot;
 	uint64_t bits;
-	while (out.total_bytes - start < byte_cap && w.pop_dirty_slot(lslot, bits)) {
+	while (out.total_bytes - start < byte_cap && !(time_budget_ms > 0.0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count() > time_budget_ms) && w.pop_dirty_slot(lslot, bits)) {
 		const uint32_t t = w.top(lslot);
 		const uint32_t slot = rg.slot_base + lslot;  // global sector slot
 		out.sectors++;
