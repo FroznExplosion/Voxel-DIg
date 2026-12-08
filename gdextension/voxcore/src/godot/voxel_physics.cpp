@@ -1,0 +1,161 @@
+#include "godot/voxel_physics.h"
+
+#include <godot_cpp/core/class_db.hpp>
+
+#include <chrono>
+
+namespace godot {
+
+namespace {
+// The region kept collidable around the player's feet: the capsule plus a margin for a frame of
+// fast falling or running (metres).
+constexpr double FOCUS_SIDE = 1.5, FOCUS_DOWN = 2.0, FOCUS_UP = 3.5;
+// The region that must be built before the player may move.
+constexpr double READY_SIDE = 0.8, READY_DOWN = 1.0, READY_UP = 2.3;
+} // namespace
+
+void VoxelPhysics::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("create", "rings"), &VoxelPhysics::create);
+	ClassDB::bind_method(D_METHOD("update", "feet", "active", "budget_ms"), &VoxelPhysics::update);
+	ClassDB::bind_method(D_METHOD("is_ready_at", "feet"), &VoxelPhysics::is_ready_at);
+	ClassDB::bind_method(D_METHOD("player_set_position", "feet"), &VoxelPhysics::player_set_position);
+	ClassDB::bind_method(D_METHOD("player_unstick", "max_up"), &VoxelPhysics::player_unstick);
+	ClassDB::bind_method(D_METHOD("player_step", "delta", "wish", "jump"), &VoxelPhysics::player_step);
+	ClassDB::bind_method(D_METHOD("get_player_position"), &VoxelPhysics::get_player_position);
+	ClassDB::bind_method(D_METHOD("get_player_velocity"), &VoxelPhysics::get_player_velocity);
+	ClassDB::bind_method(D_METHOD("is_player_on_ground"), &VoxelPhysics::is_player_on_ground);
+	ClassDB::bind_method(D_METHOD("get_player_eye_height"), &VoxelPhysics::get_player_eye_height);
+	ClassDB::bind_method(D_METHOD("get_player_height"), &VoxelPhysics::get_player_height);
+	ClassDB::bind_method(D_METHOD("get_player_radius"), &VoxelPhysics::get_player_radius);
+	ClassDB::bind_method(D_METHOD("get_frame_stats"), &VoxelPhysics::get_frame_stats);
+	ClassDB::bind_method(D_METHOD("set_box_order", "order"), &VoxelPhysics::set_box_order);
+}
+
+VoxelPhysics::~VoxelPhysics() {
+	// Order: what lives in the Jolt world goes before it.
+	player_.reset();
+	terrain_.reset();
+	world_.reset();
+	if (rings_.is_valid() && rings_->ring_set() != nullptr) {
+		rings_->ring_set()->set_commit_tracking(false);
+	}
+}
+
+void VoxelPhysics::create(const Ref<VoxelRings> &rings) {
+	player_.reset();
+	terrain_.reset();
+	world_.reset();
+	rings_ = rings;
+	source_ = std::make_unique<RingSource>();
+	source_->set = rings.is_valid() ? rings->ring_set() : nullptr;
+	if (source_->set != nullptr) {
+		source_->set->set_commit_tracking(true);
+	}
+	world_ = std::make_unique<vox::PhysicsWorld>();
+	terrain_ = std::make_unique<vox::TerrainCollision>(*world_, 2);
+	player_ = std::make_unique<vox::PlayerCharacter>(*world_);
+}
+
+void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
+	if (!terrain_) {
+		return;
+	}
+	const auto t0 = std::chrono::steady_clock::now();
+	if (source_->set != nullptr) {
+		committed_.clear();
+		source_->set->take_committed(committed_);
+		for (const vox::IVec3s &s : committed_) {
+			terrain_->invalidate(s);
+		}
+	}
+	terrain_->clear_focus();
+	if (active) {
+		const double lo[3] = { feet.x - FOCUS_SIDE, feet.y - FOCUS_DOWN, feet.z - FOCUS_SIDE };
+		const double hi[3] = { feet.x + FOCUS_SIDE, feet.y + FOCUS_UP, feet.z + FOCUS_SIDE };
+		terrain_->add_focus(lo, hi);
+	}
+	terrain_->update(*source_, double(budget_ms));
+	last_update_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+bool VoxelPhysics::is_ready_at(Vector3 feet) const {
+	if (!terrain_) {
+		return false;
+	}
+	const double lo[3] = { feet.x - READY_SIDE, feet.y - READY_DOWN, feet.z - READY_SIDE };
+	const double hi[3] = { feet.x + READY_SIDE, feet.y + READY_UP, feet.z + READY_SIDE };
+	return terrain_->ready(lo, hi);
+}
+
+void VoxelPhysics::player_set_position(Vector3 feet) {
+	if (player_) {
+		const double p[3] = { feet.x, feet.y, feet.z };
+		player_->set_position(p);
+	}
+}
+
+bool VoxelPhysics::player_unstick(float max_up) {
+	return player_ && player_->unstick(max_up);
+}
+
+bool VoxelPhysics::player_step(float delta, Vector3 wish, bool jump) {
+	last_step_ran_ = false;
+	if (!player_ || !is_ready_at(get_player_position())) {
+		return false;
+	}
+	player_->step(delta, wish.x, wish.z, jump);
+	last_step_ran_ = true;
+	return true;
+}
+
+Vector3 VoxelPhysics::get_player_position() const {
+	if (!player_) {
+		return Vector3();
+	}
+	double p[3];
+	player_->position(p);
+	return Vector3(real_t(p[0]), real_t(p[1]), real_t(p[2]));
+}
+
+Vector3 VoxelPhysics::get_player_velocity() const {
+	if (!player_) {
+		return Vector3();
+	}
+	float v[3];
+	player_->velocity(v);
+	return Vector3(v[0], v[1], v[2]);
+}
+
+bool VoxelPhysics::is_player_on_ground() const {
+	return player_ && player_->on_ground();
+}
+
+void VoxelPhysics::set_box_order(int order) {
+	if (terrain_) {
+		terrain_->set_box_order(order == 1 ? vox::BoxOrder::XYZ : vox::BoxOrder::XZY);
+	}
+}
+
+Dictionary VoxelPhysics::get_frame_stats() const {
+	Dictionary d;
+	if (!terrain_) {
+		return d;
+	}
+	const vox::TerrainCollision::Stats s = terrain_->stats();
+	d["sectors"] = s.sectors;
+	d["bodies"] = s.bodies;
+	d["building"] = s.building;
+	d["waiting"] = s.waiting;
+	d["built_total"] = int64_t(s.built_total);
+	d["boxes_total"] = int64_t(s.boxes_total);
+	d["boxes_live"] = s.boxes_live;
+	d["build_ms_total"] = s.build_ms_total;
+	d["snapshot_ms_last"] = s.snapshot_ms_last;
+	d["update_ms_last"] = last_update_ms_;
+	d["player_step_ms"] = player_ ? player_->last_step_ms() : 0.0;
+	d["player_step_ran"] = last_step_ran_;
+	d["penetration"] = player_ ? player_->penetration() : 0.0f;
+	return d;
+}
+
+} // namespace godot

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "core/gpu_layout.h"
+#include "core/occupancy.h"
 
 #include <bit>
 #include <cstddef>
@@ -117,6 +118,8 @@ public:
 	void read_brick(uint32_t slot, int bi, Value *dense) const;
 	void write_brick(uint32_t slot, int bi, const Value *dense);
 	void set_brick_uniform(uint32_t slot, int bi, Value v);
+	// The sector slot's occupancy as bits (occupancy.h), from the masks only (no payload decode).
+	void sector_occupancy(uint32_t slot, SectorOccupancy &out) const;
 
 	// For the packer.
 	uint32_t top(uint32_t slot) const { return top_[slot]; }  // 0, UNIFORM_FLAG|v, or sector id + 1

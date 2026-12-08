@@ -87,4 +87,12 @@ func text() -> String:
 		w.merge(fs, true)
 		lines.append("rings: %d of %d ready, %d jobs, %d builds waiting, %d moves, update %.2f ms (commits %.2f ms, %d sectors)" % [
 				w.rings_ready, w.rings, w.jobs_pending, w.builds_waiting, w.moves, w.last_update_ms, w.last_commit_ms, w.last_committed])
+	if "player" in scene and scene.player != null:
+		var pl: PlayerController = scene.player
+		var ps: Dictionary = scene.physics.get_frame_stats()
+		var v: Vector3 = scene.physics.get_player_velocity()
+		lines.append("player: %s%s  %.1f m/s  %s   step %.3f ms   collision %d sectors (%d bodies, %d boxes, %d building) %.2f ms   [V no-clip]" % [
+				"walking" if pl.walking else "no-clip", "  (waiting for collision)" if pl.is_waiting() else "",
+				Vector2(v.x, v.z).length(), "on ground" if scene.physics.is_player_on_ground() else "in air",
+				ps.player_step_ms, ps.sectors, ps.bodies, ps.boxes_live, ps.building, ps.update_ms_last])
 	return "\n".join(lines)

@@ -22,6 +22,10 @@ public:
 	// Classify vs fill agreement over `count` bricks around the origin at `level`.
 	static Dictionary gen_check_bricks(int seed, int level, int count);
 	static Dictionary gen_bench(int seed);
+	// Terrain collision and the player (core/physics_world.h), for player_probe.
+	static Dictionary player_course_test();
+	// Box decomposition of ring-0-like generated sectors: exact cover and box counts per order.
+	static Dictionary collision_box_test(int seed, int count);
 };
 
 } // namespace godot
