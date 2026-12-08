@@ -3,6 +3,75 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-08: Phase 2 step 1: the player walks on the voxel terrain
+
+Scene: `scenes/rings.tscn` (open it and run it: F6 in the editor; the project's main scene is still
+the Phase 0 test world). Handoff: [Handoff-Phase2.md](Handoff-Phase2.md), priority 1.
+
+### What runs
+
+- **Our own Jolt world** (`core/physics_world`, `VoxelPhysics`): a `JPH::PhysicsSystem` with shared
+  layers (`core/physics_layers.h`), separate from Godot's physics.
+- **Terrain collision as box compounds per sector** (PerfAndVisuals D16): sectors overlapping the
+  region around the player (capsule + 1.5 m, 2 m down, 3.5 m up) get a static Jolt body. The main
+  thread reads the sector's occupancy from ring 0's masks (`World::sector_occupancy`, 32 KB of bits,
+  no payload decode), a worker (2 threads, below normal priority) decomposes it into greedy boxes
+  (`core/occupancy`: exact cover, disjoint) and builds a `StaticCompoundShape`, the main thread adds
+  the body. Sectors more than 6.4 m from the region are dropped. A sector the rings regenerate is
+  rebuilt (the old body stays until the new one is in). Nothing waits on a worker; snapshots are
+  budgeted (1 ms a frame). Collision follows the player only while walking.
+- **The player** (`PlayerController`, `scripts/player/`): a Jolt `CharacterVirtual` capsule (1.8 m,
+  radius 0.3 m, eyes at 1.65 m): WASD (camera-relative), Shift run (9 m/s, walk 4.5), Space jump
+  (~1.2 m), steps up to 35 cm walked up with the eye eased over them, slopes up to 50 degrees,
+  steeper ground slides; enhanced internal-edge removal so the box edges inside flat ground do not
+  catch. While the collision around it is not built (spawn, leaving no-clip far away) the player
+  waits where it is instead of falling.
+- **No-clip** (V): the free-fly camera's controls. Leaving no-clip puts the feet under the camera;
+  inside terrain the player is moved up to the first free spot (`unstick`, 10 cm steps).
+- **Mouse:** click captures it (Esc frees it); holding the right button still looks as before.
+- F1 overlay: a player line (mode, speed, ground, step ms, collision sectors / bodies / boxes).
+- Probe `player_probe` (7 checks); pass `res://scenes/rings.tscn -- --walk [--no-vsync]`
+  (`tools/shots/walk_pass.gd`).
+
+### Measurements
+
+Headless (`player_probe`, 2026-12-08 ~09:30, other chats' probes running: indicative only):
+
+| | |
+|---|---|
+| Box decomposition, generated surface sectors (40) | **~1,270 boxes per sector** (max ~1,810); XZY (terraces) and XYZ (walls) give the same count; 0.06-0.10 ms per sector |
+| Occupancy read from the masks | 0.014 ms per sector |
+| Build on a worker (boxes + Jolt compound) | 0.15 ms per sector (163 builds, 406 boxes mean incl. small ones) |
+| Player step (`CharacterVirtual::ExtendedUpdate`) | **0.089 ms mean**, 0.92 ms max (1,200 steps walking over hills) |
+| Collision kept while walking | ~34 sectors, 26 bodies, ~15,700 boxes |
+| Synthetic course | settles at y 0.000; climbs the 30 cm step to 0.300; stops at the wall at x 4.68 (capsule radius + padding from 5.0); walks the 27 deg slope to 2.000 m; stops at the foot of the 63 deg slope; unsticks from 1 m inside the floor to 0.000 |
+
+Windowed walk pass (`--walk`), 2026-12-08 09:53-09:54, Low preset, run at 9 m/s with turns and jumps
+for 20 s. Machine warm (avg 82 C, **peak 95.1 C, not held back**, RAM >= 2.8 GB free); other chats'
+headless probes ran, and the user's editor opened during the uncapped run: **indicative only**.
+
+| | Capped (vsync) | Uncapped |
+|---|---|---|
+| Frames | **1201 in 1200 vblanks: 0 dropped** | 4021, 4.97 ms mean, p99 8.7 (max 58: editor opening) |
+| Player step | 0.072 ms mean, max 1.8 | 0.099 ms mean, max 0.86 |
+| Collision upkeep (main thread) | 0.019 ms mean, max 0.50 | 0.008 ms mean, max 0.68 |
+| Collision builds (worker) | 350, 0.14 ms each, 388 boxes mean | 293, 0.23 ms each |
+| Frames waiting for collision | 0 | 0 |
+| Lowest feet - ground under the centre | -0.00 m | -0.00 m |
+
+
+### Not built yet (known)
+
+- Collision reads **ring 0** (5 cm, 51 m cube centred on the camera): enough for the player. Bodies
+  farther away (islands, debris, machines) will need the editable full-res simulation region (D15),
+  which will become the collision's voxel source.
+- Positions are 32-bit floats in Jolt (and Godot): ~8 mm precision 100 km out. Fine near the spawn;
+  a floating origin (or Jolt double precision) later if play goes that far.
+- The player has no body in the Jolt world yet (`mInnerBodyShape`), so future rigid bodies will not
+  be pushed by it; the player is invisible (first person).
+- The project's main scene is still `scenes/main.tscn` (the Phase 0 test world): the user's
+  uncommitted `project.godot` is left alone.
+
 ## 2026-12-07: Phase 1 (terrain generation and LOD rings): gate met for flight
 
 Plan and decisions: [Phase1Plan.md](Phase1Plan.md). Scene: `scenes/rings.tscn` (the Phase 0 test
