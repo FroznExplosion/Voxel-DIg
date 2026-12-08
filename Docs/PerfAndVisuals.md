@@ -60,7 +60,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | D13 | **Background generation on a local RenderingDevice** | Generation off the render thread | P1 | All | Godot `create_local_rendering_device` |
 | D14 | **Streaming feedback buffer**: the ray marcher flags missing sectors and the CPU loads them | Loads exactly what is seen | P1–P2 | All | Virtual texturing |
 | D15 | **Simulation region** at full res around the player: 192 / 256 / 384 m | CPU memory ~90 / 160 / 350 MB | P1 | Varies | SystemDesign.md 2.2 |
-| D16 | **Terrain collision as cached box compounds per sector** near bodies, rebuilt on edit on a worker | Robust Jolt contacts with native box-box | P2 | All | Brickcity merged boxes |
+| D16 | **Terrain collision as cached box compounds per sector** near bodies, rebuilt on edit on a worker | Robust Jolt contacts with native box-box | P2, **Built** for the player (2026-12-08): occupancy snapshot from ring 0 on the main thread, greedy boxes + Jolt `StaticCompoundShape` on a worker, rebuilt when a sector is regenerated; ~1,270 boxes per surface sector, 0.15 ms per build (Status.md) | All | Brickcity merged boxes |
 | D17 | **Separate render thread** when Godot's mode matures | Removes renderer waits from the main thread | Later | All | Brickcity WhereWorkRuns.md 3.1 |
 
 ## 3. Simulation performance

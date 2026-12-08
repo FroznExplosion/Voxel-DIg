@@ -317,6 +317,9 @@ int RingSet::poll(double budget_ms) {
 		Ring &r = *rings_[b.ring];
 		if (b.move_id == r.move_id) {
 			r.world->commit_sector(ring_slot(b.sector[0], b.sector[1], b.sector[2]), b.build);
+			if (track_commits_ && b.ring == 0) {
+				committed_ring0_.push_back(b.sector);
+			}
 			r.jobs_left--;
 			committed_++;
 			n++;
@@ -329,6 +332,20 @@ int RingSet::poll(double budget_ms) {
 		}
 	}
 	return n;
+}
+
+bool RingSet::sector_occupancy(int r, const IVec3s &sector, SectorOccupancy &out) const {
+	if (r < 0 || r >= int(rings_.size())) {
+		return false;
+	}
+	const Ring &ring = *rings_[r];
+	for (int a = 0; a < 3; ++a) {
+		if (sector[a] < ring.render_lo[a] || sector[a] >= ring.render_hi[a]) {
+			return false;
+		}
+	}
+	ring.world->sector_occupancy(ring_slot(sector[0], sector[1], sector[2]), out);
+	return true;
 }
 
 void RingSet::after_pack(int ring) {

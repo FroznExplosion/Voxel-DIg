@@ -1,0 +1,70 @@
+// Thin GDExtension class around core/physics_world.h: our own Jolt world with terrain collision built
+// from ring 0's 5 cm voxels around the player, and the player's character.
+#pragma once
+
+#include "core/physics_world.h"
+#include "godot/voxel_rings.h"
+
+#include <godot_cpp/classes/ref.hpp>
+#include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/vector3.hpp>
+
+#include <memory>
+
+namespace godot {
+
+class VoxelPhysics : public RefCounted {
+	GDCLASS(VoxelPhysics, RefCounted)
+
+protected:
+	static void _bind_methods();
+
+public:
+	~VoxelPhysics();
+	// Collision reads ring 0 of `rings` (5 cm voxels, centred on the camera).
+	void create(const Ref<VoxelRings> &rings);
+	// Main thread, once a frame, after rings.update(): keep collision around `feet` (metres) when
+	// `active` (walking; none is built while flying), rebuild sectors the rings regenerated, add the
+	// finished bodies. `budget_ms` bounds the occupancy snapshots.
+	void update(Vector3 feet, bool active, float budget_ms);
+	// True when the collision around a player standing at `feet` is built.
+	bool is_ready_at(Vector3 feet) const;
+
+	// The player (feet position, metres).
+	void player_set_position(Vector3 feet);
+	// Out of no-clip: move up until the capsule is free (at most `max_up` m). False if none found.
+	bool player_unstick(float max_up);
+	// One step: `wish` is the horizontal velocity asked for (y ignored). Does nothing (returns false)
+	// while the collision around the player is not built: the player waits instead of falling.
+	bool player_step(float delta, Vector3 wish, bool jump);
+	Vector3 get_player_position() const;
+	Vector3 get_player_velocity() const;
+	bool is_player_on_ground() const;
+	float get_player_eye_height() const { return 1.65f; }
+	float get_player_height() const { return player_ ? player_->params().height : 1.8f; }
+	float get_player_radius() const { return player_ ? player_->params().radius : 0.3f; }
+
+	Dictionary get_frame_stats() const;
+	// For probes: 0 = XZY (terraces), 1 = XYZ (walls).
+	void set_box_order(int order);
+
+private:
+	// Ring 0 (5 cm voxels) as the collision's voxel source.
+	struct RingSource final : vox::OccupancySource {
+		vox::RingSet *set = nullptr;
+		bool occupancy(const vox::IVec3s &sector, vox::SectorOccupancy &out) const override {
+			return set != nullptr && set->sector_occupancy(0, sector, out);
+		}
+	};
+	Ref<VoxelRings> rings_;
+	std::unique_ptr<vox::PhysicsWorld> world_;
+	std::unique_ptr<vox::TerrainCollision> terrain_;
+	std::unique_ptr<vox::PlayerCharacter> player_;
+	std::unique_ptr<RingSource> source_;
+	std::vector<vox::IVec3s> committed_;
+	double last_update_ms_ = 0.0;
+	bool last_step_ran_ = false;
+};
+
+} // namespace godot

@@ -262,6 +262,44 @@ bool World::in_bounds(int x, int y, int z) const {
 	return x >= 0 && y >= 0 && z >= 0 && x < s.x && y < s.y && z < s.z;
 }
 
+void World::sector_occupancy(uint32_t slot, SectorOccupancy &out) const {
+	const uint32_t t = top_[slot];
+	if (t == 0 || (t & UNIFORM_FLAG)) {
+		std::memset(out.rows, t ? 0xFF : 0x00, sizeof(out.rows));
+		return;
+	}
+	std::memset(out.rows, 0, sizeof(out.rows));
+	const Sector &s = sectors_[t - 1];
+	for (uint64_t bm = s.brick_mask; bm; bm &= bm - 1) {
+		const int bi = std::countr_zero(bm);
+		const int ox = (bi & 3) * BRICK_VOX, oy = ((bi >> 2) & 3) * BRICK_VOX, oz = (bi >> 4) * BRICK_VOX;
+		const uint32_t ref = s.refs[popc_below(s.brick_mask, bi)];
+		if (ref & UNIFORM_FLAG) {
+			const uint64_t m = uint64_t(0xFFFF) << ox;
+			for (int z = oz; z < oz + BRICK_VOX; ++z) {
+				for (int y = oy; y < oy + BRICK_VOX; ++y) {
+					out.rows[occ_row(y, z)] |= m;
+				}
+			}
+			continue;
+		}
+		const Brick &b = bricks_[ref];
+		const uint64_t stored = b.stored_mask();
+		for (uint64_t lm = b.leaf_mask; lm; lm &= lm - 1) {
+			const int li = std::countr_zero(lm);
+			const uint64_t occ = (b.fill_mask & bit64(li)) ? ~uint64_t(0) : b.leaf_occ[popc_below(stored, li)];
+			const int lx = ox + (li & 3) * LEAF_VOX, ly = oy + ((li >> 2) & 3) * LEAF_VOX, lz = oz + (li >> 4) * LEAF_VOX;
+			// Leaf bit v = x | y << 2 | z << 4: each (y, z) of the leaf is 4 consecutive bits along x.
+			for (int z = 0; z < LEAF_VOX; ++z) {
+				for (int y = 0; y < LEAF_VOX; ++y) {
+					const uint64_t bits = (occ >> ((y << 2) | (z << 4))) & 0xF;
+					out.rows[occ_row(ly + y, lz + z)] |= bits << lx;
+				}
+			}
+		}
+	}
+}
+
 Value World::get(int x, int y, int z) const {
 	if (!in_bounds(x, y, z)) {
 		return 0;
