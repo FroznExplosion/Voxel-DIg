@@ -3,6 +3,7 @@
 
 #include <godot_cpp/classes/object.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
 
 namespace godot {
 
@@ -22,6 +23,8 @@ public:
 	// Classify vs fill agreement over `count` bricks around the origin at `level`.
 	static Dictionary gen_check_bricks(int seed, int level, int count);
 	static Dictionary gen_bench(int seed);
+	// The CPU generator's dense brick (16^3 values, x + 16 * (y + 16 * z)), for gpu_gen_probe.
+	static PackedInt32Array gen_brick_dense(int seed, int level, int bx, int by, int bz);
 };
 
 } // namespace godot

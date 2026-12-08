@@ -1,0 +1,137 @@
+extends "res://tools/probes/probe.gd"
+## The GPU terrain generator is the CPU one, bit for bit (Docs/GpuGenPlan.md step 2; PerfAndVisuals
+## D12). Not headless (needs a RenderingDevice): on a local RenderingDevice, shaders/gen_dense.glsl
+## generates dense bricks with shaders/terrain_gen.glslinc and every voxel is compared with the CPU
+## generator's (VoxCore.gen_brick_dense: classify_brick + fill_brick). A read-back is fine in a
+## probe; the game never reads back.
+##     godot --path . --script res://tools/probes/gpu_gen_probe.gd   (from a worktree with override.cfg)
+##
+## Bricks per level 0..7: the surface brick of random columns (mixed: every branch of value_for,
+## grass, dry grass, cliff, dirt, strata, snow on mountains), the bricks just above and below it,
+## a deep uniform one, and columns far out (+-100 km, negative coordinates: floor division and
+## arithmetic shifts).
+
+const SEEDS := [7, 1234567]
+const PER_LEVEL := 24
+
+var rd: RenderingDevice
+
+
+func _run() -> void:
+	rd = RenderingServer.create_local_rendering_device()
+	if not check("local RenderingDevice", rd != null):
+		return
+	var shader := _shader("res://shaders/gen_dense.glsl")
+	if not check("gen_dense.glsl compiles", shader.is_valid()):
+		rd.free()
+		return
+	var pipe := rd.compute_pipeline_create(shader)
+	for seed in SEEDS:
+		var bricks := _pick_bricks(seed)
+		var t0 := Time.get_ticks_usec()
+		var gpu := _generate(shader, pipe, seed, bricks)
+		var gpu_ms := (Time.get_ticks_usec() - t0) / 1000.0
+		var bad := 0
+		var bad_bricks := 0
+		var kinds := {"empty": 0, "uniform": 0, "mixed": 0}
+		var first := ""
+		for i in bricks.size() / 4:
+			var b := [bricks[4 * i], bricks[4 * i + 1], bricks[4 * i + 2], bricks[4 * i + 3]]
+			var cpu: PackedInt32Array = VoxCore.gen_brick_dense(seed, b[3], b[0], b[1], b[2])
+			var n := 0
+			var distinct := {}
+			for v in 4096:
+				var g: int = gpu[i * 4096 + v]
+				distinct[cpu[v]] = true
+				if g != cpu[v]:
+					n += 1
+					if first == "":
+						first = "level %d brick (%d, %d, %d) voxel %d: gpu %x cpu %x" % [b[3], b[0], b[1], b[2], v, g, cpu[v]]
+			kinds["empty" if distinct.size() == 1 and distinct.has(0) else ("uniform" if distinct.size() == 1 else "mixed")] += 1
+			bad += n
+			bad_bricks += 1 if n > 0 else 0
+		note("seed %d: %d bricks (%d empty, %d uniform, %d mixed) generated on the GPU in %.1f ms (with upload, sync and read-back)" % [
+			seed, bricks.size() / 4, kinds.empty, kinds.uniform, kinds.mixed, gpu_ms])
+		if first != "":
+			note("first difference: " + first)
+		# Every voxel of every brick equal: the port is bit-exact (values: colour + material).
+		check("seed %d: every voxel equal to the CPU generator's" % seed, bad == 0, "%d voxels in %d bricks differ" % [bad, bad_bricks])
+		# The set must exercise mixed bricks (the generator's branches), not only empty ones.
+		check("seed %d: the bricks include mixed ones at every level" % seed, kinds.mixed >= 8 * 8, "%d mixed" % kinds.mixed)
+	rd.free_rid(pipe)
+	rd.free_rid(shader)
+	rd.free()
+
+
+## Brick coords {bx, by, bz, level} per brick.
+func _pick_bricks(seed: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed * 31 + 5
+	for level in 8:
+		var s := 1 << level
+		for k in PER_LEVEL:
+			# Within 20 km, the last few out to 100 km (int32 level-0 coordinates reach 107,000 km).
+			var span_m := 20000 if k < PER_LEVEL - 4 else 100000
+			var span := int(span_m / 0.05) / (16 * s)
+			var bx := rng.randi_range(-span, span)
+			var bz := rng.randi_range(-span, span)
+			var h := VoxCore.gen_height(seed, bx * 16 * s + 8 * s, bz * 16 * s + 8 * s, level)
+			var by := floori(float(h) / (16 * s))
+			var dys := [0, 1, -1] if k % 6 != 5 else [0, -40]
+			for dy in dys:
+				out.append_array([bx, by + dy, bz, level])
+	return out
+
+
+func _generate(shader: RID, pipe: RID, seed: int, bricks: PackedInt32Array) -> PackedInt32Array:
+	var count := bricks.size() / 4
+	var in_buf := rd.storage_buffer_create(bricks.size() * 4, bricks.to_byte_array())
+	var out_buf := rd.storage_buffer_create(count * 4096 * 4)
+	var u0 := RDUniform.new()
+	u0.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+	u0.binding = 0
+	u0.add_id(in_buf)
+	var u1 := RDUniform.new()
+	u1.uniform_type = RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER
+	u1.binding = 1
+	u1.add_id(out_buf)
+	var set := rd.uniform_set_create([u0, u1], shader, 0)
+	var push := PackedInt32Array([seed, count, 0, 0]).to_byte_array()
+	var cl := rd.compute_list_begin()
+	rd.compute_list_bind_compute_pipeline(cl, pipe)
+	rd.compute_list_bind_uniform_set(cl, set, 0)
+	rd.compute_list_set_push_constant(cl, push, push.size())
+	rd.compute_list_dispatch(cl, count, 1, 1)
+	rd.compute_list_end()
+	rd.submit()
+	rd.sync()  # a probe may wait; the game never does
+	var data := rd.buffer_get_data(out_buf).to_int32_array()
+	rd.free_rid(set)
+	rd.free_rid(out_buf)
+	rd.free_rid(in_buf)
+	return data
+
+
+## Compile a shader file from res://shaders/ with its #includes expanded (as VoxelRenderer does).
+func _shader(path: String) -> RID:
+	var code := _expand(path, 0)
+	var src := RDShaderSource.new()
+	src.language = RenderingDevice.SHADER_LANGUAGE_GLSL
+	src.source_compute = code.substr(code.find("#[compute]") + "#[compute]".length())
+	var spirv := rd.shader_compile_spirv_from_source(src)
+	if spirv.compile_error_compute != "":
+		note("compile error: " + spirv.compile_error_compute)
+		return RID()
+	return rd.shader_create_from_spirv(spirv)
+
+
+func _expand(path: String, depth: int) -> String:
+	var text := FileAccess.get_file_as_string(path)
+	var out := ""
+	for line in text.split("\n"):
+		if line.strip_edges().begins_with("#include") and depth < 8:
+			out += _expand(path.get_base_dir().path_join(line.get_slice("\"", 1)), depth + 1) + "\n"
+		else:
+			out += line + "\n"
+	return out

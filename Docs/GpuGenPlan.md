@@ -1,0 +1,53 @@
+# GPU terrain generation: plan
+
+Written 2026-12-08 for Handoff-Phase2.md priority 2 (PerfAndVisuals D12, D13; SystemDesign.md 7:
+"the GPU copy for rendering is generated, not uploaded"). The design authority stays
+SystemDesign.md; this file records the decisions where it leaves room.
+
+## The problem
+
+Today every ring is generated on CPU workers, kept as a CPU `World` and uploaded. The GPU pools are
+allocated by the CPU `GpuPacker`. Generating on the GPU means the GPU must allocate its own pool
+space, and nothing may be read back during play (D3).
+
+## Decisions
+
+1. **Which rings.** Ring 0 (5 cm, 51 m) stays CPU-generated and CPU-authoritative: physics,
+   collision and edits read it (and later the D15 simulation region replaces it as the CPU source).
+   Rings 1+ are generated on the GPU and have no CPU copy. A setting keeps "all rings on the CPU"
+   for comparison and for machines where it is faster (A/B).
+2. **In-frame compute, not a local RenderingDevice.** A local RD cannot write the main RD's
+   buffers; generation runs as compute passes in the compositor callback, before the march, with a
+   per-frame budget in bricks (D6). The CPU still decides what to generate (ring moves), so it knows
+   the order of every pass without reading anything back.
+3. **Layout unchanged.** The march keeps reading sectors, refs, bricks, leaf masks, leaf data and
+   payload as today (gpu_layout.h). Each pool is split: a low part the CPU packer allocates from
+   (ring 0, as now) and a high part made of fixed pages the GPU allocates from. The march cannot
+   tell who wrote a brick.
+4. **GPU allocation: per-sector packing into pages from atomic free stacks.** Page sizes: refs 64
+   (one sector), brick slots 64 (one sector), leaf entries 256, payload 2048 uints (a brick's block
+   never crosses a page; the largest block is ~1,100 uints). Generation per batch of sectors:
+   (a) per brick: values from the GLSL generator into a scratch buffer, plus the brick's sizes
+   (stored leaves, palette, payload) and kind; (b) per sector: prefix sums, pages popped from the
+   stacks, offsets assigned, the slot's page list recorded; (c) per brick: encode into the pools;
+   (d) the column height pyramid for the march. When a slab is regenerated, a free pass pushes the
+   old sectors' pages back first (same queue order, so a page is never reused while referenced).
+   Out of pages: the brick is drawn magenta and a counter (read asynchronously, overlay only) says so.
+   The GPU encoding need not match the CPU's byte for byte (palette order, fill value choice):
+   the VALUES must.
+5. **Bit-exact port.** `shaders/terrain_gen.glslinc` ports `core/terrain_gen` with the same integer
+   maths (int64 where the CPU uses it: the device has shaderInt64). A probe generates bricks on the
+   GPU into a scratch buffer and compares every voxel with the CPU generator (a read-back in a probe
+   is allowed; never in play).
+6. **Window protocol unchanged.** Shrink the ring's render window, free + generate the slab on the
+   GPU (over as many frames as the budget needs), grow the window after the last generation pass of
+   the slab has been recorded. Window updates already travel in the ordered upload stream.
+
+## Steps
+
+| # | Step | Measured by |
+|---|---|---|
+| 1 | Heap layout (decision 3) for the CPU path: packer, both marches, layout header | probes unchanged; march ms A/B against the old layout |
+| 2 | GLSL generator + bit-exact probe | `gpu_gen_probe`: every voxel of N bricks per level equal |
+| 3 | GPU slab generation with page allocation for rings 1+ | fly pass: frame times, main-thread ms, CPU worker ms, memory |
+| 4 | A/B setting CPU / GPU generation; Status, PerfAndVisuals | fly pass both ways |
