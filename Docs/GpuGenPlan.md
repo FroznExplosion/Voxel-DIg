@@ -35,6 +35,12 @@ space, and nothing may be read back during play (D3).
    Out of pages: the brick is drawn magenta and a counter (read asynchronously, overlay only) says so.
    The GPU encoding need not match the CPU's byte for byte (palette order, fill value choice):
    the VALUES must.
+   **As built (step 3):** refs are not paged but fixed, 64 per GPU sector slot (a ref page per
+   sector is the same size and needs no stack). Passes (a)-(c) became one 256-thread workgroup per
+   sector that walks its 64 bricks with shared-memory prefix sums and pops pages as it goes
+   (thread 0), so no scratch buffer of brick sizes is needed. Pops count up a separate counter
+   (`atomicAdd`), pushes another, a settle pass folds them after each chunk, so a pop never races
+   a push. Each slot's page list (64 uints) is kept in the state buffer.
 5. **Bit-exact port.** `shaders/terrain_gen.glslinc` ports `core/terrain_gen` with the same integer
    maths (int64 where the CPU uses it: the device has shaderInt64). A probe generates bricks on the
    GPU into a scratch buffer and compares every voxel with the CPU generator (a read-back in a probe
@@ -49,5 +55,5 @@ space, and nothing may be read back during play (D3).
 |---|---|---|
 | 1 | Heap layout (decision 3) for the CPU path: packer, both marches, layout header | probes unchanged; march ms A/B against the old layout |
 | 2 | GLSL generator + bit-exact probe (**done 2026-12-08**: 1,088 bricks, 2 seeds, levels 0-7, out to 100 km, every voxel equal) | `gpu_gen_probe`: every voxel of N bricks per level equal |
-| 3 | GPU slab generation with page allocation for rings 1+ | fly pass: frame times, main-thread ms, CPU worker ms, memory |
+| 3 | GPU slab generation with page allocation for rings 1+ (**done 2026-12-09** behind `--gpu-gen`; `gpu_ring_probe` 23/23; numbers in Status.md) | fly pass: frame times, main-thread ms, CPU worker ms, memory |
 | 4 | A/B setting CPU / GPU generation; Status, PerfAndVisuals | fly pass both ways |

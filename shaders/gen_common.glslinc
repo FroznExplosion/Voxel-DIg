@@ -1,0 +1,97 @@
+// GPU TERRAIN GENERATION, shared by shaders/gen_*.glsl (Docs/GpuGenPlan.md step 3). The layout's
+// authority is gdextension/voxcore/src/core/gpu_layout.h (GenLayout, BUF_GEN_*): change both together.
+//
+// Set 0: the generator's own buffers. Set 1: the world's pools, writable (the march reads them
+// through voxel_layout.glslinc). Rings >= the first GPU ring live in the high part of each pool, in
+// pages popped from the stacks in `gen_state`.
+//
+// The including shader enables 64-bit integers right after #version (terrain_gen.glslinc uses them):
+//     #extension GL_ARB_gpu_shader_int64 : require
+
+#include "terrain_gen.glslinc"
+
+#define UNIFORM_FLAG 0x80000000u
+#define VALUE_MASK 0x00FFFFFFu
+#define SECTOR_HAS_BRICKS 1u
+#define NONE 0xFFFFFFFFu
+// GpuPacker::OVERFLOW_VALUE: magenta, material 255.
+#define OVERFLOW_VALUE ((31u << 11u) | (0u << 5u) | 31u | (255u << 16u))
+
+#define GEN_BRICK_PAGE 64u
+#define GEN_LEAF_PAGE 256u
+#define GEN_PAYLOAD_PAGE 2048u
+#define GEN_SLOT_LIST 64u
+#define GEN_MAX_LEAF_PAGES 16u
+#define GEN_MAX_PAYLOAD_PAGES 44u
+#define GEN_HEADER 16u
+#define GEN_SCRATCH_COLUMN 328u
+#define SLOTS_PER_RING 4096u
+#define HEIGHTS_PER_RING 4369u
+
+// Header of gen_state.
+#define H_BRICK_COUNT 0u
+#define H_BRICK_POPS 1u
+#define H_LEAF_COUNT 2u
+#define H_LEAF_POPS 3u
+#define H_PAY_COUNT 4u
+#define H_PAY_POPS 5u
+#define H_OVERFLOW_BRICKS 6u
+#define H_OVERFLOW_SECTORS 7u
+#define H_BRICKS_MADE 8u
+#define H_SECTORS_MADE 9u
+
+layout(set = 0, binding = 0, std430) restrict buffer GenState { uint gen_state[]; };
+layout(set = 0, binding = 1, std430) restrict readonly buffer GenJobs { ivec4 gen_jobs[]; };
+layout(set = 0, binding = 2, std430) restrict buffer GenScratch { int gen_scratch[]; };
+
+layout(set = 1, binding = 0, std430) restrict buffer Sectors { uvec4 sectors[]; };
+layout(set = 1, binding = 1, std430) restrict buffer Refs { uint refs[]; };
+layout(set = 1, binding = 2, std430) restrict buffer Bricks { uvec4 bricks[]; };
+layout(set = 1, binding = 3, std430) restrict buffer LeafMasks { uvec2 leaf_masks[]; };
+layout(set = 1, binding = 4, std430) restrict buffer LeafData { uint leaf_data[]; };
+layout(set = 1, binding = 5, std430) restrict buffer Payload { uint payload[]; };
+layout(set = 1, binding = 6, std430) restrict buffer Heights { uint heights[]; };
+
+layout(push_constant, std430) uniform GenPush {
+	uint seed;
+	uint n_col;          // column jobs in this chunk (gen_jobs[0, n_col))
+	uint n_sec;          // sector jobs (gen_jobs[n_col, n_col + n_sec))
+	uint ring_mask;      // rings whose height pyramid this chunk changed
+	uint slot_base;      // first global sector slot generated on the GPU
+	uint refs_base;      // pool elements where the GPU part starts
+	uint bricks_base;
+	uint leaves_base;
+	uint payload_base;
+	uint brick_pages;
+	uint leaf_pages;
+	uint payload_pages;
+	uint slots;          // GPU sector slots
+	uint mode;           // gen_passes.glsl: which pass
+	uint pad1, pad2;
+} pc;
+
+uint brick_stack() { return GEN_HEADER; }
+uint leaf_stack() { return GEN_HEADER + pc.brick_pages; }
+uint payload_stack() { return GEN_HEADER + pc.brick_pages + pc.leaf_pages; }
+uint slot_list(uint global_slot) { return GEN_HEADER + pc.brick_pages + pc.leaf_pages + pc.payload_pages + (global_slot - pc.slot_base) * GEN_SLOT_LIST; }
+
+// Pop one page (a generate pass only pops). NONE when the stack is empty: one failed pop takes
+// nothing, so nothing leaks; the settle pass folds the pops into the count.
+uint pop_page(uint count_at, uint stack_base) {
+	uint i = atomicAdd(gen_state[count_at + 1u], 1u);
+	uint n = gen_state[count_at];
+	if (i >= n) {
+		return NONE;
+	}
+	return gen_state[stack_base + n - 1u - i];
+}
+
+// Push one page (a free pass only pushes).
+void push_page(uint count_at, uint stack_base, uint page) {
+	uint j = atomicAdd(gen_state[count_at], 1u);
+	gen_state[stack_base + j] = page;
+}
+
+uint ring_slot(int ring, ivec3 s) {
+	return uint(ring) * SLOTS_PER_RING + uint(s.x & 15) + 16u * (uint(s.y & 15) + 16u * uint(s.z & 15));
+}

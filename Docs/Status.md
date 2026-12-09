@@ -3,6 +3,75 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-09: GPU terrain generator, step 3: rings 1+ generated on the GPU
+
+Plan: [GpuGenPlan.md](GpuGenPlan.md). Behind a flag for now: `res://scenes/rings.tscn -- --gpu-gen`
+(the property `VoxelRings.gpu_from_ring`, 0 = off; step 4 makes it a setting). Without the flag
+everything runs as before.
+
+### What runs
+
+- **Ring 0 stays on the CPU** (physics, collision and later edits read it); rings >= `gpu_from_ring`
+  are generated on the GPU and have no CPU copy. The CPU still decides what to generate: ring moves
+  queue sector jobs (`RingSet::take_gpu_jobs`) instead of worker jobs, and the main thread sends
+  them as chunks (<= 256 sectors) in the same ordered upload stream as the window changes, so the
+  shrink / regenerate / grow protocol is unchanged and nothing is read back.
+- **Pools split** (`GenLayout`, gpu_layout.h): the low part of each pool is the CPU packer's (ring 0),
+  the high part is pages the GPU allocates from: brick pages of 64 slots, leaf pages of 256 entries,
+  payload pages of 2048 uints, each from an atomic free stack in a state buffer. Refs are fixed:
+  64 per GPU sector slot (a page per brick slot was the first try: deep sectors of uniform rock
+  bands ran the brick pages out). Each slot records its pages so the next regeneration returns them.
+- **Passes per chunk** (`shaders/gen_passes.glsl`, `gen_sectors.glsl`), in the compositor callback
+  before the march: column heights (18 x 18 per brick column, with min / max) and the level-0 height
+  pyramid cells; free the slots' old pages; **one 256-thread workgroup per sector**: classify each
+  brick from its column's range, values from the bit-exact generator, leaf masks, full one-value
+  leaves, fill value, a hashed palette, voxel bytes, pages popped, refs and the sector node; settle
+  the stacks; rebuild the height pyramid of the rings touched.
+- Out of pages: the brick is drawn magenta and a counter goes up (read asynchronously when the F1
+  overlay asks; never in play otherwise).
+- Budget: `gpu_sectors_per_frame` (2048 while the rings load, 128 in play).
+- F1 overlay: a "GPU generation" line (sectors, GPU ms, pages free). Fly pass `--gpu-gen` reports the
+  generation cost.
+- Probe **`gpu_ring_probe`** (windowed, 23 checks): ring 0 is CPU, rings 1-7 GPU; voxels sampled on
+  the GPU (a probe-only shader and read-back) equal `gen_voxel` in every ring, at the start and after
+  four camera moves; no page overflow; the CPU part does not overflow.
+
+### Measurements
+
+Fly pass (1 km at 50 m/s, 20 s, Legion Go Low), 2026-12-09 11:08-11:10, editor closed, no other
+Godot runs, heat avg 82 C, **peak 90.1 C, not held back**, RAM >= 4.2 GB free. Each pair run back to
+back, CPU generation vs `--gpu-gen`:
+
+| | CPU (all rings) | GPU (rings 1+) |
+|---|---|---|
+| Uncapped frames | 3071, mean 6.51 ms, p99 15.1, max 19.2 (3 over 17.5 ms) | 3080, mean 6.49 ms, **p99 9.6**, max 17.4 (none over 17.5 ms) |
+| Uncapped march / GPU frame | 3.20 / 5.70 ms mean | 2.99 / 5.68 ms mean |
+| GPU generation (uncapped) | - | **0.67 ms mean** in the 759 frames that generate, max 4.2 (128 sectors a frame, 97,152 sectors) |
+| Capped (vsync, as played) | 0 dropped (60.1 fps) | 0 dropped (60.1 fps); generation 1.9 ms mean, max 9.9 at the lowered clock |
+| Rings update, main thread (uncapped) | 0.39 ms mean, max 15.6 | **0.12 ms mean**, max 2.9 |
+| Rings update, main thread (capped) | 0.79 ms mean, max 8.3 | 0.21 ms mean, max 2.4 |
+| CPU worker time over the flight (uncapped / capped) | 28.2 s / 15.7 s | **9.3 s / 5.6 s** (ring 0 only) |
+| Uploads | 305 MB (97 KB a frame) | **38 MB** (ring 0 and window changes) |
+| CPU voxel data | 51.7 MB | **1.7 MB** (ring 0) |
+| GPU pools allocated | 209 MB | 207 MB |
+
+GPU generation moves the cost of rings 1+ off the CPU (worker time down two thirds, main-thread
+spikes from packing gone, uploads down 8x, CPU memory down 50 MB) for under 1 ms of GPU a busy frame
+uncapped. The march and the frame are the same within noise. Rings build from nothing in about the
+same time (0.9-1.1 s both ways).
+
+`gpu_ring_probe` (moves of 256 sectors a frame): 1.73 ms mean, 5.1 max a frame (~0.007 ms a
+sector); pages used at most: bricks 3,214 / 5,250, leaves 5,882 / 9,800, payload 7,516 / 11,900.
+
+### Not done yet (known)
+
+- No setting yet (step 4): the flag is a command line switch.
+- Vertical moves regenerate the column heights (the CPU path caches them).
+- A busy frame at the vsync clock can spend up to ~10 ms generating (128 sectors); no frame was
+  dropped, but the play budget may need to come down or be set in ms instead of sectors.
+- Pools for the GPU part are sized from the probe's peak (brick pages 61%, leaf 60%, payload 63%
+  used at most); not yet from a long flight over the mountains.
+
 ## 2026-12-08: GPU terrain generator, step 2: the GLSL port is bit-exact
 
 Plan: [GpuGenPlan.md](GpuGenPlan.md). `shaders/terrain_gen.glslinc` ports `core/terrain_gen`

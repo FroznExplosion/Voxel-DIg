@@ -66,6 +66,13 @@ public:
 	// small stats buffer, only while gather_stats is on (the F1 overlay, measurement passes).
 	Dictionary get_stats() const;
 
+	// PROBES ONLY (a read-back): the values the GPU pools hold at {x, y, z, ring} points (ring-level
+	// voxel coordinates), sampled after the next frame's generation passes (shaders/voxel_sample.glsl).
+	// get_samples() is empty until the result arrives (a few frames), then returns it once.
+	// 0xFFFFFFFF (-1): outside the ring's render window.
+	void request_samples(const PackedInt32Array &points);
+	PackedInt32Array get_samples();
+
 private:
 	Ref<VoxelWorld> world_;
 	Ref<VoxelRings> rings_;
@@ -94,7 +101,20 @@ private:
 	const MarchVariant *variant(uint32_t flags, int debug_view, bool stats);
 	RID comp_shader_, comp_pipeline_;
 	int64_t comp_fb_format_ = -1;
-	RID bufs_[vox::BUF_COUNT];
+	RID bufs_[vox::BUF_ALL];
+	// GPU terrain generation (Docs/GpuGenPlan.md step 3).
+	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_;
+	RID gen_state_read_buf_;
+	bool gen_stats_in_flight_ = false;
+	uint32_t gen_seed_ = 0;
+	void run_gen_chunk(const vox::GenChunk &c);
+	void on_gen_stats(const PackedByteArray &data);
+	// Probe sampling.
+	RID sample_shader_, sample_pipeline_, sample_points_, sample_values_;
+	PackedInt32Array sample_request_, sample_result_;
+	bool sample_in_flight_ = false;
+	void run_samples();
+	void on_samples(const PackedByteArray &data);
 	vox::GpuCapacity cap_;
 	uint64_t world_generation_ = 0;
 	RID img_color_, img_depth_, img_normal_, img_velocity_;
@@ -107,6 +127,9 @@ private:
 	// Results.
 	mutable std::mutex stats_mutex_;
 	double march_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	double gen_gpu_ms_ = 0.0;
+	uint32_t gen_sectors_frame_ = 0, gen_chunks_frame_ = 0;
+	uint32_t gen_header_[16] = {};
 	uint64_t upload_bytes_ = 0, upload_ranges_ = 0, upload_total_ = 0;
 	uint64_t steps_sum_ = 0, steps_max_ = 0, rays_ = 0, hits_ = 0;
 	double motion_px_avg_ = 0.0;

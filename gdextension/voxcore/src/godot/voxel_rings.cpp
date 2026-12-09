@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <thread>
 
 namespace godot {
@@ -20,6 +21,12 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_voxel", "ring", "p"), &VoxelRings::debug_voxel);
 	ClassDB::bind_method(D_METHOD("debug_window", "ring"), &VoxelRings::debug_window);
 	ClassDB::bind_method(D_METHOD("is_settled"), &VoxelRings::is_settled);
+	ClassDB::bind_method(D_METHOD("set_gpu_from_ring", "ring"), &VoxelRings::set_gpu_from_ring);
+	ClassDB::bind_method(D_METHOD("get_gpu_from_ring"), &VoxelRings::get_gpu_from_ring);
+	ClassDB::bind_method(D_METHOD("set_gpu_sectors_per_frame", "sectors"), &VoxelRings::set_gpu_sectors_per_frame);
+	ClassDB::bind_method(D_METHOD("get_gpu_sectors_per_frame"), &VoxelRings::get_gpu_sectors_per_frame);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_from_ring"), "set_gpu_from_ring", "get_gpu_from_ring");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_sectors_per_frame"), "set_gpu_sectors_per_frame", "get_gpu_sectors_per_frame");
 }
 
 void VoxelRings::create(int rings, int seed, int threads) {
@@ -29,7 +36,8 @@ void VoxelRings::create(int rings, int seed, int threads) {
 		threads = std::max(1, int(std::thread::hardware_concurrency()) - 4);
 	}
 	set_.reset();
-	set_ = std::make_unique<vox::RingSet>(rings, uint32_t(seed), threads);
+	const int gpu_from = gpu_from_ring_ > 0 && gpu_from_ring_ < std::clamp(rings, 1, vox::MAX_RINGS) ? gpu_from_ring_ : vox::MAX_RINGS;
+	set_ = std::make_unique<vox::RingSet>(rings, uint32_t(seed), threads, gpu_from);
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
 	cap_ = vox::GpuCapacity();
@@ -41,6 +49,31 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	cap_.payload = 26u << 20;
 	cap_.heights = heights_per_ring() * uint32_t(n);
 	cap_.rings = uint32_t(n);
+	const int gpu_rings = gpu_from < n ? n - gpu_from : 0;
+	if (gpu_rings > 0) {
+		// The CPU part holds the CPU rings (ring_probe: ~9 k bricks, ~380 k leaves, ~2.2 M payload
+		// uints each, with headroom for size classes); the GPU part is pages for the rest (sized
+		// from gpu_ring_probe, with headroom for rougher terrain) and fixed refs per sector slot.
+		const uint32_t cpu_rings = uint32_t(gpu_from);
+		vox::GenLayout &g = cap_.gen;
+		g.first_ring = uint32_t(gpu_from);
+		g.slot_base = slots_per_ring * cpu_rings;
+		g.slots = slots_per_ring * uint32_t(gpu_rings);
+		// gpu_ring_probe used at most ~460 brick, ~840 leaf, ~1,070 payload pages per ring.
+		g.brick_pages = 750u * uint32_t(gpu_rings);
+		g.leaf_pages = 1400u * uint32_t(gpu_rings);
+		g.payload_pages = 1700u * uint32_t(gpu_rings);
+		// CPU refs: a sector's list is at most 64 (4096 x 64 per ring), doubled for size-class
+		// fragmentation.
+		g.refs_base = (1u << 19) * cpu_rings;
+		g.bricks_base = 40000u * cpu_rings;
+		g.leaves_base = (3u << 19) * cpu_rings;
+		g.payload_base = (6u << 20) * cpu_rings;
+		cap_.refs = g.refs_base + g.slots * 64u;
+		cap_.bricks = g.bricks_base + g.brick_pages * vox::GEN_BRICK_PAGE;
+		cap_.leaves = g.leaves_base + g.leaf_pages * vox::GEN_LEAF_PAGE;
+		cap_.payload = g.payload_base + g.payload_pages * vox::GEN_PAYLOAD_PAGE;
+	}
 	packer_ = std::make_unique<vox::GpuPacker>(cap_);
 	for (int r = 0; r < n; ++r) {
 		packer_->add_region(vox::RING_SECTORS, vox::RING_SECTORS, vox::RING_SECTORS, slots_per_ring * uint32_t(r), heights_per_ring() * uint32_t(r), INT32_MIN);
@@ -48,6 +81,36 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	std::lock_guard<std::mutex> lock(mutex_);
 	pending_.clear();
 	generation_++;
+	gpu_sectors_total_ = 0;
+	if (gpu_rings > 0) {
+		// First batch: the page stacks full (page i at index i), the GPU rings' height pyramids
+		// "empty" (the renderer clears the rest of the generator state to zero).
+		const vox::GenLayout &g = cap_.gen;
+		vox::UploadBatch init;
+		auto put = [&](uint8_t buf, uint32_t elem, const std::vector<uint32_t> &v) {
+			vox::UploadRange r;
+			r.buffer = buf;
+			r.offset = elem * vox::GPU_ELEM_BYTES[buf];
+			r.bytes.resize(v.size() * 4);
+			std::memcpy(r.bytes.data(), v.data(), r.bytes.size());
+			init.total_bytes += r.bytes.size();
+			init.ranges.push_back(std::move(r));
+		};
+		std::vector<uint32_t> header(vox::GEN_HEADER, 0u);
+		header[0] = g.brick_pages;
+		header[2] = g.leaf_pages;
+		header[4] = g.payload_pages;
+		put(vox::BUF_GEN_STATE, 0, header);
+		for (const auto &[base, count] : { std::pair{ g.brick_stack(), g.brick_pages }, std::pair{ g.leaf_stack(), g.leaf_pages }, std::pair{ g.payload_stack(), g.payload_pages } }) {
+			std::vector<uint32_t> stack(count);
+			for (uint32_t i = 0; i < count; ++i) {
+				stack[i] = i;
+			}
+			put(vox::BUF_GEN_STATE, base, stack);
+		}
+		put(vox::BUF_HEIGHTS, heights_per_ring() * g.first_ring, std::vector<uint32_t>(size_t(heights_per_ring()) * uint32_t(gpu_rings), uint32_t(INT32_MIN)));
+		pending_.push_back(std::move(init));
+	}
 }
 
 float VoxelRings::terrain_height(float x, float z) const {
@@ -90,6 +153,10 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 		}
 		set_->after_pack(r);
 	}
+	emit_gpu_chunks(batch);
+	for (int r = set_->gpu_from_ring(); r < set_->ring_count(); ++r) {
+		set_->after_pack(r);  // every job of a finished move is in this batch: grow after it
+	}
 	// A ring whose move just completed may need the next one now (its shrink goes out last, before
 	// any data of the slab it makes room for, which is packed next frame at the earliest).
 	set_->set_camera(double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs);
@@ -98,12 +165,50 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	packed_total_ += batch.total_bytes;
 	last_commit_ms_ = std::chrono::duration<double, std::milli>(t1 - t0).count();
 	last_update_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-	if (!batch.ranges.empty()) {
+	if (!batch.ranges.empty() || !batch.gen.empty()) {
 		batch.coalesce();
 		std::lock_guard<std::mutex> lock(mutex_);
 		pending_.push_back(std::move(batch));
 	}
 	return int(n);
+}
+
+void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
+	last_gpu_sectors_ = 0;
+	if (!cap_.gen.first_ring || set_->gpu_jobs_queued() == 0) {
+		return;
+	}
+	std::vector<vox::GpuSectorJob> jobs;
+	set_->take_gpu_jobs(size_t(std::max(1, gpu_sectors_per_frame_)), jobs);
+	last_gpu_sectors_ = int(jobs.size());
+	gpu_sectors_total_ += jobs.size();
+	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
+	for (size_t at = 0; at < jobs.size(); at += vox::GEN_MAX_SECTORS) {
+		const size_t end = std::min(jobs.size(), at + size_t(vox::GEN_MAX_SECTORS));
+		vox::GenChunk c;
+		// Column jobs: one per (ring, sx, sz, storage) run; queued sectors of a column are adjacent.
+		std::vector<int32_t> cols, secs;
+		int32_t last[4] = { 0, 0, -1, 0 };
+		for (size_t i = at; i < end; ++i) {
+			const vox::GpuSectorJob &j = jobs[i];
+			if (c.n_col == 0 || last[0] != j.sx || last[1] != j.sz || last[2] != j.ring || last[3] != j.storage_y_lo) {
+				last[0] = j.sx;
+				last[1] = j.sz;
+				last[2] = j.ring;
+				last[3] = j.storage_y_lo;
+				cols.insert(cols.end(), last, last + 4);
+				c.n_col++;
+			}
+			const uint32_t slot = slots_per_ring * uint32_t(j.ring) + uint32_t(j.sx & 15) + 16u * (uint32_t(j.sy & 15) + 16u * uint32_t(j.sz & 15));
+			const int32_t sj[4] = { int32_t(c.n_col - 1), j.sy, int32_t(slot), 0 };
+			secs.insert(secs.end(), sj, sj + 4);
+			c.n_sec++;
+			c.ring_mask |= 1u << uint32_t(j.ring);
+		}
+		c.jobs = std::move(cols);
+		c.jobs.insert(c.jobs.end(), secs.begin(), secs.end());
+		batch.gen.push_back(std::move(c));
+	}
 }
 
 Dictionary VoxelRings::get_frame_stats() const {
@@ -121,6 +226,7 @@ Dictionary VoxelRings::get_frame_stats() const {
 	d["last_commit_ms"] = last_commit_ms_;
 	d["last_pack_ms"] = last_pack_ms_;
 	d["last_committed"] = last_committed_;
+	d["last_gpu_sectors"] = last_gpu_sectors_;
 	return d;
 }
 
@@ -167,6 +273,9 @@ Dictionary VoxelRings::get_stats() const {
 	d["gpu_overflows"] = int64_t(p.overflows);
 	d["gpu_pool_bytes"] = int64_t(cap_.total_bytes());
 	d["gpu_bricks_live"] = int64_t(p.bricks_live);
+	d["gpu_from_ring"] = int64_t(cap_.gen.first_ring);
+	d["gpu_sectors_total"] = int64_t(gpu_sectors_total_);
+	d["gpu_jobs_queued"] = int64_t(set_->gpu_jobs_queued());
 	return d;
 }
 

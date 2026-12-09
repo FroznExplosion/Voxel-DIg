@@ -1,0 +1,436 @@
+#[compute]
+#version 450
+#extension GL_ARB_gpu_shader_int64 : require
+
+// GPU terrain generation, the main pass (Docs/GpuGenPlan.md step 3): ONE WORKGROUP PER SECTOR JOB.
+// For each of the sector's 64 bricks: classify it from its column's height range (as
+// TerrainGen::classify_brick); for a mixed one compute its 16^3 values (as fill_brick: bit-exact,
+// gpu_gen_probe), encode it as core/world.cpp encode_brick does (leaf masks, full one-value leaves,
+// a fill value, a palette, voxel bytes) and write it into pages popped from the GPU stacks. Then
+// the sector's refs and its node. The encoding may differ from the CPU's byte for byte (palette
+// order); the values may not. The FREE pass has already returned the slot's old pages.
+//
+// Thread t owns 16 voxels of leaf t >> 2: the z = t & 3 slice (x, y in 0..3), voxel index in the
+// leaf i | (t & 3) << 4. Shared memory stays under the 32 KiB guaranteed on the Legion Go.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+#include "gen_common.glslinc"
+
+#define HASH_SIZE 512u
+
+shared int s_hs[18 * 18];
+shared uint s_part[256];   // per thread: which of its 16 voxels are solid
+shared uint s_uv[256];     // per thread: its value if all 16 are solid and equal, else 0
+shared uvec2 s_occ[64];    // per leaf
+shared uint s_lval[64];    // per leaf: its value if full of one value, else 0
+shared uint s_loff[64];    // per non-uniform stored leaf: byte offset of its voxels after the palette
+shared uint s_keys[HASH_SIZE];
+shared uint s_pidx[HASH_SIZE];
+shared uint s_pal[256];
+shared uint s_bytes[1024];
+shared uint s_ref[64];     // per brick: NONE (empty), UNIFORM_FLAG | value, or a brick slot
+shared uint s_pcount, s_pal_over;
+shared uint s_bkind, s_bval;  // this brick after encoding: 0 empty, 1 uniform, 2 stored, 3 overflow
+shared uvec2 s_stored, s_leaf_mask, s_fill_mask;
+shared uint s_leaf_base, s_data_base, s_header_bytes, s_words;
+shared uint s_bpage, s_nbr, s_lpage, s_lfill, s_ppage, s_pfill, s_nl, s_np;
+shared int s_colmax;
+
+uint popc_below(uvec2 m, uint i) {
+	if (i < 32u) {
+		return uint(bitCount(m.x & ((1u << i) - 1u)));
+	}
+	return uint(bitCount(m.x)) + uint(bitCount(m.y & ((1u << (i - 32u)) - 1u)));
+}
+
+bool mask_bit(uvec2 m, uint i) {
+	return (((i < 32u) ? (m.x >> i) : (m.y >> (i - 32u))) & 1u) != 0u;
+}
+
+uvec2 bit2(uint i) {
+	return i < 32u ? uvec2(1u << i, 0u) : uvec2(0u, 1u << (i - 32u));
+}
+
+uint hash_slot(uint v) {
+	return (v * 0x9E3779B1u) >> 23u;  // 9 bits: HASH_SIZE
+}
+
+void palette_insert(uint v) {
+	uint h = hash_slot(v);
+	for (uint n = 0u; n < HASH_SIZE; n++) {
+		const uint k = s_keys[h];
+		if (k == v) {
+			return;
+		}
+		if (k == 0u) {
+			const uint prev = atomicCompSwap(s_keys[h], 0u, v);
+			if (prev == 0u || prev == v) {
+				return;
+			}
+		}
+		h = (h + 1u) & (HASH_SIZE - 1u);
+	}
+	s_pal_over = 1u;
+}
+
+uint palette_index(uint v) {
+	uint h = hash_slot(v);
+	for (uint n = 0u; n < HASH_SIZE; n++) {
+		if (s_keys[h] == v) {
+			return s_pidx[h];
+		}
+		h = (h + 1u) & (HASH_SIZE - 1u);
+	}
+	return 0u;
+}
+
+// Room for `n` units in the sector's current page of a pool, popping a new page when it does not
+// fit (a brick never crosses a page). Thread 0 only. Returns the pool element, or NONE.
+uint take_leaves(uint list, uint n) {
+	if (s_lpage == NONE || s_lfill + n > GEN_LEAF_PAGE) {
+		if (s_nl >= GEN_MAX_LEAF_PAGES) {
+			return NONE;
+		}
+		const uint p = pop_page(H_LEAF_COUNT, leaf_stack());
+		if (p == NONE) {
+			return NONE;
+		}
+		gen_state[list + 4u + s_nl] = p;
+		s_nl++;
+		s_lpage = p;
+		s_lfill = 0u;
+	}
+	const uint at = pc.leaves_base + s_lpage * GEN_LEAF_PAGE + s_lfill;
+	s_lfill += n;
+	return at;
+}
+
+uint take_payload(uint list, uint n) {
+	if (s_ppage == NONE || s_pfill + n > GEN_PAYLOAD_PAGE) {
+		if (s_np >= GEN_MAX_PAYLOAD_PAGES) {
+			return NONE;
+		}
+		const uint p = pop_page(H_PAY_COUNT, payload_stack());
+		if (p == NONE) {
+			return NONE;
+		}
+		gen_state[list + 4u + GEN_MAX_LEAF_PAGES + s_np] = p;
+		s_np++;
+		s_ppage = p;
+		s_pfill = 0u;
+	}
+	const uint at = pc.payload_base + s_ppage * GEN_PAYLOAD_PAGE + s_pfill;
+	s_pfill += n;
+	return at;
+}
+
+bool ensure_brick_page() {
+	if (s_bpage == NONE) {
+		s_bpage = pop_page(H_BRICK_COUNT, brick_stack());
+	}
+	return s_bpage != NONE;
+}
+
+void main() {
+	const uint t = gl_LocalInvocationIndex;
+	const uint wg = gl_WorkGroupID.x;
+	if (wg >= pc.n_sec) {
+		return;
+	}
+	const ivec4 job = gen_jobs[pc.n_col + wg];  // {column job, sy, global slot, 0}
+	const uint cj = uint(job.x);
+	const int sy = job.y;
+	const uint slot = uint(job.z);
+	const ivec4 col = gen_jobs[cj];             // {sx, sz, ring, storage_y_lo}
+	const int level = col.z;
+	const int s = 1 << level;
+	const uint list = slot_list(slot);
+
+	if (t == 0u) {
+		s_bpage = NONE;
+		s_nbr = 0u;
+		s_lpage = NONE;
+		s_lfill = 0u;
+		s_ppage = NONE;
+		s_pfill = 0u;
+		s_nl = 0u;
+		s_np = 0u;
+		s_colmax = -0x7FFFFFFF - 1;
+	}
+	barrier();
+	if (t < 16u) {
+		atomicMax(s_colmax, gen_scratch[(cj * 16u + t) * GEN_SCRATCH_COLUMN + 325u]);
+	}
+	if (t < 64u) {
+		s_ref[t] = NONE;
+	}
+	barrier();
+	// Above every column of the sector: all air (as RingSet::schedule_column).
+	if (int64_t(sy) * int64_t(64 * s) > int64_t(s_colmax)) {
+		if (t == 0u) {
+			sectors[slot] = uvec4(0u);
+			atomicAdd(gen_state[H_SECTORS_MADE], 1u);
+		}
+		return;
+	}
+
+	const uint li = t >> 2u, q = t & 3u;
+	const uvec3 lc = uvec3(li & 3u, (li >> 2u) & 3u, li >> 4u);
+	for (uint bc = 0u; bc < 16u; bc++) {
+		const int bx = col.x * 4 + int(bc & 3u), bz = col.y * 4 + int(bc >> 2u);
+		const uint cbase = (cj * 16u + bc) * GEN_SCRATCH_COLUMN;
+		const int hmin = gen_scratch[cbase + 324u], hmax = gen_scratch[cbase + 325u];
+		bool loaded = false;
+		for (uint ly = 0u; ly < 4u; ly++) {
+			const uint bi = (bc & 3u) | (ly << 2u) | ((bc >> 2u) << 4u);
+			const int by = sy * 4 + int(ly);
+			uint u;
+			const uint kind = tg_classify(pc.seed, level, bx, by, bz, hmin, hmax, u);
+			if (kind != 2u) {
+				if (t == 0u) {
+					s_ref[bi] = kind == 0u ? NONE : (UNIFORM_FLAG | u);
+				}
+				continue;
+			}
+			if (!loaded) {
+				barrier();
+				for (uint i = t; i < 18u * 18u; i += 256u) {
+					s_hs[i] = gen_scratch[cbase + i];
+				}
+				loaded = true;
+			}
+			barrier();
+			// Values of this thread's 16 voxels (as TerrainGen::fill_brick).
+			uint v[16];
+			uint part = 0u, first = 0u;
+			bool same = true;
+			const int z = int(lc.z * 4u + q);
+			for (uint i = 0u; i < 16u; i++) {
+				const int x = int(lc.x * 4u + (i & 3u)), y = int(lc.y * 4u + (i >> 2u));
+				const int h = s_hs[(z + 1) * 18 + (x + 1)];
+				const int slope = max(max(abs(s_hs[(z + 1) * 18 + (x + 2)] - h), abs(s_hs[(z + 1) * 18 + x] - h)),
+						max(abs(s_hs[(z + 2) * 18 + (x + 1)] - h), abs(s_hs[z * 18 + (x + 1)] - h)));
+				v[i] = tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope);
+				if (v[i] != 0u) {
+					part |= 1u << i;
+					if (first == 0u) {
+						first = v[i];
+					} else if (v[i] != first) {
+						same = false;
+					}
+				}
+			}
+			s_part[t] = part;
+			s_uv[t] = (part == 0xFFFFu && same) ? first : 0u;
+			s_keys[t] = 0u;
+			s_keys[t + 256u] = 0u;
+			for (uint w = t; w < 1024u; w += 256u) {
+				s_bytes[w] = 0u;
+			}
+			if (t == 0u) {
+				s_pcount = 0u;
+				s_pal_over = 0u;
+			}
+			barrier();
+			if (t < 64u) {
+				const uint b4 = t * 4u;
+				s_occ[t] = uvec2(s_part[b4] | (s_part[b4 + 1u] << 16u), s_part[b4 + 2u] | (s_part[b4 + 3u] << 16u));
+				const uint a = s_uv[b4];
+				s_lval[t] = (a != 0u && s_uv[b4 + 1u] == a && s_uv[b4 + 2u] == a && s_uv[b4 + 3u] == a) ? a : 0u;
+			}
+			barrier();
+			// The brick's shape (as encode_brick): empty, one value, or leaves with a fill value.
+			if (t == 0u) {
+				uvec2 leaf_mask = uvec2(0u);
+				bool all_same = true;
+				uint cand[8];
+				uint count[8];
+				uint nc = 0u;
+				for (uint k = 0u; k < 64u; k++) {
+					const uvec2 o = s_occ[k];
+					if (o != uvec2(0u)) {
+						leaf_mask |= bit2(k);
+					}
+					const uint lv = s_lval[k];
+					if (lv == 0u || lv != s_lval[0]) {
+						all_same = false;
+					}
+					if (lv != 0u) {
+						uint c = 0u;
+						while (c < nc && cand[c] != lv) {
+							c++;
+						}
+						if (c == nc && nc < 8u) {
+							cand[nc] = lv;
+							count[nc] = 0u;
+							nc++;
+						}
+						if (c < nc) {
+							count[c]++;
+						}
+					}
+				}
+				if (leaf_mask == uvec2(0u)) {
+					s_bkind = 0u;
+				} else if (all_same) {
+					s_bkind = 1u;
+					s_bval = s_lval[0];
+				} else {
+					s_bkind = 2u;
+					uint fill = 0u;
+					uvec2 fill_mask = uvec2(0u);
+					if (nc > 0u) {
+						uint best = 0u;
+						for (uint c = 1u; c < nc; c++) {
+							if (count[c] > count[best]) {
+								best = c;
+							}
+						}
+						fill = cand[best];
+						for (uint k = 0u; k < 64u; k++) {
+							if (s_lval[k] == fill) {
+								fill_mask |= bit2(k);
+							}
+						}
+					}
+					s_stored = leaf_mask & ~fill_mask;
+					s_bval = fill;
+					s_leaf_mask = leaf_mask;
+					s_fill_mask = fill_mask;
+				}
+			}
+			barrier();
+			const uint bkind = s_bkind;
+			if (bkind != 2u) {
+				if (t == 0u) {
+					s_ref[bi] = bkind == 0u ? NONE : (UNIFORM_FLAG | s_bval);
+				}
+				continue;
+			}
+			const bool voxel_leaf = s_lval[li] == 0u && s_occ[li] != uvec2(0u);
+			// Palette over the voxels of the leaves that are neither empty nor one full value.
+			if (voxel_leaf) {
+				uint last = 0u;
+				for (uint i = 0u; i < 16u; i++) {
+					if (v[i] != 0u && v[i] != last) {
+						palette_insert(v[i]);
+						last = v[i];
+					}
+				}
+			}
+			barrier();
+			for (uint k = t; k < HASH_SIZE; k += 256u) {
+				if (s_keys[k] != 0u) {
+					const uint idx = atomicAdd(s_pcount, 1u);
+					s_pidx[k] = idx;
+					if (idx < 256u) {
+						s_pal[idx] = s_keys[k];
+					}
+				}
+			}
+			barrier();
+			// Sizes and pages (thread 0).
+			if (t == 0u) {
+				const uint npal = s_pcount;
+				const uvec2 stored = s_stored;
+				uint nbytes = 0u;
+				for (uint k = 0u; k < 64u; k++) {
+					if (mask_bit(stored, k) && s_lval[k] == 0u) {
+						s_loff[k] = nbytes;
+						const uvec2 o = s_occ[k];
+						nbytes += uint(bitCount(o.x) + bitCount(o.y));
+					}
+				}
+				const uint n_leaf = uint(bitCount(stored.x) + bitCount(stored.y));
+				const uint header = 1u + npal;
+				const uint words = (nbytes + 3u) / 4u;
+				uint lb = NONE, db = NONE, gslot = NONE;
+				if (npal <= 256u && s_pal_over == 0u && ensure_brick_page()) {
+					gslot = pc.bricks_base + s_bpage * GEN_BRICK_PAGE + s_nbr;
+					s_nbr++;
+					lb = take_leaves(list, n_leaf);
+					if (lb != NONE) {
+						db = take_payload(list, header + words);
+					}
+				}
+				if (db == NONE) {
+					s_bkind = 3u;
+					s_ref[bi] = UNIFORM_FLAG | OVERFLOW_VALUE;
+					atomicAdd(gen_state[H_OVERFLOW_BRICKS], 1u);
+				} else {
+					s_leaf_base = lb;
+					s_data_base = db;
+					s_header_bytes = header * 4u;
+					s_words = words;
+					bricks[2u * gslot] = uvec4(s_leaf_mask, lb, db);
+					bricks[2u * gslot + 1u] = uvec4(s_fill_mask, s_bval, 0u);
+					payload[db] = npal;
+					s_ref[bi] = gslot;
+					atomicAdd(gen_state[H_BRICKS_MADE], 1u);
+				}
+			}
+			barrier();
+			if (s_bkind != 3u) {
+				const uvec2 stored = s_stored;
+				if (t < 64u && mask_bit(stored, t)) {
+					const uint at = s_leaf_base + popc_below(stored, t);
+					leaf_masks[at] = s_occ[t];
+					leaf_data[at] = s_lval[t] != 0u ? (UNIFORM_FLAG | s_lval[t]) : (s_header_bytes + s_loff[t]);
+				}
+				if (t < s_pcount) {
+					payload[s_data_base + 1u + t] = s_pal[t];
+				}
+				if (voxel_leaf && mask_bit(stored, li)) {
+					const uvec2 o = s_occ[li];
+					for (uint i = 0u; i < 16u; i++) {
+						if (v[i] != 0u) {
+							const uint pos = s_loff[li] + popc_below(o, i | (q << 4u));
+							atomicOr(s_bytes[pos >> 2u], palette_index(v[i]) << ((pos & 3u) * 8u));
+						}
+					}
+				}
+				barrier();
+				const uint words_at = s_data_base + 1u + s_pcount;
+				for (uint w = t; w < s_words; w += 256u) {
+					payload[words_at + w] = s_bytes[w];
+				}
+			}
+			barrier();
+		}
+	}
+	barrier();
+	// The sector node (as World::commit_sector): all air, all one value, or a brick list.
+	if (t == 0u) {
+		uvec2 mask = uvec2(0u);
+		bool uniform_same = true;
+		const uint r0 = s_ref[0];
+		for (uint k = 0u; k < 64u; k++) {
+			const uint r = s_ref[k];
+			if (r != NONE) {
+				mask |= bit2(k);
+			}
+			if (r == NONE || (r & UNIFORM_FLAG) == 0u || r != r0) {
+				uniform_same = false;
+			}
+		}
+		s_stored = mask;
+		s_bkind = 0u;
+		if (mask == uvec2(0u)) {
+			sectors[slot] = uvec4(0u);
+		} else if (uniform_same) {
+			sectors[slot] = uvec4(0u, 0u, 0u, r0);
+		} else {
+			s_bkind = 1u;
+			sectors[slot] = uvec4(mask, pc.refs_base + (slot - pc.slot_base) * 64u, SECTOR_HAS_BRICKS);
+		}
+		gen_state[list] = s_bpage == NONE ? 0u : s_bpage + 1u;
+		gen_state[list + 1u] = s_nl;
+		gen_state[list + 2u] = s_np;
+		atomicAdd(gen_state[H_SECTORS_MADE], 1u);
+	}
+	barrier();
+	if (s_bkind == 1u && t < 64u && s_ref[t] != NONE) {
+		refs[pc.refs_base + (slot - pc.slot_base) * 64u + popc_below(s_stored, t)] = s_ref[t];
+	}
+}

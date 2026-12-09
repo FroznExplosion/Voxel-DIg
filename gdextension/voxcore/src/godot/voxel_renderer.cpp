@@ -82,6 +82,15 @@ struct RingsPush {
 };
 static_assert(sizeof(RingsPush) == 112, "push constant layout");
 
+// Push constants of shaders/gen_common.glslinc (std430, 64 bytes).
+struct GenPush {
+	uint32_t seed, n_col, n_sec, ring_mask;
+	uint32_t slot_base, refs_base, bricks_base, leaves_base;
+	uint32_t payload_base, brick_pages, leaf_pages, payload_pages;
+	uint32_t slots, mode, pad1, pad2;
+};
+static_assert(sizeof(GenPush) == 64, "push constant layout");
+
 // Read a shader source under res://shaders/, expanding `#include "file"` (relative to that folder).
 String load_source(const String &path, int depth = 0) {
 	const String text = FileAccess::get_file_as_string(path);
@@ -128,6 +137,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gather_stats"), &VoxelRenderer::get_gather_stats);
 	ClassDB::bind_method(D_METHOD("set_lighting", "sun_dir", "sun_color", "sky_color", "ground_color"), &VoxelRenderer::set_lighting);
 	ClassDB::bind_method(D_METHOD("get_stats"), &VoxelRenderer::get_stats);
+	ClassDB::bind_method(D_METHOD("request_samples", "points"), &VoxelRenderer::request_samples);
+	ClassDB::bind_method(D_METHOD("get_samples"), &VoxelRenderer::get_samples);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "step_cap"), "set_step_cap", "get_step_cap");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_view"), "set_debug_view", "get_debug_view");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "gather_stats"), "set_gather_stats", "get_gather_stats");
@@ -144,7 +155,8 @@ void VoxelRenderer::_notification(int p_what) {
 		return;
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_ }) {
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
+				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
@@ -208,6 +220,22 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["internal_size"] = internal_size_;
 	d["gpu_pool_bytes"] = int64_t(cap_.total_bytes());
 	d["int64_available"] = march64_pipeline_.is_valid();
+	// GPU generation: GPU ms of this frame's passes, sectors and chunks sent, and (while gather_stats)
+	// the generator's counters from an async copy: pages left, overflows, totals.
+	d["gen_gpu_ms"] = gen_gpu_ms_;
+	d["gen_sectors"] = int64_t(gen_sectors_frame_);
+	d["gen_chunks"] = int64_t(gen_chunks_frame_);
+	d["gen_pipelines"] = gen_sectors_pipeline_.is_valid() && gen_passes_pipeline_.is_valid();
+	d["gen_brick_pages_free"] = int64_t(gen_header_[0]);
+	d["gen_leaf_pages_free"] = int64_t(gen_header_[2]);
+	d["gen_payload_pages_free"] = int64_t(gen_header_[4]);
+	d["gen_overflow_bricks"] = int64_t(gen_header_[6]);
+	d["gen_overflow_sectors"] = int64_t(gen_header_[7]);
+	d["gen_bricks_made"] = int64_t(gen_header_[8]);
+	d["gen_sectors_made"] = int64_t(gen_header_[9]);
+	d["gen_brick_pages"] = int64_t(cap_.gen.brick_pages);
+	d["gen_leaf_pages"] = int64_t(cap_.gen.leaf_pages);
+	d["gen_payload_pages"] = int64_t(cap_.gen.payload_pages);
 	return d;
 }
 
@@ -310,6 +338,18 @@ bool VoxelRenderer::ensure_init() {
 		march64_pipeline_ = rd_->compute_pipeline_create(march64_shader_);
 	}
 	stats_buf_ = rd_->storage_buffer_create(32);  // 7 uints used
+	// GPU terrain generation and the probe sampler (optional: without them rings stay CPU-only).
+	gen_passes_shader_ = compile("res://shaders/gen_passes.glsl", "VoxelGenPasses");
+	gen_sectors_shader_ = compile("res://shaders/gen_sectors.glsl", "VoxelGenSectors");
+	if (gen_passes_shader_.is_valid() && gen_sectors_shader_.is_valid()) {
+		gen_passes_pipeline_ = rd_->compute_pipeline_create(gen_passes_shader_);
+		gen_sectors_pipeline_ = rd_->compute_pipeline_create(gen_sectors_shader_);
+	}
+	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
+	if (sample_shader_.is_valid()) {
+		sample_pipeline_ = rd_->compute_pipeline_create(sample_shader_);
+	}
+	gen_state_read_buf_ = rd_->storage_buffer_create(64);
 	init_done_ = true;
 	return true;
 }
@@ -372,6 +412,7 @@ void VoxelRenderer::sync_world() {
 	uint64_t gen = 0;
 	vox::GpuCapacity cap;
 	if (rg.is_valid()) {
+		gen_seed_ = uint32_t(rg->get_seed());
 		rg->take_batches(batches_, gen, cap);
 		gen |= 1ull << 63;  // rings and a world never share a generation number
 	} else {
@@ -384,7 +425,7 @@ void VoxelRenderer::sync_world() {
 		free_buffers();
 		cap_ = cap;
 		world_generation_ = gen;
-		for (int b = 0; b < vox::BUF_COUNT; ++b) {
+		for (int b = 0; b < vox::BUF_ALL; ++b) {
 			const uint64_t bytes = std::max<uint64_t>(16, cap_.bytes(vox::GpuBuffer(b)));
 			bufs_[b] = rd_->storage_buffer_create(uint32_t(bytes));
 			if (!bufs_[b].is_valid()) {
@@ -396,8 +437,15 @@ void VoxelRenderer::sync_world() {
 		}
 		// Sectors start empty; every slot is also written by the first full upload.
 		rd_->buffer_clear(bufs_[vox::BUF_SECTORS], 0, uint32_t(std::max<uint64_t>(16, cap_.bytes(vox::BUF_SECTORS))));
+		if (cap_.gen.first_ring) {
+			// Page lists empty, counters zero (the first batch fills the stacks).
+			rd_->buffer_clear(bufs_[vox::BUF_GEN_STATE], 0, uint32_t(cap_.bytes(vox::BUF_GEN_STATE)));
+		}
+		std::memset(gen_header_, 0, sizeof(gen_header_));
 	}
 	uint64_t bytes = 0, ranges = 0;
+	uint32_t gen_sectors = 0, gen_chunks = 0;
+	bool gen_started = false;
 	PackedByteArray pba;
 	for (const vox::UploadBatch &batch : batches_) {
 		for (const vox::UploadRange &r : batch.ranges) {
@@ -411,26 +459,198 @@ void VoxelRenderer::sync_world() {
 			bytes += r.bytes.size();
 			ranges++;
 		}
+		// The batch's generation work, after its uploads (window changes, stacks) and before the
+		// next batch's: ordered as the main thread sent it.
+		if (!batch.gen.empty() && cap_.gen.first_ring && gen_sectors_pipeline_.is_valid() && gen_passes_pipeline_.is_valid()) {
+			if (!gen_started) {
+				rd_->capture_timestamp("VoxelGen begin");
+				gen_started = true;
+			}
+			for (const vox::GenChunk &c : batch.gen) {
+				run_gen_chunk(c);
+				gen_sectors += c.n_sec;
+				gen_chunks++;
+			}
+		}
+	}
+	if (gen_started) {
+		rd_->capture_timestamp("VoxelGen end");
 	}
 	std::lock_guard<std::mutex> lock(stats_mutex_);
+	gen_sectors_frame_ = gen_sectors;
+	gen_chunks_frame_ = gen_chunks;
+	if (!gen_started) {
+		gen_gpu_ms_ = 0.0;
+	}
 	upload_bytes_ = bytes;
 	upload_ranges_ = ranges;
 	upload_total_ += bytes;
 	upload_cpu_ms_ = ms_since(t0);
 }
 
+void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
+	if (c.n_sec == 0 || c.jobs.size() != size_t(c.n_col + c.n_sec) * 4 || c.n_col > vox::GEN_MAX_SECTORS || c.n_sec > vox::GEN_MAX_SECTORS) {
+		return;
+	}
+	PackedByteArray jobs;
+	jobs.resize(int64_t(c.jobs.size() * 4));
+	std::memcpy(jobs.ptrw(), c.jobs.data(), c.jobs.size() * 4);
+	rd_->buffer_update(bufs_[vox::BUF_GEN_JOBS], 0, uint32_t(jobs.size()), jobs);
+
+	const vox::GenLayout &g = cap_.gen;
+	GenPush p{};
+	p.seed = gen_seed_;
+	p.n_col = c.n_col;
+	p.n_sec = c.n_sec;
+	p.ring_mask = c.ring_mask;
+	p.slot_base = g.slot_base;
+	p.refs_base = g.refs_base;
+	p.bricks_base = g.bricks_base;
+	p.leaves_base = g.leaves_base;
+	p.payload_base = g.payload_base;
+	p.brick_pages = g.brick_pages;
+	p.leaf_pages = g.leaf_pages;
+	p.payload_pages = g.payload_pages;
+	p.slots = g.slots;
+
+	auto sets = [&](const RID &shader, RID &set0, RID &set1) {
+		TypedArray<Ref<RDUniform>> u0;
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 0, bufs_[vox::BUF_GEN_STATE]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 1, bufs_[vox::BUF_GEN_JOBS]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 2, bufs_[vox::BUF_GEN_SCRATCH]));
+		TypedArray<Ref<RDUniform>> u1;
+		for (int b = 0; b <= vox::BUF_HEIGHTS; ++b) {
+			u1.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
+		}
+		set0 = UniformSetCacheRD::get_cache(shader, 0, u0);
+		set1 = UniformSetCacheRD::get_cache(shader, 1, u1);
+	};
+	RID pa0, pa1, se0, se1;
+	sets(gen_passes_shader_, pa0, pa1);
+	sets(gen_sectors_shader_, se0, se1);
+	// One compute list per pass: the render graph orders them by the buffers they share.
+	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups) {
+		if (groups == 0) {
+			return;
+		}
+		p.mode = mode;
+		PackedByteArray push;
+		push.resize(sizeof(GenPush));
+		std::memcpy(push.ptrw(), &p, sizeof(GenPush));
+		const int64_t cl = rd_->compute_list_begin();
+		rd_->compute_list_bind_compute_pipeline(cl, pipeline);
+		rd_->compute_list_bind_uniform_set(cl, set0, 0);
+		rd_->compute_list_bind_uniform_set(cl, set1, 1);
+		rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
+		rd_->compute_list_dispatch(cl, groups, 1, 1);
+		rd_->compute_list_end();
+	};
+	dispatch(gen_passes_pipeline_, pa0, pa1, 0, c.n_col * 16);           // column heights
+	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256);  // free old pages
+	dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec);                // generate + encode
+	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1);                       // settle the stacks
+	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS);          // height pyramids
+}
+
+void VoxelRenderer::on_gen_stats(const PackedByteArray &data) {
+	gen_stats_in_flight_ = false;
+	if (data.size() < 64) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock(stats_mutex_);
+	std::memcpy(gen_header_, data.ptr(), 64);
+}
+
+void VoxelRenderer::request_samples(const PackedInt32Array &points) {
+	std::lock_guard<std::mutex> lock(stats_mutex_);
+	sample_request_ = points;
+	sample_result_ = PackedInt32Array();
+}
+
+PackedInt32Array VoxelRenderer::get_samples() {
+	std::lock_guard<std::mutex> lock(stats_mutex_);
+	PackedInt32Array r = sample_result_;
+	sample_result_ = PackedInt32Array();
+	return r;
+}
+
+void VoxelRenderer::run_samples() {
+	PackedInt32Array pts;
+	{
+		std::lock_guard<std::mutex> lock(stats_mutex_);
+		if (sample_in_flight_ || sample_request_.is_empty()) {
+			return;
+		}
+		pts = sample_request_;
+		sample_request_ = PackedInt32Array();
+	}
+	if (!sample_pipeline_.is_valid() || pts.size() < 4) {
+		return;
+	}
+	const uint32_t count = uint32_t(pts.size() / 4);
+	for (RID *r : { &sample_points_, &sample_values_ }) {
+		if (r->is_valid()) {
+			rd_->free_rid(*r);
+		}
+	}
+	PackedByteArray bytes;
+	bytes.resize(int64_t(count) * 16);
+	std::memcpy(bytes.ptrw(), pts.ptr(), size_t(count) * 16);
+	sample_points_ = rd_->storage_buffer_create(count * 16, bytes);
+	sample_values_ = rd_->storage_buffer_create(count * 4);
+	TypedArray<Ref<RDUniform>> u0;
+	u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 0, sample_points_));
+	u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 1, sample_values_));
+	TypedArray<Ref<RDUniform>> u1;
+	for (int b = 0; b < vox::BUF_COUNT; ++b) {
+		u1.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
+	}
+	const RID set0 = UniformSetCacheRD::get_cache(sample_shader_, 0, u0);
+	const RID set1 = UniformSetCacheRD::get_cache(sample_shader_, 1, u1);
+	const uint32_t push_v[4] = { count, 0, 0, 0 };
+	PackedByteArray push;
+	push.resize(16);
+	std::memcpy(push.ptrw(), push_v, 16);
+	const int64_t cl = rd_->compute_list_begin();
+	rd_->compute_list_bind_compute_pipeline(cl, sample_pipeline_);
+	rd_->compute_list_bind_uniform_set(cl, set0, 0);
+	rd_->compute_list_bind_uniform_set(cl, set1, 1);
+	rd_->compute_list_set_push_constant(cl, push, 16);
+	rd_->compute_list_dispatch(cl, (count + 63) / 64, 1, 1);
+	rd_->compute_list_end();
+	sample_in_flight_ = true;
+	rd_->buffer_get_data_async(sample_values_, callable_mp(this, &VoxelRenderer::on_samples), 0, count * 4);
+}
+
+void VoxelRenderer::on_samples(const PackedByteArray &data) {
+	PackedInt32Array r;
+	r.resize(data.size() / 4);
+	std::memcpy(r.ptrw(), data.ptr(), size_t(r.size()) * 4);
+	std::lock_guard<std::mutex> lock(stats_mutex_);
+	sample_in_flight_ = false;
+	sample_result_ = r;
+}
+
 void VoxelRenderer::read_timestamps() {
 	const uint32_t n = rd_->get_captured_timestamps_count();
-	uint64_t t_begin = 0, t_march = 0, t_comp = 0;
+	uint64_t t_begin = 0, t_march = 0, t_comp = 0, g_begin = 0, g_end = 0;
 	for (uint32_t i = 0; i < n; ++i) {
 		const String name = rd_->get_captured_timestamp_name(i);
-		if (name == "VoxelMarch begin") {
+		if (name == "VoxelGen begin") {
+			g_begin = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == "VoxelGen end") {
+			g_end = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == "VoxelMarch begin") {
 			t_begin = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelMarch end") {
 			t_march = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelComposite end") {
 			t_comp = rd_->get_captured_timestamp_gpu_time(i);
 		}
+	}
+	if (g_begin && g_end >= g_begin) {
+		std::lock_guard<std::mutex> lock(stats_mutex_);
+		gen_gpu_ms_ = double(g_end - g_begin) / 1.0e6;
 	}
 	if (t_begin && t_march >= t_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
@@ -478,6 +698,12 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	sync_world();
 	if (!bufs_[0].is_valid()) {
 		return;
+	}
+	run_samples();
+	if (gather_stats_ && cap_.gen.first_ring && !gen_stats_in_flight_ && bufs_[vox::BUF_GEN_STATE].is_valid()) {
+		gen_stats_in_flight_ = true;
+		rd_->buffer_copy(bufs_[vox::BUF_GEN_STATE], gen_state_read_buf_, 0, 0, 64);
+		rd_->buffer_get_data_async(gen_state_read_buf_, callable_mp(this, &VoxelRenderer::on_gen_stats), 0, 64);
 	}
 	ensure_images(size);
 

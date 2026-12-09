@@ -58,9 +58,19 @@ struct IVec3s {
 	bool operator==(const IVec3s &o) const { return v[0] == o.v[0] && v[1] == o.v[1] && v[2] == o.v[2]; }
 };
 
+// A sector the GPU generates (Docs/GpuGenPlan.md step 3): absolute sector of `ring`, and the bottom
+// sector layer of the ring's storage when it was scheduled (for the column heights).
+struct GpuSectorJob {
+	int32_t ring;
+	int32_t sx, sy, sz;
+	int32_t storage_y_lo;
+};
+
 class RingSet {
 public:
-	RingSet(int rings, uint32_t seed, int threads);
+	// Rings >= gpu_from_ring are generated on the GPU: their Worlds stay empty and their sectors go
+	// to a queue (take_gpu_jobs) instead of the workers. gpu_from_ring >= rings: all on the CPU.
+	RingSet(int rings, uint32_t seed, int threads, int gpu_from_ring = MAX_RINGS);
 	~RingSet();
 
 	int ring_count() const { return int(rings_.size()); }
@@ -81,12 +91,17 @@ public:
 	// pack may grow its window: call after packing that ring.
 	void after_pack(int ring);
 	void take_window_changes(std::vector<WindowChange> &out);
+	// Up to `max` queued GPU sector jobs, oldest first. A ring's window grows (after_pack) once every
+	// job of its move has been taken: the caller sends them ahead of the window change.
+	void take_gpu_jobs(size_t max, std::vector<GpuSectorJob> &out);
+	size_t gpu_jobs_queued() const { return gpu_queue_.size() - gpu_head_; }
+	int gpu_from_ring() const { return gpu_from_; }
 	// The absolute sector layer at the bottom of ring r's storage (for the packer's heights).
 	int32_t storage_y_lo(int r) const { return rings_[r]->storage_lo[1]; }
 
 	struct Stats {
 		int rings = 0;
-		int jobs_pending = 0;
+		int jobs_pending = 0;      // worker jobs, and GPU sector jobs not yet taken
 		int builds_waiting = 0;   // built, not yet committed
 		uint64_t sectors_committed = 0;
 		uint64_t moves = 0;
@@ -140,6 +155,9 @@ private:
 	mutable std::mutex results_mutex_;
 	std::vector<std::unique_ptr<Build>> results_;
 	std::vector<WindowChange> window_changes_;
+	int gpu_from_ = MAX_RINGS;
+	std::vector<GpuSectorJob> gpu_queue_;
+	size_t gpu_head_ = 0;
 	bool track_commits_ = false;
 	std::vector<IVec3s> committed_ring0_;
 	double cam_[3] = { 0, 0, 0 };

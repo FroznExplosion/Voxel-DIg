@@ -26,6 +26,13 @@ protected:
 public:
 	// `rings` cubes of 16^3 sectors; ring i has 5 cm x 2^i voxels. `threads` workers.
 	void create(int rings, int seed, int threads);
+	// Before create(): rings >= this are generated on the GPU (Docs/GpuGenPlan.md step 3); 0 = all
+	// on the CPU. Ring 0 always stays on the CPU (physics and edits read it).
+	void set_gpu_from_ring(int r) { gpu_from_ring_ = r; }
+	int get_gpu_from_ring() const { return gpu_from_ring_; }
+	// GPU sectors sent per frame (each chunk at most vox::GEN_MAX_SECTORS). Larger while loading.
+	void set_gpu_sectors_per_frame(int n) { gpu_sectors_per_frame_ = n; }
+	int get_gpu_sectors_per_frame() const { return gpu_sectors_per_frame_; }
 	int get_ring_count() const { return set_? set_->ring_count() : 0; }
 	float get_voxel_size() const { return vox::VOXEL_SIZE_M; }
 	int get_seed() const { return seed_; }
@@ -56,6 +63,11 @@ private:
 	std::unique_ptr<vox::GpuPacker> packer_;
 	vox::GpuCapacity cap_;
 	int seed_ = 0;
+	int gpu_from_ring_ = 0;
+	int gpu_sectors_per_frame_ = 256;
+	int last_gpu_sectors_ = 0;
+	uint64_t gpu_sectors_total_ = 0;
+	void emit_gpu_chunks(vox::UploadBatch &batch);
 	mutable std::mutex mutex_;
 	std::deque<vox::UploadBatch> pending_;
 	uint64_t generation_ = 1;
