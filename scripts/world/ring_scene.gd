@@ -10,7 +10,8 @@ extends Node3D
 ## no-clip flight.
 ##
 ## Passes (flags after `--`): `--fly` runs tools/shots/fly_pass.gd (the Phase 1 gate flight),
-## `--walk` runs tools/shots/walk_pass.gd (the player walking, with timings).
+## `--walk` runs tools/shots/walk_pass.gd (the player walking, with timings). `--gpu-gen` generates
+## rings 1+ on the GPU (Docs/GpuGenPlan.md step 3; ring 0 stays on the CPU).
 
 const RINGS := 8
 const SEED := 7
@@ -19,6 +20,9 @@ const COMMIT_MS_PLAY := 2.0
 const COMMIT_MS_LOADING := 12.0
 const UPLOAD_CAP_PLAY := 1 << 20
 const UPLOAD_CAP_LOADING := 64 << 20
+## GPU-generated sectors per frame (GPU generation only): ~0.007 ms of GPU each (gpu_ring_probe).
+const GPU_SECTORS_PLAY := 128
+const GPU_SECTORS_LOADING := 2048
 
 @onready var camera: FreeFlyCamera = $Camera
 @onready var sun: DirectionalLight3D = $Sun
@@ -37,6 +41,9 @@ var _t0 := 0
 func _ready() -> void:
 	_t0 = Time.get_ticks_msec()
 	world = VoxelRings.new()
+	if "--gpu-gen" in OS.get_cmdline_user_args():
+		world.gpu_from_ring = 1
+	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING
 	world.create(RINGS, SEED, 0)
 	renderer = VoxelRenderer.new()
 	renderer.set_rings(world)
@@ -102,5 +109,6 @@ func _process(delta: float) -> void:
 			UPLOAD_CAP_LOADING if loading else UPLOAD_CAP_PLAY)
 	if loading and world.is_settled():
 		loading = false
+		world.gpu_sectors_per_frame = GPU_SECTORS_PLAY
 		load_ms = Time.get_ticks_msec() - _t0
 		print("[rings] all %d rings built and uploaded after %.0f ms" % [RINGS, load_ms])

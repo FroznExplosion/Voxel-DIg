@@ -6,7 +6,9 @@ extends Node
 ## frame time, primary-march GPU ms, the rings' main-thread update ms and how far behind the rings
 ## fall (jobs pending). Settings defaults, never saved. Timing: editor closed, nothing else running,
 ## heat after (CLAUDE.md). `--no-vsync` for pass costs (MarchExperiments.md round 4).
-##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync]   (worktree with override.cfg)
+##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync] [--gpu-gen]   (worktree with override.cfg)
+## `--gpu-gen`: rings 1+ generated on the GPU (Docs/GpuGenPlan.md); the pass then also reports the
+## generation passes' GPU ms and sectors per frame. Both ways report CPU worker ms of generation.
 
 const SPEED := 50.0
 const FLIGHT_S := 20.0
@@ -62,6 +64,9 @@ func _run() -> void:
 	var upd := []
 	var up_bytes := []
 	var pack_ms := []
+	var gen_gpu := []
+	var gen_secs := []
+	var worker_ms0: float = w.get_stats().gen_ms_total
 	var jobs := 0
 	var prev := Time.get_ticks_usec()
 	var elapsed := 0.0
@@ -87,6 +92,8 @@ func _run() -> void:
 		upd.append(s.last_update_ms)
 		pack_ms.append(s.last_pack_ms)
 		up_bytes.append(r.upload_bytes)
+		gen_gpu.append(r.gen_gpu_ms)
+		gen_secs.append(r.gen_sectors)
 		jobs = maxi(jobs, s.jobs_pending)
 	var t_end := Time.get_time_string_from_system()
 	get_viewport().get_texture().get_image().save_png("res://shots/fly_end.png")
@@ -119,6 +126,17 @@ func _run() -> void:
 			SPEED * FLIGHT_S, elapsed, dt.size(), _mean(dt), dt.max(), _pct(dt, 0.99), over[0], over[1], over[2]])
 	print("[fly] march mean %.2f ms max %.2f; GPU frame mean %.2f ms max %.2f; rings update mean %.2f ms max %.2f; most jobs pending %d; ring moves %d" % [
 			_mean(march), march.max(), _mean(gpu), gpu.max(), _mean(upd), upd.max(), jobs, st.moves])
+	var gen_frames := 0
+	var gen_sum := 0.0
+	var secs := 0
+	for i in gen_gpu.size():
+		if gen_secs[i] > 0:
+			gen_frames += 1
+			gen_sum += gen_gpu[i]
+			secs += gen_secs[i]
+	print("[fly] generation: %s; CPU worker %.0f ms over the flight; GPU passes in %d frames, %.2f ms mean, %.2f max, %d sectors (%.0f per busy frame)" % [
+			"rings 1+ on the GPU" if w.gpu_from_ring > 0 else "all rings on the CPU", st.gen_ms_total - worker_ms0,
+			gen_frames, gen_sum / maxf(1, gen_frames), gen_gpu.max(), secs, secs / maxf(1, gen_frames)])
 	print("[fly] voxel data %.1f MB, GPU pools %.0f MB (live %.1f MB), overflows %d" % [st.packed_bytes / 1e6, st.gpu_pool_bytes / 1e6, st.gpu_bytes_reserved / 1e6, st.gpu_overflows])
 	print("[fly] start %s end %s (heat: python tools/heat_sum.py %s %s in brickcity)" % [t_start, t_end, t_start.substr(0, 5), t_end.substr(0, 5)])
 	get_tree().quit(0)

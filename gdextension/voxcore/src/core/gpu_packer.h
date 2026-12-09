@@ -50,6 +50,9 @@ struct GpuCapacity {
 	uint32_t payload = 0;       // uints
 	uint32_t heights = 0;       // the heights pyramid (gpu_layout.h, buffer 6)
 	uint32_t rings = 0;         // ring windows (buffer 7)
+	// GPU generation (gpu_layout.h): the refs, bricks, leaves and payload counts above are whole
+	// pools; the packer allocates below gen.*_base, the GPU pages from there up.
+	GenLayout gen;
 	uint64_t bytes(GpuBuffer b) const;
 	uint64_t total_bytes() const;
 };
@@ -60,7 +63,17 @@ struct UploadRange {
 	std::vector<uint8_t> bytes;
 };
 
+// GPU generation work, applied after the batch's ranges (gpu_layout.h BUF_GEN_JOBS): column jobs
+// then sector jobs, as ivec4s. The renderer runs, in order: column heights, free the sectors' old
+// pages, generate the sectors, settle the stacks, rebuild the height pyramids of `ring_mask`.
+struct GenChunk {
+	std::vector<int32_t> jobs;
+	uint32_t n_col = 0, n_sec = 0;
+	uint32_t ring_mask = 0;
+};
+
 struct UploadBatch {
+	std::vector<GenChunk> gen;
 	std::vector<UploadRange> ranges;
 	size_t total_bytes = 0;
 	uint32_t sectors = 0;

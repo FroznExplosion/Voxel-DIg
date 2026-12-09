@@ -87,13 +87,16 @@ uint64_t GpuCapacity::bytes(GpuBuffer b) const {
 		case BUF_PAYLOAD: return uint64_t(payload) * GPU_ELEM_BYTES[b];
 		case BUF_HEIGHTS: return uint64_t(heights) * GPU_ELEM_BYTES[b];
 		case BUF_RINGS: return uint64_t(rings) * GPU_ELEM_BYTES[b];
+		case BUF_GEN_STATE: return gen.first_ring ? uint64_t(gen.state_uints()) * GPU_ELEM_BYTES[b] : 0;
+		case BUF_GEN_JOBS: return gen.first_ring ? uint64_t(2 * GEN_MAX_SECTORS) * GPU_ELEM_BYTES[b] : 0;
+		case BUF_GEN_SCRATCH: return gen.first_ring ? uint64_t(GEN_MAX_SECTORS) * 16 * GEN_SCRATCH_COLUMN * GPU_ELEM_BYTES[b] : 0;
 		default: return 0;
 	}
 }
 
 uint64_t GpuCapacity::total_bytes() const {
 	uint64_t t = 0;
-	for (int b = 0; b < BUF_COUNT; ++b) {
+	for (int b = 0; b < BUF_ALL; ++b) {
 		t += bytes(GpuBuffer(b));
 	}
 	return t;
@@ -140,8 +143,18 @@ void emit(UploadBatch &out, GpuBuffer buf, uint32_t elem_index, const T *data, s
 } // namespace
 
 GpuPacker::GpuPacker(const GpuCapacity &cap) :
-		cap_(cap), refs_(cap.refs), leaves_(cap.leaves), payload_(cap.payload) {
-	brick_allocs_.assign(cap.bricks, BrickAlloc());
+		cap_(cap) {
+	// With GPU generation the packer owns only the low part of each pool.
+	if (cap_.gen.first_ring) {
+		cap_.refs = cap.gen.refs_base;
+		cap_.bricks = cap.gen.bricks_base;
+		cap_.leaves = cap.gen.leaves_base;
+		cap_.payload = cap.gen.payload_base;
+	}
+	refs_.reset(cap_.refs);
+	leaves_.reset(cap_.leaves);
+	payload_.reset(cap_.payload);
+	brick_allocs_.assign(cap_.bricks, BrickAlloc());
 	slot_state_.assign(cap.sector_slots, -1);
 	if (cap.world_nx > 0 && cap.world_nz > 0 && cap.heights >= heights_layout(cap.world_nx, cap.world_nz).total) {
 		add_region(cap.world_nx, int(cap.sector_slots / uint32_t(cap.world_nx * cap.world_nz)), cap.world_nz, 0, 0, 0);

@@ -93,9 +93,10 @@ inline uint32_t ring_slot(int32_t x, int32_t y, int32_t z) {
 }
 } // namespace
 
-RingSet::RingSet(int rings, uint32_t seed, int threads) :
+RingSet::RingSet(int rings, uint32_t seed, int threads, int gpu_from_ring) :
 		gen_(seed) {
 	rings = std::clamp(rings, 1, MAX_RINGS);
+	gpu_from_ = std::clamp(gpu_from_ring, 1, MAX_RINGS);  // ring 0 always on the CPU (physics reads it)
 	for (int i = 0; i < rings; ++i) {
 		auto r = std::make_unique<Ring>();
 		r->level = i;
@@ -219,6 +220,12 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 	const int ring = r.level;
 	const int level = r.level;
 	const uint64_t move_id = r.move_id;
+	if (ring >= gpu_from_) {
+		for (int32_t sy = y_lo; sy < y_hi; ++sy) {
+			gpu_queue_.push_back({ ring, sx, sy, sz, r.storage_lo[1] });
+		}
+		return;
+	}
 	pool_->push(level, [this, ring, level, move_id, sx, sz, y_lo, y_hi]() {
 		const auto t0 = std::chrono::steady_clock::now();
 		const std::shared_ptr<const ColumnHeights> ch = column_heights(ring, sx, sz);
@@ -358,6 +365,20 @@ void RingSet::after_pack(int ring) {
 	}
 }
 
+void RingSet::take_gpu_jobs(size_t max, std::vector<GpuSectorJob> &out) {
+	while (max > 0 && gpu_head_ < gpu_queue_.size()) {
+		const GpuSectorJob &j = gpu_queue_[gpu_head_++];
+		rings_[j.ring]->jobs_left--;
+		committed_++;
+		out.push_back(j);
+		--max;
+	}
+	if (gpu_head_ == gpu_queue_.size()) {
+		gpu_queue_.clear();
+		gpu_head_ = 0;
+	}
+}
+
 void RingSet::take_window_changes(std::vector<WindowChange> &out) {
 	out.insert(out.end(), window_changes_.begin(), window_changes_.end());
 	window_changes_.clear();
@@ -366,7 +387,7 @@ void RingSet::take_window_changes(std::vector<WindowChange> &out) {
 RingSet::Stats RingSet::stats() const {
 	Stats s;
 	s.rings = int(rings_.size());
-	s.jobs_pending = int(pool_->pending());
+	s.jobs_pending = int(pool_->pending() + gpu_jobs_queued());
 	{
 		std::lock_guard<std::mutex> lock(results_mutex_);
 		s.builds_waiting = int(results_.size());

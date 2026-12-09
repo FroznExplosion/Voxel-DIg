@@ -87,6 +87,10 @@ func text() -> String:
 		w.merge(fs, true)
 		lines.append("rings: %d of %d ready, %d jobs, %d builds waiting, %d moves, update %.2f ms (commits %.2f ms, %d sectors)" % [
 				w.rings_ready, w.rings, w.jobs_pending, w.builds_waiting, w.moves, w.last_update_ms, w.last_commit_ms, w.last_committed])
+		if w.get("gpu_from_ring", 0) > 0:
+			lines.append("GPU generation (rings %d+): %d sectors this frame, %.2f ms GPU; pages free: brick %d, leaf %d, payload %d; overflows %d" % [
+					w.gpu_from_ring, r.gen_sectors, r.gen_gpu_ms, r.gen_brick_pages_free, r.gen_leaf_pages_free,
+					r.gen_payload_pages_free, r.gen_overflow_bricks + r.gen_overflow_sectors])
 	if "player" in scene and scene.player != null:
 		var pl: PlayerController = scene.player
 		var ps: Dictionary = scene.physics.get_frame_stats()
