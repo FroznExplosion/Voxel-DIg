@@ -3,6 +3,21 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-08: GPU terrain generator, step 2: the GLSL port is bit-exact
+
+Plan: [GpuGenPlan.md](GpuGenPlan.md). `shaders/terrain_gen.glslinc` ports `core/terrain_gen`
+(hash, value noise with 64-bit products, floor division, heights, classify, fill) and
+`shaders/gen_dense.glsl` fills one dense 16^3 brick per 256-thread workgroup. Nothing in the game
+uses it yet: rings are still generated on the CPU (step 3 is GPU slab generation for rings 1+).
+
+- `gpu_gen_probe` (windowed, local RenderingDevice; a read-back is fine in a probe): seeds 7 and
+  1234567, 544 bricks each over levels 0-7 (surface, above, below, deep, and columns out to
+  +-100 km with negative coordinates), about 62% mixed. **Every voxel equal** to
+  `VoxCore.gen_brick_dense` (classify_brick + fill_brick). 9-13 ms per 544 bricks including
+  upload, sync and read-back (not a cost figure for the game).
+- Heat during the run: avg 92 C, peak 97.1 C, not held back; another project's headless probes
+  were running.
+
 ## 2026-12-08: Phase 2 step 1: the player walks on the voxel terrain
 
 Scene: `scenes/rings.tscn` (open it and run it: F6 in the editor; the project's main scene is still

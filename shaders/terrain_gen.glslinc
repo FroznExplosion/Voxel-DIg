@@ -162,6 +162,6 @@ uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, i
 // The height of level-L column (cx, cz) of a brick column, sampled at the column centre as
 // TerrainGen::brick_column does (cx, cz in level-L column units, absolute).
 int tg_column_height(uint seed, int level, int cx, int cz) {
-	const int s = 1 << level, half = s >> 1;
-	return tg_height(seed, cx * s + half, cz * s + half, level);
+	const int s = 1 << level, hs = s >> 1;
+	return tg_height(seed, cx * s + hs, cz * s + hs, level);
 }

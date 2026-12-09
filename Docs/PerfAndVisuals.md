@@ -56,7 +56,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | D9 | **Edit store as compressed sector deltas** over the deterministic generator | Small saves. Edits can be re-applied at any LOD | P2 | All | — |
 | D10 | **GPU mip rebuild of dirty sectors** (exposed-colour averaging) | Edits show at every ring without CPU work | P2 | All | — |
 | D11 | **2.5D-first generation**: column heights and strata, 3D noise only in cave and overhang bands | Slab generation an order of magnitude cheaper | P1, **Built** (Phase 1, 2026-12-07) | All | — |
-| D12 | **Deterministic integer-hash generator, identical on CPU and GPU** | Physics (CPU) and rendering (GPU) agree to the bit, with no uploads of generated terrain | P1, **partly built**: integer-only generator on the CPU; the GPU port is pending | All | Brickcity GpuOffload.md 2.3 |
+| D12 | **Deterministic integer-hash generator, identical on CPU and GPU** | Physics (CPU) and rendering (GPU) agree to the bit, with no uploads of generated terrain | P1, **partly built**: integer-only generator on the CPU; GLSL port (`shaders/terrain_gen.glslinc`) bit-exact by `gpu_gen_probe`, not yet generating rings | All | Brickcity GpuOffload.md 2.3 |
 | D13 | **Background generation on a local RenderingDevice** | Generation off the render thread | P1 | All | Godot `create_local_rendering_device` |
 | D14 | **Streaming feedback buffer**: the ray marcher flags missing sectors and the CPU loads them | Loads exactly what is seen | P1–P2 | All | Virtual texturing |
 | D15 | **Simulation region** at full res around the player: 192 / 256 / 384 m | CPU memory ~90 / 160 / 350 MB | P1 | Varies | SystemDesign.md 2.2 |

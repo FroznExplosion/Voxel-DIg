@@ -48,6 +48,6 @@ space, and nothing may be read back during play (D3).
 | # | Step | Measured by |
 |---|---|---|
 | 1 | Heap layout (decision 3) for the CPU path: packer, both marches, layout header | probes unchanged; march ms A/B against the old layout |
-| 2 | GLSL generator + bit-exact probe | `gpu_gen_probe`: every voxel of N bricks per level equal |
+| 2 | GLSL generator + bit-exact probe (**done 2026-12-08**: 1,088 bricks, 2 seeds, levels 0-7, out to 100 km, every voxel equal) | `gpu_gen_probe`: every voxel of N bricks per level equal |
 | 3 | GPU slab generation with page allocation for rings 1+ | fly pass: frame times, main-thread ms, CPU worker ms, memory |
 | 4 | A/B setting CPU / GPU generation; Status, PerfAndVisuals | fly pass both ways |
