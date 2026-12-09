@@ -1,9 +1,13 @@
 #include "godot/voxcore_api.h"
 
 #include "core/physics_smoke.h"
+#include "core/physics_world.h"
+#include "core/rings.h"
 #include "core/terrain_gen.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <memory>
 
 #include <godot_cpp/core/class_db.hpp>
@@ -18,6 +22,8 @@ void VoxCore::_bind_methods() {
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_check_bricks", "seed", "level", "count"), &VoxCore::gen_check_bricks);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_bench", "seed"), &VoxCore::gen_bench);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_brick_dense", "seed", "level", "bx", "by", "bz"), &VoxCore::gen_brick_dense);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("player_course_test"), &VoxCore::player_course_test);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("collision_box_test", "seed", "count"), &VoxCore::collision_box_test);
 }
 
 Dictionary VoxCore::jolt_smoke_test(int steps, float drop_height) {
@@ -147,6 +153,101 @@ PackedInt32Array VoxCore::gen_brick_dense(int seed, int level, int bx, int by, i
 		out.fill(k == vox::NodeKind::Uniform ? int32_t(u) : 0);
 	}
 	return out;
+}
+
+Dictionary VoxCore::player_course_test() {
+	const vox::CourseResult r = vox::player_course_test();
+	Dictionary d;
+	d["ok"] = r.ok;
+	d["fail"] = String(r.fail);
+	d["settle_y"] = r.settle_y;
+	d["after_step_y"] = r.after_step_y;
+	d["wall_x"] = r.wall_x;
+	d["slope_gentle_y"] = r.slope_gentle_y;
+	d["slope_steep_x"] = r.slope_steep_x;
+	d["unstick_y"] = r.unstick_y;
+	d["boxes"] = r.boxes;
+	d["frames"] = r.frames;
+	d["step_ms_mean"] = r.step_ms_mean;
+	d["step_ms_max"] = r.step_ms_max;
+	return d;
+}
+
+Dictionary VoxCore::collision_box_test(int seed, int count) {
+	// Generated level-0 sectors at the surface (as ring 0 holds them), random columns near the origin.
+	const vox::TerrainGen g{ uint32_t(seed) };
+	std::unique_ptr<vox::Value[]> dense(new vox::Value[vox::BRICK_VOXELS]);
+	std::unique_ptr<vox::SectorOccupancy> occ(new vox::SectorOccupancy());
+	vox::World w(1, 1, 1);
+	int exact = 0, sectors = 0;
+	int64_t boxes[2] = { 0, 0 };
+	int max_boxes[2] = { 0, 0 };
+	double ms[2] = { 0, 0 }, occ_ms = 0;
+	uint32_t r = 777u;
+	for (int i = 0; i < count; ++i) {
+		r = r * 1664525u + 1013904223u;
+		const int32_t sx = int32_t(r % 400u) - 200;
+		r = r * 1664525u + 1013904223u;
+		const int32_t sz = int32_t(r % 400u) - 200;
+		// The sector holding the surface at its centre column.
+		const int32_t h = g.height(sx * 64 + 32, sz * 64 + 32, 0);
+		const int32_t sy = int32_t(std::floor(double(h) / 64.0));
+		vox::SectorBuild b;
+		for (int bi = 0; bi < 64; ++bi) {
+			const int lx = bi & 3, ly = (bi >> 2) & 3, lz = bi >> 4;
+			vox::TerrainGen::BrickColumn col;
+			g.brick_column(0, sx * 4 + lx, sz * 4 + lz, col);
+			vox::Value u = 0;
+			vox::NodeKind k = g.classify_brick(col, sy * 4 + ly, u);
+			if (k == vox::NodeKind::Mixed) {
+				g.fill_brick(col, sy * 4 + ly, dense.get());
+				b.bricks.emplace_back();
+				k = vox::encode_brick(dense.get(), b.bricks.back(), u);
+				if (k != vox::NodeKind::Mixed) {
+					b.bricks.pop_back();
+				}
+			}
+			b.kinds[bi] = k;
+			b.refs[bi] = k == vox::NodeKind::Empty ? 0u : (k == vox::NodeKind::Uniform ? (vox::UNIFORM_FLAG | u) : uint32_t(b.bricks.size() - 1));
+		}
+		w.commit_sector(0, b);
+		auto t0 = std::chrono::steady_clock::now();
+		w.sector_occupancy(0, *occ);
+		occ_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		// The occupancy must match the voxels.
+		bool same = true;
+		for (int z = 0; z < 64 && same; z += 3) {
+			for (int y = 0; y < 64 && same; y += 1) {
+				for (int x = 0; x < 64 && same; x += 1) {
+					const bool solid = g.voxel(0, sx * 64 + x, sy * 64 + y, sz * 64 + z) != 0;
+					same = solid == bool((occ->rows[vox::occ_row(y, z)] >> x) & 1u);
+				}
+			}
+		}
+		sectors++;
+		bool ok = same;
+		for (int o = 0; o < 2; ++o) {
+			std::vector<vox::VoxBox> bx;
+			t0 = std::chrono::steady_clock::now();
+			vox::decompose_boxes(*occ, bx, vox::BoxOrder(o));
+			ms[o] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			boxes[o] += int64_t(bx.size());
+			max_boxes[o] = std::max(max_boxes[o], int(bx.size()));
+			ok = ok && vox::boxes_cover_exactly(*occ, bx);
+		}
+		exact += ok ? 1 : 0;
+	}
+	Dictionary d;
+	d["sectors"] = sectors;
+	d["exact"] = exact;
+	d["boxes_xzy_mean"] = sectors ? double(boxes[0]) / sectors : 0.0;
+	d["boxes_xyz_mean"] = sectors ? double(boxes[1]) / sectors : 0.0;
+	d["boxes_xzy_max"] = max_boxes[0];
+	d["boxes_xyz_max"] = max_boxes[1];
+	d["decompose_ms_xzy"] = sectors ? ms[0] / sectors : 0.0;
+	d["decompose_ms_xyz"] = sectors ? ms[1] / sectors : 0.0;
+	d["occupancy_ms"] = sectors ? occ_ms / sectors : 0.0;
+	return d;
 }
 
 } // namespace godot

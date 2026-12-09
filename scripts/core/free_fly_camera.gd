@@ -1,8 +1,10 @@
 class_name FreeFlyCamera
 extends Camera3D
 
-## A free-fly camera for the test scene (Handoff-Phase0.md 4.5).
-## Right mouse button held: look. WASD: move, Q/E or Ctrl/Space: down/up, Shift: fast, Alt: slow.
+## A free-fly camera for the test scene (Handoff-Phase0.md 4.5), and the player's eyes in the ring
+## scene (PlayerController moves it while walking: `move_enabled` off).
+## Look: right mouse button held, or click to capture the mouse (Esc frees it). WASD: move, Q/E or
+## Ctrl/Space: down/up, Shift: fast, Alt: slow.
 ## Never captures the mouse in a test window (TestWindow.hands_off) or while a pass drives it.
 
 @export var speed := 8.0          ## m/s
@@ -11,9 +13,11 @@ extends Camera3D
 @export var mouse_sensitivity := 0.0025
 
 var scripted := false             ## a pass moves the camera; input is ignored
+var move_enabled := true          ## false: something else (the walking player) moves it; look stays
 var _yaw := 0.0
 var _pitch := 0.0
 var _looking := false
+var _captured := false
 
 
 func _ready() -> void:
@@ -36,18 +40,25 @@ func _sync_angles() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if scripted:
 		return
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and not _captured:
 		_looking = event.pressed
 		if not TestWindow.hands_off:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if _looking else Input.MOUSE_MODE_VISIBLE
-	elif event is InputEventMouseMotion and _looking:
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and not _captured:
+		if not TestWindow.hands_off:
+			_captured = true
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and _captured:
+		_captured = false
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif event is InputEventMouseMotion and (_looking or _captured):
 		_yaw -= event.relative.x * mouse_sensitivity
 		_pitch = clampf(_pitch - event.relative.y * mouse_sensitivity, -1.55, 1.55)
 		basis = Basis.from_euler(Vector3(_pitch, _yaw, 0.0))
 
 
 func _process(delta: float) -> void:
-	if scripted:
+	if scripted or not move_enabled:
 		return
 	var dir := Vector3.ZERO
 	if Input.is_key_pressed(KEY_W):

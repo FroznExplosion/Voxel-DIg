@@ -44,6 +44,9 @@ public:
 	Dictionary debug_window(int ring) const;
 	bool is_settled() const;  // no jobs, no waiting builds, nothing dirty, every ring's window full
 
+	// For VoxelPhysics (main thread): the ring set it reads ring 0's voxels from. Null before create().
+	vox::RingSet *ring_set() { return set_.get(); }
+
 	// For the renderer (render thread).
 	void take_batches(std::vector<vox::UploadBatch> &out, uint64_t &generation, vox::GpuCapacity &cap);
 	static uint32_t heights_per_ring() { return vox::heights_layout(vox::RING_SECTORS, vox::RING_SECTORS).total; }

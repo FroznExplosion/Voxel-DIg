@@ -94,6 +94,13 @@ public:
 		int rings_ready = 0;       // rings with a full render window
 	};
 	Stats stats() const;
+	// The occupancy of absolute sector `sector` of ring r, when it is inside the ring's render window
+	// (committed, current). False when it is not available yet. Main thread (the World's owner).
+	bool sector_occupancy(int r, const IVec3s &sector, SectorOccupancy &out) const;
+	// Absolute sectors of ring 0 committed since the last call (new or regenerated data), for the
+	// terrain collision to rebuild. Recorded only while tracking is on.
+	void set_commit_tracking(bool on) { track_commits_ = on; }
+	void take_committed(std::vector<IVec3s> &out) { out.insert(out.end(), committed_ring0_.begin(), committed_ring0_.end()); committed_ring0_.clear(); }
 	IVec3s render_lo(int r) const { return rings_[r]->render_lo; }
 	IVec3s render_hi(int r) const { return rings_[r]->render_hi; }
 
@@ -133,6 +140,8 @@ private:
 	mutable std::mutex results_mutex_;
 	std::vector<std::unique_ptr<Build>> results_;
 	std::vector<WindowChange> window_changes_;
+	bool track_commits_ = false;
+	std::vector<IVec3s> committed_ring0_;
 	double cam_[3] = { 0, 0, 0 };
 	std::atomic<uint64_t> gen_ns_{ 0 };
 	uint64_t committed_ = 0, moves_ = 0;

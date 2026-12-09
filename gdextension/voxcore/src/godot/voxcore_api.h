@@ -25,6 +25,10 @@ public:
 	static Dictionary gen_bench(int seed);
 	// The CPU generator's dense brick (16^3 values, x + 16 * (y + 16 * z)), for gpu_gen_probe.
 	static PackedInt32Array gen_brick_dense(int seed, int level, int bx, int by, int bz);
+	// Terrain collision and the player (core/physics_world.h), for player_probe.
+	static Dictionary player_course_test();
+	// Box decomposition of ring-0-like generated sectors: exact cover and box counts per order.
+	static Dictionary collision_box_test(int seed, int count);
 };
 
 } // namespace godot

@@ -6,7 +6,11 @@ extends Node3D
 ## finished sectors within a time budget and packs uploads under a byte cap (D4, D6). F1 overlay as
 ## in the test scene; debug view "Rings" colours each pixel by the ring it came from.
 ##
-## Passes (flags after `--`): `--fly` runs tools/shots/fly_pass.gd (the Phase 1 gate flight).
+## The player walks on the terrain (PlayerController, VoxelPhysics: our own Jolt world); V toggles
+## no-clip flight.
+##
+## Passes (flags after `--`): `--fly` runs tools/shots/fly_pass.gd (the Phase 1 gate flight),
+## `--walk` runs tools/shots/walk_pass.gd (the player walking, with timings).
 
 const RINGS := 8
 const SEED := 7
@@ -21,6 +25,8 @@ const UPLOAD_CAP_LOADING := 64 << 20
 
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
+var physics: VoxelPhysics
+var player: PlayerController
 var overlay: DebugOverlay
 var loading := true
 var measuring := false
@@ -40,7 +46,14 @@ func _ready() -> void:
 	camera.far = 8000.0
 	camera.speed = 15.0
 	var ground := world.terrain_height(0.0, 0.0)
-	camera.look_from(Vector3(0.0, ground + 25.0, 0.0), Vector3(200.0, ground, 300.0))
+	camera.look_from(Vector3(0.0, ground + 1.65, 0.0), Vector3(200.0, ground, 300.0))
+	physics = VoxelPhysics.new()
+	physics.create(world)
+	player = PlayerController.new()
+	player.name = "Player"
+	add_child(player)
+	player.setup(camera, physics)
+	player.spawn(Vector3(0.0, ground + 0.1, 0.0))
 
 	overlay = DebugOverlay.new()
 	overlay.scene = self
@@ -50,6 +63,8 @@ func _ready() -> void:
 		_on_setting(def["id"], Settings.get_value(def["id"]))
 	if "--fly" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/fly_pass.gd")
+	elif "--walk" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/walk_pass.gd")
 
 
 func _start_pass(path: String) -> void:
@@ -79,7 +94,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			env.fog_density = [0.0, 0.0003, 0.00045][int(value)]
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	player.tick(delta)
 	var dir := sun.global_transform.basis.z.normalized()
 	renderer.set_lighting(dir, sun.light_color * sun.light_energy, Color(0.36, 0.44, 0.58), Color(0.2, 0.18, 0.16))
 	world.update(camera.global_position, COMMIT_MS_LOADING if loading else COMMIT_MS_PLAY,
