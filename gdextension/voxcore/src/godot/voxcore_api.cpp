@@ -21,6 +21,7 @@ void VoxCore::_bind_methods() {
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_voxel", "seed", "level", "x", "y", "z"), &VoxCore::gen_voxel);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_check_bricks", "seed", "level", "count"), &VoxCore::gen_check_bricks);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_bench", "seed"), &VoxCore::gen_bench);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_brick_dense", "seed", "level", "bx", "by", "bz"), &VoxCore::gen_brick_dense);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("player_course_test"), &VoxCore::player_course_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("collision_box_test", "seed", "count"), &VoxCore::collision_box_test);
 }
@@ -132,6 +133,26 @@ Dictionary VoxCore::gen_bench(int seed) {
 
 String VoxCore::version() {
 	return "voxcore 0.1 (Phase 0)";
+}
+
+PackedInt32Array VoxCore::gen_brick_dense(int seed, int level, int bx, int by, int bz) {
+	const vox::TerrainGen g{ uint32_t(seed) };
+	vox::TerrainGen::BrickColumn col;
+	g.brick_column(level, bx, bz, col);
+	PackedInt32Array out;
+	out.resize(vox::BRICK_VOXELS);
+	vox::Value u = 0;
+	const vox::NodeKind k = g.classify_brick(col, by, u);
+	if (k == vox::NodeKind::Mixed) {
+		std::unique_ptr<vox::Value[]> dense(new vox::Value[vox::BRICK_VOXELS]);
+		g.fill_brick(col, by, dense.get());
+		for (int i = 0; i < vox::BRICK_VOXELS; ++i) {
+			out.set(i, int32_t(dense[i]));
+		}
+	} else {
+		out.fill(k == vox::NodeKind::Uniform ? int32_t(u) : 0);
+	}
+	return out;
 }
 
 Dictionary VoxCore::player_course_test() {

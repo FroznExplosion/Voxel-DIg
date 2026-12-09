@@ -1,0 +1,167 @@
+// THE TERRAIN GENERATOR, GLSL side: a bit-exact port of gdextension/voxcore/src/core/terrain_gen.cpp
+// (Docs/GpuGenPlan.md decision 5; PerfAndVisuals D12). The authority is the C++ file: change both
+// together, and run gpu_gen_probe, which compares every voxel of both.
+//
+// Integer arithmetic only, as on the CPU. The including shader must enable 64-bit integers:
+//     #extension GL_ARB_gpu_shader_int64 : require
+// GLSL `>>` on signed integers is arithmetic and signed `/` truncates toward zero, as in C++20.
+// Coordinates are level-0 voxel units (5 cm) unless named otherwise.
+
+#define TG_GRASS 1u
+#define TG_DIRT 2u
+#define TG_ROCK 3u
+#define TG_SNOW 8u
+
+#define TG_BASE_HEIGHT 1600
+#define TG_MOUNTAIN_AMP 7000
+#define TG_SNOW_LINE 8400
+#define TG_DIRT_DEPTH 16
+
+uint tg_rgb565(uint r8, uint g8, uint b8) {
+	return ((r8 >> 3u) << 11u) | ((g8 >> 2u) << 5u) | (b8 >> 3u);
+}
+
+uint tg_make_value(uint rgb565, uint material) {
+	return (rgb565 & 0xFFFFu) | ((material & 0xFFu) << 16u);
+}
+
+uint tg_hash4(uint seed, int x, int z, uint salt) {
+	uint h = seed * 0x9E3779B1u ^ uint(x) * 0x85EBCA77u ^ uint(z) * 0xC2B2AE3Du ^ salt * 0x27D4EB2Fu;
+	h ^= h >> 15u;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 12u;
+	h *= 0x297A2D39u;
+	h ^= h >> 15u;
+	return h;
+}
+
+// Floor division for any sign (b > 0).
+int tg_fdiv(int a, int b) {
+	return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+// Value noise on a lattice of 2^cell_log2 voxels, smoothstep-blended, in 0..65535.
+int tg_value_noise(uint seed, int x, int z, int cell_log2, uint salt) {
+	const int ix = x >> cell_log2, iz = z >> cell_log2;
+	const int mask = (1 << cell_log2) - 1;
+	int64_t wx = int64_t(x & mask), wz = int64_t(z & mask);
+	if (cell_log2 <= 16) {
+		wx = wx << (16 - cell_log2);
+		wz = wz << (16 - cell_log2);
+	} else {
+		wx = wx >> (cell_log2 - 16);
+		wz = wz >> (cell_log2 - 16);
+	}
+	const int64_t sx = (wx * wx * (int64_t(3 * 65536) - int64_t(2) * wx)) >> 32;
+	const int64_t sz = (wz * wz * (int64_t(3 * 65536) - int64_t(2) * wz)) >> 32;
+	const int64_t v00 = int64_t(tg_hash4(seed, ix, iz, salt) & 0xFFFFu);
+	const int64_t v10 = int64_t(tg_hash4(seed, ix + 1, iz, salt) & 0xFFFFu);
+	const int64_t v01 = int64_t(tg_hash4(seed, ix, iz + 1, salt) & 0xFFFFu);
+	const int64_t v11 = int64_t(tg_hash4(seed, ix + 1, iz + 1, salt) & 0xFFFFu);
+	const int64_t a = v00 + (((v10 - v00) * sx) >> 16);
+	const int64_t b = v01 + (((v11 - v01) * sx) >> 16);
+	return int(a + (((b - a) * sz) >> 16));
+}
+
+// 2^14 voxels = 819 m hills of +-120 m, down to 0.8 m bumps of +-0.25 m (as OCTAVES on the CPU).
+const int TG_OCT_LOG2[6] = int[6](14, 12, 10, 8, 6, 4);
+const int TG_OCT_AMP[6] = int[6](2400, 1100, 320, 90, 22, 5);
+
+// Surface height at level-0 column (x, z), level-0 voxels; octaves finer than the level dropped.
+int tg_height(uint seed, int x, int z, int level) {
+	int64_t h = int64_t(TG_BASE_HEIGHT);
+	uint salt = 1u;
+	for (int i = 0; i < 6; ++i) {
+		if (TG_OCT_LOG2[i] >= level + 1) {
+			h += (int64_t(tg_value_noise(seed, x, z, TG_OCT_LOG2[i], salt) - 32768) * int64_t(TG_OCT_AMP[i])) >> 15;
+		}
+		salt++;
+	}
+	const int64_t m = int64_t(tg_value_noise(seed, x, z, 16, 100u));
+	if (m > int64_t(34000)) {
+		const int64_t ridge = int64_t(tg_value_noise(seed, x, z, 13, 101u));
+		h += (((m - int64_t(34000)) * int64_t(TG_MOUNTAIN_AMP) / int64_t(65535 - 34000)) * (int64_t(32768) + ridge)) >> 16;
+	}
+	return int(h);
+}
+
+int tg_solid_threshold(int s) {
+	return (3 * s + 7) / 8;
+}
+
+uint tg_grass(int dry, uint i) {
+	if (dry == 0) {
+		return i == 0u ? tg_rgb565(86u, 140u, 60u) : (i == 1u ? tg_rgb565(98u, 152u, 64u) : (i == 2u ? tg_rgb565(76u, 128u, 54u) : tg_rgb565(104u, 146u, 70u)));
+	}
+	return i == 0u ? tg_rgb565(128u, 146u, 70u) : (i == 1u ? tg_rgb565(140u, 150u, 78u) : (i == 2u ? tg_rgb565(116u, 134u, 64u) : tg_rgb565(146u, 156u, 86u)));
+}
+
+uint tg_rock_band(uint i) {
+	switch (i) {
+		case 0u: return tg_rgb565(150u, 128u, 108u);
+		case 1u: return tg_rgb565(178u, 150u, 112u);
+		case 2u: return tg_rgb565(120u, 104u, 96u);
+		case 3u: return tg_rgb565(196u, 170u, 130u);
+		case 4u: return tg_rgb565(134u, 112u, 90u);
+		default: return tg_rgb565(160u, 146u, 132u);
+	}
+}
+
+// The value of a solid voxel (as TerrainGen::value_for).
+uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope, bool surface) {
+	const int s = 1 << level;
+	const int depth2 = 2 * h - (2 * y_lo + s);
+	if (surface || depth2 <= 4) {
+		if (slope * 4 > s * 5) {
+			return tg_make_value(tg_rgb565(128u, 124u, 118u), TG_ROCK);
+		}
+		if (h > TG_SNOW_LINE + int(tg_hash4(seed, x >> 6, z >> 6, 7u) & 255u) * 4) {
+			const uint snow = (tg_hash4(seed, x >> 3, z >> 3, 8u) & 1u) == 0u ? tg_rgb565(236u, 240u, 246u) : tg_rgb565(222u, 228u, 238u);
+			return tg_make_value(snow, TG_SNOW);
+		}
+		const int dry = tg_value_noise(seed, x, z, 11, 9u) > 40000 ? 1 : 0;
+		return tg_make_value(tg_grass(dry, tg_hash4(seed, x >> 3, z >> 3, 10u) & 3u), TG_GRASS);
+	}
+	if (y_lo + s > h - TG_DIRT_DEPTH) {
+		const uint dirt = (tg_hash4(seed, x >> 2, z >> 2, 11u) & 1u) == 0u ? tg_rgb565(120u, 86u, 58u) : tg_rgb565(110u, 78u, 52u);
+		return tg_make_value(dirt, TG_DIRT);
+	}
+	const int band = tg_fdiv(y_lo, max(32, 16 * s));
+	return tg_make_value(tg_rock_band(uint(band) % 6u), TG_ROCK);
+}
+
+// Kind of brick (bx, by, bz) at `level` from its inner 16 x 16 heights' range (as classify_brick).
+// 0 empty, 1 uniform (value in `uniform_value`), 2 mixed.
+uint tg_classify(uint seed, int level, int bx, int by, int bz, int hmin, int hmax, out uint uniform_value) {
+	const int s = 1 << level, th = tg_solid_threshold(s);
+	const int y0 = by * 16 * s;
+	uniform_value = 0u;
+	if (hmax < y0 + th) {
+		return 0u;
+	}
+	const int top = y0 + 16 * s;
+	if (hmin >= top + th && top <= hmin - TG_DIRT_DEPTH && 2 * hmin - (2 * (top - s) + s) > 4) {
+		uniform_value = tg_value_for(seed, level, bx * 16 * s, bz * 16 * s, y0, hmin, 0, false);
+		return 1u;
+	}
+	return 2u;
+}
+
+// One voxel of a mixed brick (as fill_brick): `h` its column's height, `slope` the largest height
+// difference to its four neighbours, all at `level`. Local x, y, z in 0..15.
+uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, int z, int h, int slope) {
+	const int s = 1 << level, th = tg_solid_threshold(s);
+	const int y_lo = (by * 16 + y) * s;
+	if (h < y_lo + th) {
+		return 0u;
+	}
+	const bool surface = h < y_lo + s + th;
+	return tg_value_for(seed, level, (bx * 16 + x) * s, (bz * 16 + z) * s, y_lo, h, slope, surface);
+}
+
+// The height of level-L column (cx, cz) of a brick column, sampled at the column centre as
+// TerrainGen::brick_column does (cx, cz in level-L column units, absolute).
+int tg_column_height(uint seed, int level, int cx, int cz) {
+	const int s = 1 << level, hs = s >> 1;
+	return tg_height(seed, cx * s + hs, cz * s + hs, level);
+}
