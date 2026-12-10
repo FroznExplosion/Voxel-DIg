@@ -9,7 +9,11 @@ extends "res://tools/probes/probe.gd"
 ##   - after moves along every axis both ways (slabs freed and regenerated, pages reused) the rings
 ##     follow the camera and the content still matches;
 ##   - no page ran out (no magenta bricks), and how many pages the terrain takes;
-##   - GPU ms of the generation passes per frame (indicative: a probe, not a timing run).
+##   - GPU ms of the generation passes per frame (indicative: a probe, not a timing run);
+##   - the terrain_gen setting switched while running (RingScene._switch_generation): a new ring set
+##     given to the same renderer, all-CPU and then GPU again. The renderer reallocates its pools
+##     for the new layout, every ring matches the generator again, and collision is rebuilt from
+##     the new ring 0.
 ##     godot --path . --script res://tools/probes/gpu_ring_probe.gd   (from a worktree with override.cfg)
 
 const RINGS := 8
@@ -82,6 +86,34 @@ func _run() -> void:
 	check("no page ran out (no magenta bricks or sectors)", st.gen_overflow_bricks == 0 and st.gen_overflow_sectors == 0,
 			"%d bricks, %d sectors" % [st.gen_overflow_bricks, st.gen_overflow_sectors])
 	check("the CPU part of the pools did not overflow", rs.gpu_overflows == 0, str(rs.gpu_overflows))
+	await _switch(p)
+
+
+func _switch(p: Vector3) -> void:
+	for gpu in [false, true]:
+		var label := "switched to %s" % ("GPU" if gpu else "CPU")
+		rings = VoxelRings.new()
+		rings.gpu_from_ring = 1 if gpu else 0
+		rings.gpu_sectors_per_frame = 2048
+		rings.create(RINGS, SEED, 0)
+		renderer.set_rings(rings)
+		var physics := VoxelPhysics.new()
+		physics.create(rings)
+		if not check("%s: rings settle" % label, await _settle(p, label)):
+			return
+		var st: Dictionary = renderer.get_stats()
+		check("%s: the renderer took the new layout" % label, (st.gen_brick_pages > 0) == gpu and int(rings.get_stats().gpu_from_ring) == (1 if gpu else 0),
+				"%d brick pages, rings from %d" % [st.gen_brick_pages, rings.get_stats().gpu_from_ring])
+		await _check_contents(p, label)
+		var feet := Vector3(p.x, rings.terrain_height(p.x, p.z) + 0.1, p.z)
+		var ready := false
+		for i in 300:
+			await _frames(p, 1)
+			physics.update(feet, true, 4.0)
+			if physics.is_ready_at(feet):
+				ready = true
+				break
+		check("%s: collision rebuilt from the new ring 0" % label, ready)
 
 
 func _pages(st: Dictionary) -> void:
@@ -156,6 +188,9 @@ func _check_contents(pos: Vector3, label: String) -> void:
 	note("%s: %d samples, %d solid" % [label, want.size(), solid])
 	# Ring 0 is packed by the CPU into the low part of the pools: unchanged by GPU generation.
 	check("%s: ring 0 (CPU) matches the generator" % label, bad[0] == 0, "%d of %d differ" % [bad[0], SAMPLES])
-	# Rings 1+ are generated and encoded on the GPU: values bit-exact, wherever the march reads them.
-	check("%s: rings 1-%d (GPU) match the generator" % [label, RINGS - 1], bad[1] == 0, "%d of %d differ" % [bad[1], SAMPLES * (RINGS - 1)])
-	_pages(renderer.get_stats())
+	# Rings 1+ generated and encoded on the GPU (or all on the CPU after a switch): values bit-exact,
+	# wherever the march reads them.
+	check("%s: rings 1-%d (%s) match the generator" % [label, RINGS - 1, "GPU" if rings.gpu_from_ring > 0 else "CPU"], bad[1] == 0,
+			"%d of %d differ" % [bad[1], SAMPLES * (RINGS - 1)])
+	if rings.gpu_from_ring > 0:
+		_pages(renderer.get_stats())

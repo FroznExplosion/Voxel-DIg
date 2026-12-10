@@ -56,4 +56,16 @@ space, and nothing may be read back during play (D3).
 | 1 | Heap layout (decision 3) for the CPU path: packer, both marches, layout header | probes unchanged; march ms A/B against the old layout |
 | 2 | GLSL generator + bit-exact probe (**done 2026-12-08**: 1,088 bricks, 2 seeds, levels 0-7, out to 100 km, every voxel equal) | `gpu_gen_probe`: every voxel of N bricks per level equal |
 | 3 | GPU slab generation with page allocation for rings 1+ (**done 2026-12-09** behind `--gpu-gen`; `gpu_ring_probe` 23/23; numbers in Status.md) | fly pass: frame times, main-thread ms, CPU worker ms, memory |
-| 4 | A/B setting CPU / GPU generation; Status, PerfAndVisuals | fly pass both ways |
+| 4 | A/B setting CPU / GPU generation; Status, PerfAndVisuals (**done 2026-12-09**: setting `terrain_gen`, GPU by default, F7; switching rebuilds the rings; GPU ms budget; column-heights cache; `gpu_ring_probe` 35/35) | fly pass both ways |
+
+## After step 4: what the timings showed
+
+- **The sector pass is latency-bound.** One 256-thread workgroup walks a sector's 64 bricks in
+  turn, each mixed brick a chain of ~12 barriers. A frame's generation costs about its slowest
+  sector until the GPU is full, so fewer sectors barely save time: a budget in ms per sector (the
+  first try) spiralled down to the minimum batch and generated every frame. The budget now scales
+  the last measured frame's count by budget / ms (at least 64 sectors).
+- Per-pass GPU timestamps (stats only, `gen_pass_ms`): heights ~0.1 ms, sectors ~2 ms, the rest
+  < 0.03 ms a generating frame at the vsync clock.
+- Next if it is still the long pole: more parallel sector work (a values-and-encode pass per brick
+  column into staging, then a per-sector allocate-and-copy pass).

@@ -4,7 +4,8 @@
 
 // The small passes of GPU terrain generation (Docs/GpuGenPlan.md step 3), one per `pc.mode`:
 //   0 HEIGHTS  one workgroup per (column job, brick column): its 18 x 18 heights, hmin and hmax into
-//              the scratch buffer, and its cell of the ring's height pyramid (level 0).
+//              the column-heights cache (skipped when the cache already holds this column: vertical
+//              moves), and its cell of the ring's height pyramid (level 0).
 //   1 FREE     one thread per sector job: push the slot's old pages back, empty the slot.
 //   2 SETTLE   one thread: fold each stack's pops into its count.
 //   3 PYRAMID  one workgroup per ring in ring_mask: pyramid levels 1-3 from level 0.
@@ -28,25 +29,35 @@ void heights_pass() {
 	const int level = job.z;
 	const int bx = job.x * 4 + int(bc & 3u), bz = job.y * 4 + int(bc >> 2u);
 	const uint t = gl_LocalInvocationIndex;
+	const uint base = column_scratch(job, bc);
+	// Every thread reads the tag before the first barrier; only thread 0 writes it, after the second.
+	const bool cached = gen_scratch[base + 326u] == job.x + GEN_SCRATCH_TAG && gen_scratch[base + 327u] == job.y + GEN_SCRATCH_TAG;
 	if (t == 0u) {
 		s_hmin = 0x7FFFFFFF;
 		s_hmax = -0x7FFFFFFF - 1;
 	}
 	barrier();
-	const uint base = (cj * 16u + bc) * GEN_SCRATCH_COLUMN;
-	for (uint i = t; i < 18u * 18u; i += 256u) {
-		const int x = int(i % 18u) - 1, z = int(i / 18u) - 1;
-		const int h = tg_column_height(pc.seed, level, bx * 16 + x, bz * 16 + z);
-		gen_scratch[base + i] = h;
-		if (x >= 0 && x < 16 && z >= 0 && z < 16) {
-			atomicMin(s_hmin, h);
-			atomicMax(s_hmax, h);
+	if (!cached) {
+		for (uint i = t; i < 18u * 18u; i += 256u) {
+			const int x = int(i % 18u) - 1, z = int(i / 18u) - 1;
+			const int h = tg_column_height(pc.seed, level, bx * 16 + x, bz * 16 + z);
+			gen_scratch[base + i] = h;
+			if (x >= 0 && x < 16 && z >= 0 && z < 16) {
+				atomicMin(s_hmin, h);
+				atomicMax(s_hmax, h);
+			}
 		}
 	}
 	barrier();
 	if (t == 0u) {
-		gen_scratch[base + 324u] = s_hmin;
-		gen_scratch[base + 325u] = s_hmax;
+		if (cached) {
+			s_hmax = gen_scratch[base + 325u];
+		} else {
+			gen_scratch[base + 324u] = s_hmin;
+			gen_scratch[base + 325u] = s_hmax;
+			gen_scratch[base + 326u] = job.x + GEN_SCRATCH_TAG;
+			gen_scratch[base + 327u] = job.y + GEN_SCRATCH_TAG;
+		}
 		// Level-0 pyramid cell (gpu_layout.h buffer 6): the top of the column's occupied voxels
 		// (exclusive, ring-level voxels) inside the ring's storage, as GpuPacker::update_heights. A
 		// voxel row y is solid where y * s + threshold <= h, so the top is (hmax - threshold) / s + 1.

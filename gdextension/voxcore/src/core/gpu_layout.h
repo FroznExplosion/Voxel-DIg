@@ -87,7 +87,7 @@ enum GpuBuffer : uint8_t {
 	// GPU terrain generation (Docs/GpuGenPlan.md; shaders/gen_common.glslinc). Not read by the march.
 	BUF_GEN_STATE = 8,    // uint: counters, the three page stacks, the per-slot page lists
 	BUF_GEN_JOBS = 9,     // ivec4: one chunk's column jobs then sector jobs (rewritten per chunk)
-	BUF_GEN_SCRATCH = 10, // int: one chunk's brick-column heights
+	BUF_GEN_SCRATCH = 10, // int: the column-heights cache of the GPU rings
 	BUF_ALL = 11,
 };
 
@@ -116,8 +116,11 @@ constexpr uint32_t GPU_ELEM_BYTES[BUF_ALL] = { 16, 4, 32, 8, 4, 4, 4, 32, 4, 16,
 //            {brick page + 1 (0: none), leaf page count, payload page count, 0,
 //             leaf pages[GEN_MAX_LEAF_PAGES], payload pages[GEN_MAX_PAYLOAD_PAGES]}
 // BUF_GEN_JOBS (ivec4): column jobs {sx, sz, ring, storage_y_lo} then sector jobs
-//            {column job index, sy, global slot, 0}. BUF_GEN_SCRATCH (int): per column job, per
-//            brick column (16) GEN_SCRATCH_COLUMN ints: 18 x 18 heights, hmin, hmax (inner 16 x 16).
+//            {column job index, sy, global slot, 0}. BUF_GEN_SCRATCH (int): the column-heights cache,
+//            per GPU ring, per sector-column slot (sx & 15) + 16 (sz & 15), per brick column (16)
+//            GEN_SCRATCH_COLUMN ints: 18 x 18 heights, hmin, hmax (inner 16 x 16), then the column
+//            it holds as sx + GEN_SCRATCH_TAG, sz + GEN_SCRATCH_TAG (zero: none). Vertical ring
+//            moves find their columns there and skip the heights (as the CPU's ColumnHeights cache).
 constexpr uint32_t GEN_BRICK_PAGE = 64;
 constexpr uint32_t GEN_LEAF_PAGE = 256;
 constexpr uint32_t GEN_PAYLOAD_PAGE = 2048;
@@ -126,6 +129,7 @@ constexpr uint32_t GEN_MAX_LEAF_PAGES = 16;
 constexpr uint32_t GEN_MAX_PAYLOAD_PAGES = 44;
 constexpr uint32_t GEN_HEADER = 16;
 constexpr uint32_t GEN_SCRATCH_COLUMN = 328;
+constexpr int32_t GEN_SCRATCH_TAG = 0x10000000;
 constexpr uint32_t GEN_MAX_SECTORS = 256;  // sector jobs per chunk (column jobs too)
 
 struct GenLayout {

@@ -3,11 +3,18 @@
 #include <godot_cpp/core/class_db.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <thread>
 
 namespace godot {
+
+namespace {
+// Unique over every VoxelRings: a renderer given a new ring set (the CPU / GPU generation setting
+// rebuilds it) must see a new generation and reallocate, even when the pool sizes happen to match.
+std::atomic<uint64_t> g_generation{ 1 };
+} // namespace
 
 void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("create", "rings", "seed", "threads"), &VoxelRings::create);
@@ -25,8 +32,11 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gpu_from_ring"), &VoxelRings::get_gpu_from_ring);
 	ClassDB::bind_method(D_METHOD("set_gpu_sectors_per_frame", "sectors"), &VoxelRings::set_gpu_sectors_per_frame);
 	ClassDB::bind_method(D_METHOD("get_gpu_sectors_per_frame"), &VoxelRings::get_gpu_sectors_per_frame);
+	ClassDB::bind_method(D_METHOD("set_gpu_gen_ms", "ms"), &VoxelRings::set_gpu_gen_ms);
+	ClassDB::bind_method(D_METHOD("get_gpu_gen_ms"), &VoxelRings::get_gpu_gen_ms);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_from_ring"), "set_gpu_from_ring", "get_gpu_from_ring");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_sectors_per_frame"), "set_gpu_sectors_per_frame", "get_gpu_sectors_per_frame");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gpu_gen_ms"), "set_gpu_gen_ms", "get_gpu_gen_ms");
 }
 
 void VoxelRings::create(int rings, int seed, int threads) {
@@ -80,7 +90,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	}
 	std::lock_guard<std::mutex> lock(mutex_);
 	pending_.clear();
-	generation_++;
+	generation_ = ++g_generation;
 	gpu_sectors_total_ = 0;
 	if (gpu_rings > 0) {
 		// First batch: the page stacks full (page i at index i), the GPU rings' height pyramids
@@ -178,8 +188,18 @@ void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
 	if (!cap_.gen.first_ring || set_->gpu_jobs_queued() == 0) {
 		return;
 	}
+	size_t budget = size_t(std::max(1, gpu_sectors_per_frame_));
+	if (gpu_gen_ms_.load() > 0.0f) {
+		double want;
+		{
+			std::lock_guard<std::mutex> lock(mutex_);
+			want = gpu_budget_sectors_;
+		}
+		budget = std::clamp(size_t(want), std::min<size_t>(GEN_MIN_SECTORS, budget), budget);
+	}
+	last_gpu_budget_ = int(budget);
 	std::vector<vox::GpuSectorJob> jobs;
-	set_->take_gpu_jobs(size_t(std::max(1, gpu_sectors_per_frame_)), jobs);
+	set_->take_gpu_jobs(budget, jobs);
 	last_gpu_sectors_ = int(jobs.size());
 	gpu_sectors_total_ += jobs.size();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
@@ -211,6 +231,18 @@ void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
 	}
 }
 
+void VoxelRings::report_gen_cost(double ms, uint32_t sectors) {
+	const float target = gpu_gen_ms_.load();
+	if (sectors == 0 || ms <= 0.0 || target <= 0.0f) {
+		return;
+	}
+	// What that frame's count would have cost at the budget, at most double, half as a step.
+	const double want = double(sectors) * std::clamp(double(target) / ms, 0.5, 2.0);
+	std::lock_guard<std::mutex> lock(mutex_);
+	last_gen_ms_ = ms;
+	gpu_budget_sectors_ = std::clamp(0.5 * (gpu_budget_sectors_ + want), double(GEN_MIN_SECTORS), 4096.0);
+}
+
 Dictionary VoxelRings::get_frame_stats() const {
 	Dictionary d;
 	if (!set_) {
@@ -227,6 +259,11 @@ Dictionary VoxelRings::get_frame_stats() const {
 	d["last_pack_ms"] = last_pack_ms_;
 	d["last_committed"] = last_committed_;
 	d["last_gpu_sectors"] = last_gpu_sectors_;
+	d["gpu_sector_budget"] = last_gpu_budget_;
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		d["gpu_last_gen_ms"] = last_gen_ms_;
+	}
 	return d;
 }
 

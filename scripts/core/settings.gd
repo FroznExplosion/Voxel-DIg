@@ -1,6 +1,7 @@
 extends Node
 
-## The settings scaffold (Handoff-Phase0.md 4.5): render scale, upscaler, step cap, debug view.
+## The settings scaffold (Handoff-Phase0.md 4.5): render scale, upscaler, step cap, debug view,
+## far LOD, fog, terrain generation.
 ##
 ## Every setting is a runtime switch (SystemDesign.md 11). Values live in memory; `set_value(id, v)`
 ## changes one and tells listeners. Only `set_value(id, v, true)` writes user://settings.cfg, and
@@ -25,6 +26,8 @@ const DEFS := [
 		"doc": "Distance haze (Godot Environment fog, matched by the voxel march). It also hides the edge of the farthest LOD ring."},
 	{"id": &"debug_view", "default": 0, "options": ["Shaded", "Steps", "Normals", "Depth", "Albedo", "Motion", "Rings"],
 		"doc": "The voxel renderer's output: shaded, step-count heat map, normals, linear depth, albedo."},
+	{"id": &"terrain_gen", "default": 1, "options": ["CPU", "GPU"],
+		"doc": "Who generates LOD rings 1+ (ring 0, which physics reads, is always generated on the CPU): CPU workers with uploads, or compute passes on the GPU within a per-frame budget (Docs/GpuGenPlan.md). Switching rebuilds the rings (about a second)."},
 ]
 
 var _values := {}

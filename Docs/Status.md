@@ -3,6 +3,76 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-09: GPU terrain generator, step 4: a setting, a time budget, a heights cache
+
+Plan: [GpuGenPlan.md](GpuGenPlan.md), done. GPU generation is now the default.
+
+### What runs
+
+- **Setting "terrain_gen"** (CPU / GPU, default GPU; F7 in the F1 overlay cycles it, in memory
+  only): who generates rings 1+. Switching while running rebuilds the rings and the collision
+  (`RingScene._switch_generation`): a new `VoxelRings` given to the same renderer, which sees a new
+  generation number (now unique over every ring set) and reallocates its pools for the new layout;
+  the player keeps its place and waits for the collision as at a spawn. The rings build again in
+  about a second. `--cpu-gen` / `--gpu-gen` choose it for one run (passes, A/B). If the generation
+  shaders do not compile on the device, the scene falls back to the CPU with a warning.
+- **A GPU time budget** instead of a sector count: `VoxelRings.gpu_gen_ms` (2 ms a frame in play).
+  The renderer's timestamps carry the sector count of the frame they timed ("VoxelGen end N"), the
+  rings keep a running cost per sector from them (up fast, down slowly), and each frame sends
+  budget / cost sectors, 16 to 256. While loading: 2048 a frame, no budget.
+- **Column-heights cache on the GPU** (`BUF_GEN_SCRATCH`, gpu_layout.h): the heights pass keeps each
+  sector column's 18 x 18 heights per brick column, tagged with the column it holds, per GPU ring
+  and toroidal column slot. A vertical move finds its columns there and only rewrites the height
+  pyramid cells; a horizontal one computes the new columns. 37.6 MB for 7 rings (was a 5.4 MB
+  per-chunk scratch).
+- F1 overlay: "terrain generation: CPU / GPU" line with the budget and cost per sector.
+- Fly pass: follows the setting (GPU by default), `--cpu-gen` for the comparison, `--mountains` for a
+  60 s flight from the highest ground within 40 km; reports GPU generation p99, the sector budget
+  range and the most pages in use.
+- `gpu_ring_probe` adds the switch: all-CPU then GPU again on the same renderer, each time the
+  renderer takes the new layout, every ring matches the generator and collision is rebuilt from
+  the new ring 0.
+
+### Measurements
+
+Fly passes 2026-12-09 17:56-18:08, Legion Go Low, editor closed, each run started on a quiet
+machine under 80 C. 18:01-18:08 **peak 83.1 C, not held back**, nothing else running. The capped GPU
+run at 17:56 started as another project's gate ended and the machine was still hot (held back until
+17:56:27): its numbers are unreliable and match the clean mountain run anyway.
+
+| | CPU (`--cpu-gen`) | GPU (default) |
+|---|---|---|
+| Uncapped, 1 km, 20 s: frames | 3410, mean 5.87 ms, p99 15.6, max 22.4 (8 over 20 ms) | 3498, mean 5.72 ms, p99 14.1, max 18.5 (none over 20 ms) |
+| Uncapped: rings update (main thread) | 0.41 ms mean, max 13.3 | **0.10 ms mean**, max 3.4 |
+| Uncapped: GPU generation | - | **0.29 ms mean** a generating frame (255 sectors), p99 3.0, max 4.6 |
+| Uncapped: CPU worker time | 33.4 s | 9.3 s (ring 0) |
+| Mountains, capped, 3 km, 60 s: dropped | 0 (60.0 fps) | 0 (60.0 fps) |
+| Mountains capped: rings update | 0.68 ms mean, max 8.1 | **0.20 ms mean**, max 2.0 |
+| Mountains capped: GPU generation | - | 1.63 ms mean a generating frame (109 sectors), p99 3.7, max 9.6 |
+| Mountains capped: uploads | 826 MB | **107 MB** |
+| Mountains capped: CPU worker time | 39.7 s | 14.9 s |
+| CPU voxel data / GPU pools | 58.5 MB / 209 MB | 0.5 MB / 239 MB |
+
+- **GPU pages, sized:** the mountain flights used at most brick 3,139 / 5,250, leaf 5,780 / 9,800,
+  payload 7,429 / 11,900 (60%, 59%, 62%): the same peak as the flat flight and the probe, so the
+  sizes stay; no overflow anywhere.
+- **Heights cache** (A/B, capped, cache off by a shader edit): heights pass 0.28 ms a generating
+  frame without, 0.10 ms with.
+- **Sector pass:** the leaf loops (shape, fill choice, byte offsets, sector node) were one thread
+  walking 64 leaves; one thread per leaf now. Capped: generation 2.24 -> 1.60 ms mean, p99 5.1 ->
+  3.8, max 12.4 -> 7.4 ms; `gpu_ring_probe` moves 1.72 -> 1.23 ms mean.
+- By pass (capped, mountains): heights 0.11, free 0.02, sectors 1.65, settle / pyramid / upload
+  < 0.01 ms. The sector pass is the long pole (GpuGenPlan.md, "After step 4").
+- The first budget (ms per sector) spiralled down to 16 sectors a frame and generated every frame
+  (sector cost is latency, not count); replaced by scaling the last frame's count (at least 64).
+
+### Not done yet (known)
+
+- A generating frame at the vsync clock can still take up to ~10 ms of GPU (one slow sector: a
+  workgroup walking 64 mixed bricks). No frame dropped in any flight; splitting the sector pass is
+  the next step if it shows.
+- Switching the setting rebuilds everything (about a second of loading), including ring 0.
+
 ## 2026-12-09: GPU terrain generator, step 3: rings 1+ generated on the GPU
 
 Plan: [GpuGenPlan.md](GpuGenPlan.md). Behind a flag for now: `res://scenes/rings.tscn -- --gpu-gen`

@@ -224,6 +224,13 @@ Dictionary VoxelRenderer::get_stats() const {
 	// the generator's counters from an async copy: pages left, overflows, totals.
 	d["gen_gpu_ms"] = gen_gpu_ms_;
 	d["gen_sectors"] = int64_t(gen_sectors_frame_);
+	{
+		PackedFloat64Array pm;
+		for (double v : gen_pass_ms_) {
+			pm.push_back(v);
+		}
+		d["gen_pass_ms"] = pm;  // heights, free, sectors, settle, pyramid, upload (gather_stats only)
+	}
 	d["gen_chunks"] = int64_t(gen_chunks_frame_);
 	d["gen_pipelines"] = gen_sectors_pipeline_.is_valid() && gen_passes_pipeline_.is_valid();
 	d["gen_brick_pages_free"] = int64_t(gen_header_[0]);
@@ -413,6 +420,10 @@ void VoxelRenderer::sync_world() {
 	vox::GpuCapacity cap;
 	if (rg.is_valid()) {
 		gen_seed_ = uint32_t(rg->get_seed());
+		if (gen_cost_sectors_ > 0) {
+			rg->report_gen_cost(gen_cost_ms_, gen_cost_sectors_);
+			gen_cost_sectors_ = 0;
+		}
 		rg->take_batches(batches_, gen, cap);
 		gen |= 1ull << 63;  // rings and a world never share a generation number
 	} else {
@@ -440,6 +451,8 @@ void VoxelRenderer::sync_world() {
 		if (cap_.gen.first_ring) {
 			// Page lists empty, counters zero (the first batch fills the stacks).
 			rd_->buffer_clear(bufs_[vox::BUF_GEN_STATE], 0, uint32_t(cap_.bytes(vox::BUF_GEN_STATE)));
+			// The column-heights cache empty (tag zero: no column held).
+			rd_->buffer_clear(bufs_[vox::BUF_GEN_SCRATCH], 0, uint32_t(cap_.bytes(vox::BUF_GEN_SCRATCH)));
 		}
 		std::memset(gen_header_, 0, sizeof(gen_header_));
 	}
@@ -474,7 +487,7 @@ void VoxelRenderer::sync_world() {
 		}
 	}
 	if (gen_started) {
-		rd_->capture_timestamp("VoxelGen end");
+		rd_->capture_timestamp(vformat("VoxelGen end %d", int64_t(gen_sectors)));  // the count travels with the timing
 	}
 	std::lock_guard<std::mutex> lock(stats_mutex_);
 	gen_sectors_frame_ = gen_sectors;
@@ -529,7 +542,7 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	sets(gen_passes_shader_, pa0, pa1);
 	sets(gen_sectors_shader_, se0, se1);
 	// One compute list per pass: the render graph orders them by the buffers they share.
-	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups) {
+	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups, int pass) {
 		if (groups == 0) {
 			return;
 		}
@@ -544,12 +557,18 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
 		rd_->compute_list_dispatch(cl, groups, 1, 1);
 		rd_->compute_list_end();
+		if (gather_stats_) {
+			rd_->capture_timestamp(vformat("VoxelGen p%d", int64_t(pass)));  // per-pass GPU ms (stats only)
+		}
 	};
-	dispatch(gen_passes_pipeline_, pa0, pa1, 0, c.n_col * 16);           // column heights
-	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256);  // free old pages
-	dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec);                // generate + encode
-	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1);                       // settle the stacks
-	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS);          // height pyramids
+	if (gather_stats_) {
+		rd_->capture_timestamp("VoxelGen p5");  // the job upload and uniform sets: pass 5
+	}
+	dispatch(gen_passes_pipeline_, pa0, pa1, 0, c.n_col * 16, 0);           // column heights
+	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
+	dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec, 2);                // generate + encode
+	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1, 3);                       // settle the stacks
+	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
 }
 
 void VoxelRenderer::on_gen_stats(const PackedByteArray &data) {
@@ -634,12 +653,29 @@ void VoxelRenderer::on_samples(const PackedByteArray &data) {
 void VoxelRenderer::read_timestamps() {
 	const uint32_t n = rd_->get_captured_timestamps_count();
 	uint64_t t_begin = 0, t_march = 0, t_comp = 0, g_begin = 0, g_end = 0;
+	int64_t g_sectors = 0;
+	double pass_ms[6] = {};
+	uint64_t prev = 0;
 	for (uint32_t i = 0; i < n; ++i) {
 		const String name = rd_->get_captured_timestamp_name(i);
+		if (name.begins_with("VoxelGen p")) {
+			// Each pass's time since the timestamp before it (the gen timestamps are in order).
+			const uint64_t t = rd_->get_captured_timestamp_gpu_time(i);
+			const int k = name.substr(10).to_int();
+			if (prev && t >= prev && k >= 0 && k < 6) {
+				pass_ms[k] += double(t - prev) / 1.0e6;
+			}
+			prev = t;
+			continue;
+		}
+		if (name.begins_with("VoxelGen")) {
+			prev = rd_->get_captured_timestamp_gpu_time(i);
+		}
 		if (name == "VoxelGen begin") {
 			g_begin = rd_->get_captured_timestamp_gpu_time(i);
-		} else if (name == "VoxelGen end") {
+		} else if (name.begins_with("VoxelGen end")) {
 			g_end = rd_->get_captured_timestamp_gpu_time(i);
+			g_sectors = name.get_slice(" ", 2).to_int();
 		} else if (name == "VoxelMarch begin") {
 			t_begin = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelMarch end") {
@@ -651,6 +687,11 @@ void VoxelRenderer::read_timestamps() {
 	if (g_begin && g_end >= g_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
 		gen_gpu_ms_ = double(g_end - g_begin) / 1.0e6;
+		gen_cost_ms_ = gen_gpu_ms_;
+		gen_cost_sectors_ = uint32_t(g_sectors);  // handed to the rings by sync_world
+		for (int k = 0; k < 6; ++k) {
+			gen_pass_ms_[k] = pass_ms[k];
+		}
 	}
 	if (t_begin && t_march >= t_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);

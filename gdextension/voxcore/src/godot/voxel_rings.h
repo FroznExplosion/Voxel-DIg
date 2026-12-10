@@ -8,6 +8,7 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -30,7 +31,17 @@ public:
 	// on the CPU. Ring 0 always stays on the CPU (physics and edits read it).
 	void set_gpu_from_ring(int r) { gpu_from_ring_ = r; }
 	int get_gpu_from_ring() const { return gpu_from_ring_; }
-	// GPU sectors sent per frame (each chunk at most vox::GEN_MAX_SECTORS). Larger while loading.
+	// GPU generation budget in ms of GPU time a frame (0: none, send gpu_sectors_per_frame). The
+	// sectors sent follow the measured frames (the renderer's timestamps, report_gen_cost): scaled by
+	// budget / measured ms, at least GEN_MIN_SECTORS and at most gpu_sectors_per_frame. Not a cost per
+	// sector: one workgroup walks a sector's 64 bricks, so a frame costs about its slowest sector
+	// until the GPU is full, and fewer sectors barely save time.
+	static constexpr int GEN_MIN_SECTORS = 64;
+	void set_gpu_gen_ms(float ms) { gpu_gen_ms_.store(ms); }
+	float get_gpu_gen_ms() const { return gpu_gen_ms_.load(); }
+	// Render thread: a frame's generation took `ms` of GPU for `sectors` sectors.
+	void report_gen_cost(double ms, uint32_t sectors);
+	// Most GPU sectors sent per frame (each chunk at most vox::GEN_MAX_SECTORS). Larger while loading.
 	void set_gpu_sectors_per_frame(int n) { gpu_sectors_per_frame_ = n; }
 	int get_gpu_sectors_per_frame() const { return gpu_sectors_per_frame_; }
 	int get_ring_count() const { return set_? set_->ring_count() : 0; }
@@ -65,6 +76,10 @@ private:
 	int seed_ = 0;
 	int gpu_from_ring_ = 0;
 	int gpu_sectors_per_frame_ = 256;
+	std::atomic<float> gpu_gen_ms_{ 0.0f };
+	double gpu_budget_sectors_ = 128.0;  // under mutex_
+	double last_gen_ms_ = 0.0;            // under mutex_: the last measured frame, for the overlay
+	int last_gpu_budget_ = 0;
 	int last_gpu_sectors_ = 0;
 	uint64_t gpu_sectors_total_ = 0;
 	void emit_gpu_chunks(vox::UploadBatch &batch);
