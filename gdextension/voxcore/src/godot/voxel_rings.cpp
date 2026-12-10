@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <cstdint>
 #include <thread>
 
 namespace godot {
@@ -98,6 +99,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	}
 	std::lock_guard<std::mutex> lock(mutex_);
 	pending_.clear();
+	ops_uploaded_ = 0;
 	generation_ = ++g_generation;
 	gpu_sectors_total_ = 0;
 	if (gpu_rings > 0) {
@@ -150,6 +152,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	const auto t1 = std::chrono::steady_clock::now();
 
 	vox::UploadBatch batch;
+	emit_gpu_ops(batch);  // before any chunk that may list them
 	std::vector<vox::RingSet::WindowChange> changes;
 	auto emit_changes = [&]() {
 		changes.clear();
@@ -189,6 +192,31 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 		pending_.push_back(std::move(batch));
 	}
 	return int(n);
+}
+
+void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
+	if (!cap_.gen.first_ring) {
+		return;
+	}
+	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+	const size_t n = ops ? std::min(ops->size(), size_t(vox::GEN_MAX_OPS)) : 0;
+	if (ops_uploaded_ >= n) {
+		return;
+	}
+	vox::UploadRange r;
+	r.buffer = vox::BUF_GEN_OPS;
+	r.offset = uint32_t(ops_uploaded_ * 2 * vox::GPU_ELEM_BYTES[vox::BUF_GEN_OPS]);
+	r.bytes.resize((n - ops_uploaded_) * 32);
+	for (size_t i = ops_uploaded_; i < n; ++i) {
+		const vox::EditOp &op = (*ops)[i];
+		const bool sphere = op.shape == vox::EditShape::Sphere;
+		const int32_t w[8] = { int32_t(uint32_t(op.shape) | (uint32_t(op.mode) << 8)), int32_t(op.value), op.a[0], op.a[1],
+			op.a[2], sphere ? op.r : op.b[0], op.b[1], op.b[2] };
+		std::memcpy(r.bytes.data() + (i - ops_uploaded_) * 32, w, 32);
+	}
+	batch.total_bytes += r.bytes.size();
+	batch.ranges.push_back(std::move(r));
+	ops_uploaded_ = n;
 }
 
 void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
@@ -232,6 +260,58 @@ void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
 			secs.insert(secs.end(), sj, sj + 4);
 			c.n_sec++;
 			c.ring_mask |= 1u << uint32_t(j.ring);
+		}
+		// Edit ops per sector (EditPlan step 2): every op so far that touches it, in log order; and the
+		// chunk's fill ops for the heights pass (a placed sphere may rise above the ground).
+		if (ops_uploaded_ > 0) {
+			const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+			std::vector<uint32_t> lists, which, fills;
+			std::vector<size_t> at_of(c.n_sec, SIZE_MAX);
+			for (size_t i = at; i < end; ++i) {
+				const vox::GpuSectorJob &j = jobs[i];
+				const int32_t lo[3] = { j.sx * vox::SECTOR_VOX, j.sy * vox::SECTOR_VOX, j.sz * vox::SECTOR_VOX };
+				const int32_t hi[3] = { lo[0] + vox::SECTOR_VOX, lo[1] + vox::SECTOR_VOX, lo[2] + vox::SECTOR_VOX };
+				which.clear();
+				vox::ops_touching(*ops, 0, j.ring, lo, hi, which);
+				while (!which.empty() && which.back() >= ops_uploaded_) {
+					which.pop_back();  // not on the GPU yet (past GEN_MAX_OPS)
+				}
+				if (which.empty() || lists.size() + 1 + which.size() > vox::GEN_OPLIST_MAX / 2) {
+					continue;
+				}
+				at_of[i - at] = lists.size();
+				lists.push_back(uint32_t(which.size()));
+				lists.insert(lists.end(), which.begin(), which.end());
+			}
+			// Fill ops over each column's whole storage height: the heights pass rewrites the column's
+			// pyramid cell, which must stay above every placed voxel of the column, not only this
+			// chunk's sectors.
+			for (size_t k = 0; k + 3 < cols.size(); k += 4) {
+				const int32_t lo[3] = { cols[k] * vox::SECTOR_VOX, cols[k + 3] * vox::SECTOR_VOX, cols[k + 1] * vox::SECTOR_VOX };
+				const int32_t hi[3] = { lo[0] + vox::SECTOR_VOX, lo[1] + vox::RING_SECTORS * vox::SECTOR_VOX, lo[2] + vox::SECTOR_VOX };
+				which.clear();
+				vox::ops_touching(*ops, 0, cols[k + 2], lo, hi, which);
+				for (uint32_t i : which) {
+					if (i < ops_uploaded_ && (*ops)[i].mode == vox::EditMode::Fill && std::find(fills.begin(), fills.end(), i) == fills.end()) {
+						fills.push_back(i);
+					}
+				}
+			}
+			if (!lists.empty() || !fills.empty()) {
+				std::sort(fills.begin(), fills.end());
+				if (fills.size() > vox::GEN_OPLIST_MAX / 2 - 1) {
+					fills.resize(vox::GEN_OPLIST_MAX / 2 - 1);
+				}
+				c.op_list.push_back(uint32_t(fills.size()));
+				c.op_list.insert(c.op_list.end(), fills.begin(), fills.end());
+				const size_t base = c.op_list.size();
+				c.op_list.insert(c.op_list.end(), lists.begin(), lists.end());
+				for (uint32_t k = 0; k < c.n_sec; ++k) {
+					if (at_of[k] != SIZE_MAX) {
+						secs[size_t(k) * 4 + 3] = int32_t(base + at_of[k] + 1);
+					}
+				}
+			}
 		}
 		c.jobs = std::move(cols);
 		c.jobs.insert(c.jobs.end(), secs.begin(), secs.end());

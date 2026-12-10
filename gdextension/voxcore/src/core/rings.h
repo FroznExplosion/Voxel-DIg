@@ -65,6 +65,7 @@ struct GpuSectorJob {
 	int32_t ring;
 	int32_t sx, sy, sz;
 	int32_t storage_y_lo;
+	bool edit = false;  // regenerated for an edit op: not part of a move (jobs_left untouched)
 };
 
 class RingSet {

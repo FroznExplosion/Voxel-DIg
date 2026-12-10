@@ -31,6 +31,11 @@ func look_from(pos: Vector3, target: Vector3) -> void:
 	_sync_angles()
 
 
+## The mouse is captured (click to capture, Esc to free): its buttons are free for tools.
+func is_captured() -> bool:
+	return _captured
+
+
 func _sync_angles() -> void:
 	var e := global_transform.basis.get_euler()
 	_pitch = e.x

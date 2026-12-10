@@ -7,7 +7,7 @@ extends Node3D
 ## in the test scene; debug view "Rings" colours each pixel by the ring it came from.
 ##
 ## The player walks on the terrain (PlayerController, VoxelPhysics: our own Jolt world); V toggles
-## no-clip flight.
+## no-clip flight. EditTool digs, places and paints (Docs/EditPlan.md).
 ##
 ## Passes (flags after `--`): `--fly` runs tools/shots/fly_pass.gd (the Phase 1 gate flight),
 ## `--walk` runs tools/shots/walk_pass.gd (the player walking, with timings). `--cpu-gen` /
@@ -35,6 +35,7 @@ var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
 var physics: VoxelPhysics
 var player: PlayerController
+var edit_tool: EditTool
 var overlay: DebugOverlay
 var loading := true
 var measuring := false
@@ -67,6 +68,10 @@ func _ready() -> void:
 	add_child(player)
 	player.setup(camera, physics)
 	player.spawn(Vector3(0.0, ground + 0.1, 0.0))
+	edit_tool = EditTool.new()
+	edit_tool.name = "EditTool"
+	edit_tool.scene = self
+	add_child(edit_tool)
 
 	overlay = DebugOverlay.new()
 	overlay.scene = self
@@ -83,11 +88,14 @@ func _ready() -> void:
 ## A new ring set (and the collision reading its ring 0). The old ones go when their last reference
 ## does: their workers finish the job in hand first.
 func _create_world(gpu: bool) -> void:
+	var edits := world.save_edits() if world != null else PackedByteArray()
 	world = VoxelRings.new()
 	world.gpu_from_ring = 1 if gpu else 0
 	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING
 	world.gpu_gen_ms = 0.0
 	world.create(RINGS, SEED, 0)
+	if edits.size() > 0:
+		world.load_edits(edits)  # the edits survive the rebuild
 	renderer.set_rings(world)
 	physics = VoxelPhysics.new()
 	physics.create(world)

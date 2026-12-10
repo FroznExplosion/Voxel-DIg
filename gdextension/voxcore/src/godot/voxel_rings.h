@@ -105,6 +105,8 @@ private:
 	int last_gpu_sectors_ = 0;
 	uint64_t gpu_sectors_total_ = 0;
 	void emit_gpu_chunks(vox::UploadBatch &batch);
+	void emit_gpu_ops(vox::UploadBatch &batch);
+	size_t ops_uploaded_ = 0;  // edit ops already sent to BUF_GEN_OPS
 	mutable std::mutex mutex_;
 	std::deque<vox::UploadBatch> pending_;
 	uint64_t generation_ = 1;

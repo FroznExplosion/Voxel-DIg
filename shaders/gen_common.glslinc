@@ -43,6 +43,8 @@
 layout(set = 0, binding = 0, std430) restrict buffer GenState { uint gen_state[]; };
 layout(set = 0, binding = 1, std430) restrict readonly buffer GenJobs { ivec4 gen_jobs[]; };
 layout(set = 0, binding = 2, std430) restrict buffer GenScratch { int gen_scratch[]; };
+layout(set = 0, binding = 3, std430) restrict readonly buffer GenOps { ivec4 gen_ops[]; };
+layout(set = 0, binding = 4, std430) restrict readonly buffer GenOpList { uint gen_oplist[]; };
 
 layout(set = 1, binding = 0, std430) restrict buffer Sectors { uvec4 sectors[]; };
 layout(set = 1, binding = 1, std430) restrict buffer Refs { uint refs[]; };
@@ -67,7 +69,8 @@ layout(push_constant, std430) uniform GenPush {
 	uint payload_pages;
 	uint slots;          // GPU sector slots
 	uint mode;           // gen_passes.glsl: which pass
-	uint pad1, pad2;
+	uint op_lists;       // 1: gen_oplist holds this chunk's op lists (sector job w = offset + 1)
+	uint pad2;
 } pc;
 
 uint brick_stack() { return GEN_HEADER; }
@@ -102,4 +105,53 @@ void push_page(uint count_at, uint stack_base, uint page) {
 
 uint ring_slot(int ring, ivec3 s) {
 	return uint(ring) * SLOTS_PER_RING + uint(s.x & 15) + 16u * (uint(s.y & 15) + 16u * uint(s.z & 15));
+}
+
+// Edit ops (Docs/EditPlan.md, core/edit_ops.cpp: the same integer maths). Op i is gen_ops[2i],
+// gen_ops[2i + 1]: {shape | mode << 8, value, a.x, a.y}, {a.z, sphere ? r : b.x, b.y, b.z}.
+#define EOP_SPHERE 0
+#define EOP_CARVE 0
+#define EOP_FILL 1
+
+// The op's bounds in voxels of `level`, [lo, hi) (every voxel whose centre may be inside).
+void eop_bounds_at(uint i, int level, out ivec3 lo, out ivec3 hi) {
+	const ivec4 p = gen_ops[2u * i], q = gen_ops[2u * i + 1u];
+	const ivec3 a = ivec3(p.z, p.w, q.x);
+	ivec3 l0, h0;
+	if ((p.x & 255) == EOP_SPHERE) {
+		l0 = a - ivec3(q.y + 1);
+		h0 = a + ivec3(q.y + 1);
+	} else {
+		l0 = min(a, q.yzw);
+		h0 = max(a, q.yzw);
+	}
+	const int s = 1 << level;
+	lo = ivec3(tg_fdiv(l0.x, s), tg_fdiv(l0.y, s), tg_fdiv(l0.z, s));
+	hi = ivec3(tg_fdiv(h0.x - 1, s), tg_fdiv(h0.y - 1, s), tg_fdiv(h0.z - 1, s)) + ivec3(1);
+}
+
+bool eop_touches(uint i, int level, ivec3 lo, ivec3 hi) {
+	ivec3 ol, oh;
+	eop_bounds_at(i, level, ol, oh);
+	return all(lessThan(ol, hi)) && all(greaterThan(oh, lo));
+}
+
+bool eop_contains(uint i, int level, ivec3 v) {
+	const ivec4 p = gen_ops[2u * i], q = gen_ops[2u * i + 1u];
+	const int64_t s = int64_t(1) << level;
+	const i64vec3 c = (2l * i64vec3(v) + 1l) * s;  // doubled level-0 coordinates of the centre
+	const i64vec3 a2 = 2l * i64vec3(p.z, p.w, q.x);
+	if ((p.x & 255) == EOP_SPHERE) {
+		const i64vec3 d = c - a2;
+		const int64_t rr = 2l * int64_t(q.y);
+		return d.x * d.x + d.y * d.y + d.z * d.z <= rr * rr;
+	}
+	const i64vec3 lo = 2l * i64vec3(min(ivec3(p.z, p.w, q.x), q.yzw)), hi = 2l * i64vec3(max(ivec3(p.z, p.w, q.x), q.yzw));
+	return all(greaterThanEqual(c, lo)) && all(lessThan(c, hi));
+}
+
+uint eop_apply(uint i, uint old) {
+	const ivec4 p = gen_ops[2u * i];
+	const int mode = (p.x >> 8) & 255;
+	return mode == EOP_CARVE ? 0u : (mode == EOP_FILL ? uint(p.y) : (old != 0u ? uint(p.y) : 0u));
 }

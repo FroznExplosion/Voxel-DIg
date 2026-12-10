@@ -1,0 +1,132 @@
+class_name EditTool
+extends Node
+
+## Dig, place and paint (Docs/EditPlan.md). With the mouse captured (click; Esc frees it): left button
+## digs, right button places, middle button paints; held, each repeats every REPEAT_S. The wheel
+## sets the radius, 1-4 the material. The target is the first solid voxel of ring 0 along the view
+## (VoxelRings.raycast: a CPU walk, no read-back), at most REACH metres away. Every op goes through
+## VoxelRings.edit_sphere: into the edit log, applied to the CPU rings now and to every later slab.
+
+const REACH := 20.0
+const REPEAT_S := 0.12
+const RADII := [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
+## [name, colour, material id] (terrain_gen.h material ids).
+const MATERIALS := [
+	["dirt", Color(0.42, 0.31, 0.21), 2],
+	["rock", Color(0.52, 0.5, 0.47), 3],
+	["sand", Color(0.86, 0.78, 0.55), 7],
+	["snow", Color(0.94, 0.95, 0.97), 8],
+]
+
+var scene: Node  ## the RingScene (world, camera, player)
+var radius_index := 3
+var material_index := 0
+var last_ms := 0.0
+var last_action := ""
+var _held := -1
+var _repeat := 0.0
+var _crosshair: Label
+
+
+func _ready() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 90
+	add_child(layer)
+	_crosshair = Label.new()
+	_crosshair.text = "+"
+	_crosshair.add_theme_font_size_override("font_size", 20)
+	_crosshair.add_theme_color_override("font_outline_color", Color.BLACK)
+	_crosshair.add_theme_constant_override("outline_size", 4)
+	_crosshair.set_anchors_preset(Control.PRESET_CENTER)
+	_crosshair.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_crosshair.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_crosshair.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_crosshair.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	layer.add_child(_crosshair)
+
+
+func radius() -> float:
+	return RADII[radius_index]
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var cam: FreeFlyCamera = scene.camera
+	if cam == null or cam.scripted or not cam.is_captured():
+		return
+	var mb := event as InputEventMouseButton
+	if mb != null:
+		match mb.button_index:
+			MOUSE_BUTTON_WHEEL_UP:
+				if mb.pressed:
+					radius_index = mini(radius_index + 1, RADII.size() - 1)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				if mb.pressed:
+					radius_index = maxi(radius_index - 1, 0)
+			MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE:
+				if mb.pressed:
+					_held = mb.button_index
+					_repeat = REPEAT_S
+					act(_mode_of(_held))
+				elif mb.button_index == _held:
+					_held = -1
+		return
+	var k := event as InputEventKey
+	if k != null and k.pressed and not k.echo and k.keycode >= KEY_1 and k.keycode < KEY_1 + MATERIALS.size():
+		material_index = k.keycode - KEY_1
+
+
+func _mode_of(button: int) -> int:
+	return 0 if button == MOUSE_BUTTON_LEFT else (1 if button == MOUSE_BUTTON_RIGHT else 2)
+
+
+func _process(delta: float) -> void:
+	_crosshair.visible = scene.camera != null and scene.camera.is_captured()
+	if _held < 0:
+		return
+	_repeat -= delta
+	if _repeat <= 0.0:
+		_repeat += REPEAT_S
+		act(_mode_of(_held))
+
+
+## The voxel the view points at: {hit, before, position} (VoxelRings.raycast), or empty.
+func target() -> Dictionary:
+	var cam: Camera3D = scene.camera
+	return scene.world.raycast(cam.global_position, -cam.global_basis.z, REACH)
+
+
+## One op at the target: 0 dig, 1 place (in front of the surface hit), 2 paint. Returns its ms, or
+## -1 when there is no target (or placing would bury the player).
+func act(mode: int) -> float:
+	var t := target()
+	if t.is_empty():
+		return -1.0
+	var vs: float = scene.world.get_voxel_size()
+	var centre: Vector3 = t.position
+	if mode == 1:
+		centre = (Vector3(t.before) + Vector3.ONE * 0.5) * vs
+		if _buries_player(centre):
+			return -1.0
+	var m: Array = MATERIALS[material_index]
+	var value := VoxelRings.make_value(m[1], m[2])
+	last_ms = scene.world.edit_sphere(centre, radius(), mode, value)
+	last_action = ["dig", "place", "paint"][mode]
+	return last_ms
+
+
+func _buries_player(centre: Vector3) -> bool:
+	if not scene.player.walking:
+		return false
+	var feet: Vector3 = scene.physics.get_player_position()
+	var h: float = scene.physics.get_player_height()
+	var top := feet + Vector3(0, h, 0)
+	# Distance from the sphere's centre to the capsule's axis.
+	var y := clampf(centre.y, feet.y, top.y)
+	var d := Vector2(centre.x - feet.x, centre.z - feet.z).length()
+	return Vector2(d, centre.y - y).length() < radius() + scene.physics.get_player_radius() + 0.05
+
+
+func status() -> String:
+	return "edit: %s, radius %.2f m, %s; last %s %.2f ms; %d ops   [LMB dig  RMB place  MMB paint  wheel radius  1-4 material]" % [
+			"on" if scene.camera.is_captured() else "click to capture the mouse", radius(), MATERIALS[material_index][0],
+			last_action if last_action != "" else "-", last_ms, scene.world.get_edit_count()]

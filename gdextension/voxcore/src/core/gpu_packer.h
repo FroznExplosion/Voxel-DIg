@@ -70,6 +70,7 @@ struct GenChunk {
 	std::vector<int32_t> jobs;
 	uint32_t n_col = 0, n_sec = 0;
 	uint32_t ring_mask = 0;
+	std::vector<uint32_t> op_list;  // BUF_GEN_OPLIST (gpu_layout.h); empty: no ops
 };
 
 struct UploadBatch {

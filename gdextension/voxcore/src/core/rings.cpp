@@ -414,8 +414,8 @@ double RingSet::add_edit(const EditOp &op) {
 	const std::vector<uint32_t> which = { uint32_t(ops->size() - 1) };
 	for (auto &rp : rings_) {
 		Ring &r = *rp;
-		if (r.level >= gpu_from_ || !r.started) {
-			continue;  // GPU rings: regenerated with the op (EditPlan step 2)
+		if (!r.started) {
+			continue;
 		}
 		int32_t lo[3], hi[3];
 		op.bounds_at(r.level, lo, hi);
@@ -427,6 +427,18 @@ double RingSet::add_edit(const EditOp &op) {
 			empty = empty || slo[a] >= shi[a];
 		}
 		if (empty) {
+			continue;
+		}
+		if (r.level >= gpu_from_) {
+			// GPU rings regenerate the sectors it touches, with every op so far (EditPlan step 2).
+			// A sector of a slab still queued gets it anyway: its op list is made when it is sent.
+			for (int32_t z = slo[2]; z < shi[2]; ++z) {
+				for (int32_t y = slo[1]; y < shi[1]; ++y) {
+					for (int32_t x = slo[0]; x < shi[0]; ++x) {
+						gpu_queue_.push_back({ r.level, x, y, z, r.storage_lo[1], true });
+					}
+				}
+			}
 			continue;
 		}
 		for (int32_t z = slo[2]; z < shi[2]; ++z) {
@@ -521,8 +533,10 @@ void RingSet::after_pack(int ring) {
 void RingSet::take_gpu_jobs(size_t max, std::vector<GpuSectorJob> &out) {
 	while (max > 0 && gpu_head_ < gpu_queue_.size()) {
 		const GpuSectorJob &j = gpu_queue_[gpu_head_++];
-		rings_[j.ring]->jobs_left--;
-		committed_++;
+		if (!j.edit) {
+			rings_[j.ring]->jobs_left--;
+			committed_++;
+		}
 		out.push_back(j);
 		--max;
 	}

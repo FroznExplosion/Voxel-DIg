@@ -5,6 +5,8 @@ extends "res://tools/probes/probe.gd"
 ##     (VoxelRings.expected_voxel), at each ring's own level;
 ##   - an op made while slabs are being rebuilt reaches them (build-time snapshot or commit-time
 ##     catch-up), and slabs generated after the op carry it: the camera moves away and back;
+##   - collision follows: a player standing where a crater is dug falls to its floor (the terrain
+##     collision rebuilds the ring 0 sectors an op changed);
 ##   - the ray through ring 0 hits the surface, and the bottom of a hole after a carve;
 ##   - the log saves and loads: a new ring set with the loaded log holds the same voxels;
 ##   - main-thread cost of a 100k-voxel op (the gate is 100k voxels in one frame, no frame over
@@ -85,6 +87,20 @@ func _run() -> void:
 	check("ray down hits the ground", not hit.is_empty() and absf(hit.position.y - g) < 0.2,
 			"hit %s, ground %.2f" % [hit.get("position", "nothing"), g])
 
+	# A player standing on the ground where the first crater will be.
+	var phys := VoxelPhysics.new()
+	phys.create(rings)
+	var feet := Vector3(cam.x, g + 0.05, cam.z)
+	phys.player_set_position(feet)
+	for i in 240:
+		rings.update(cam, 8.0, 64 << 20)
+		phys.update(phys.get_player_position(), true, 4.0)
+		phys.player_step(1.0 / 60.0, Vector3.ZERO, false)
+		if i > 30 and phys.is_player_on_ground():
+			break
+		await process_frame
+	var stood: float = phys.get_player_position().y
+
 	var rock := VoxelRings.make_value(Color(0.55, 0.5, 0.45), 3)
 	var paint := VoxelRings.make_value(Color(0.9, 0.1, 0.1), 3)
 	# A crater at the surface, a fill above it, a painted box across the edge, a big crater.
@@ -104,6 +120,13 @@ func _run() -> void:
 	note("carve r 12 m: %.2f ms" % rings.edit_sphere(c3, 12.0, 0, 0))
 	await _settle(rings, cam, "after ops")
 	_check_ops(rings, "after ops")
+	for i in 300:
+		rings.update(cam, 8.0, 64 << 20)
+		phys.update(phys.get_player_position(), true, 4.0)
+		phys.player_step(1.0 / 60.0, Vector3.ZERO, false)
+		await process_frame
+	var fell: float = stood - phys.get_player_position().y
+	check("the player falls into the crater dug under it", fell > 1.0, "stood at %.2f, fell %.2f m" % [stood, fell])
 
 	# The ray down now ends at the crater's floor (or deeper), not at the old surface.
 	hit = rings.raycast(Vector3(c1.x, cam.y, c1.z), Vector3.DOWN, 40.0)

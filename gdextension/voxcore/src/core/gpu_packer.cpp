@@ -89,6 +89,8 @@ uint64_t GpuCapacity::bytes(GpuBuffer b) const {
 		case BUF_RINGS: return uint64_t(rings) * GPU_ELEM_BYTES[b];
 		case BUF_GEN_STATE: return gen.first_ring ? uint64_t(gen.state_uints()) * GPU_ELEM_BYTES[b] : 0;
 		case BUF_GEN_JOBS: return gen.first_ring ? uint64_t(2 * GEN_MAX_SECTORS) * GPU_ELEM_BYTES[b] : 0;
+		case BUF_GEN_OPS: return gen.first_ring ? uint64_t(GEN_MAX_OPS) * 2 * GPU_ELEM_BYTES[b] : 0;
+		case BUF_GEN_OPLIST: return gen.first_ring ? uint64_t(GEN_OPLIST_MAX) * GPU_ELEM_BYTES[b] : 0;
 		case BUF_GEN_SCRATCH: return gen.first_ring ? uint64_t(gen.slots) * GEN_SCRATCH_COLUMN * GPU_ELEM_BYTES[b] : 0;  // 256 columns x 16 per 4096 slots
 		default: return 0;
 	}
