@@ -2,6 +2,7 @@
 #include "core/rings.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <unordered_set>
@@ -606,6 +607,63 @@ RingSet::Stats RingSet::stats() const {
 		s.rings_ready += full ? 1 : 0;
 	}
 	return s;
+}
+
+} // namespace vox
+
+namespace vox {
+
+double RingSet::detach_islands(const EditOp &op, std::vector<Detached> &out, const IslandLimits &limits) {
+	const auto t0 = std::chrono::steady_clock::now();
+	last_islands_ = IslandResult();
+	if (rings_.empty() || !rings_[0]->started) {
+		return 0.0;
+	}
+	const World &w = *rings_[0]->world;
+	int32_t lo[3], hi[3];
+	op.bounds(lo, hi);
+	for (int k = 0; k < 3; ++k) {
+		lo[k] -= 1;
+		hi[k] += 1;
+	}
+	const OccupancyFetch fetch = [this](const IVec3s &s, SectorOccupancy &o) { return sector_occupancy(0, s, o); };
+	IslandResult res = find_islands(fetch, lo, hi, limits);
+	for (Island &is : res.islands) {
+		if (edits_.mask_words() + is.bits.size() > GEN_MASK_UINTS / 2) {
+			break;  // the GPU's mask buffer is full: the piece stays in the world
+		}
+		Detached d;
+		d.values.reserve(is.voxels);
+		const int32_t ny = is.hi[1] - is.lo[1];
+		for (int32_t z = is.lo[2]; z < is.hi[2]; ++z) {
+			for (int32_t y = is.lo[1]; y < is.hi[1]; ++y) {
+				const size_t row = size_t(z - is.lo[2]) * size_t(ny) + size_t(y - is.lo[1]);
+				for (uint32_t k = 0; k < is.words_per_row; ++k) {
+					uint64_t m = is.bits[row * is.words_per_row + k];
+					while (m) {
+						const int b = std::countr_zero(m);
+						m &= m - 1;
+						const int32_t x = is.lo[0] + int32_t(k * 64) + b;
+						d.values.push_back(w.get(x & 1023, y & 1023, z & 1023));
+					}
+				}
+			}
+		}
+		EditOp m;
+		m.shape = EditShape::Mask;
+		m.mode = EditMode::Carve;
+		for (int k = 0; k < 3; ++k) {
+			m.a[k] = is.lo[k];
+			m.b[k] = is.hi[k];
+		}
+		m.mask = std::make_shared<EditMask>(is.bits);  // the same row layout
+		d.shape = std::move(is);
+		add_edit(m);
+		out.push_back(std::move(d));
+	}
+	res.islands.clear();
+	last_islands_ = std::move(res);
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 } // namespace vox

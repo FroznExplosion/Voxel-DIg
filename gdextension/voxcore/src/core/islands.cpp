@@ -1,6 +1,8 @@
 // Engine-agnostic. NO Godot headers here.
 #include "core/islands.h"
 
+#include "core/rings.h"
+
 #include <algorithm>
 #include <bit>
 #include <chrono>

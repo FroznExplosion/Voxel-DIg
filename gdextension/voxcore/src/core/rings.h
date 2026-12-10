@@ -13,6 +13,7 @@
 #pragma once
 
 #include "core/edit_ops.h"
+#include "core/islands.h"
 #include "core/terrain_gen.h"
 #include "core/world.h"
 
@@ -135,6 +136,17 @@ public:
 	// the ray came from. Main thread (reads ring 0's World).
 	bool raycast(const double origin[3], const double dir[3], double max_dist, int32_t hit[3], int32_t before[3]) const;
 
+	// Islands (Docs/IslandPlan.md): after an op that may cut terrain loose (a carve), find the pieces of
+	// ring 0 near it that no longer reach the ground, read their values, and remove them from the world
+	// with a Mask carve op each (every ring, CPU and GPU). Main thread. Appends the pieces to `out`
+	// (values in the order of their set bits: z, then y, then x). Returns the main-thread ms.
+	struct Detached {
+		Island shape;
+		std::vector<Value> values;
+	};
+	double detach_islands(const EditOp &op, std::vector<Detached> &out, const IslandLimits &limits = IslandLimits());
+	IslandResult last_island_result() const { return last_islands_; }
+
 private:
 	struct Build {
 		int ring;
@@ -190,6 +202,7 @@ private:
 	void schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int32_t y_hi);
 	IVec3s camera_sector(const Ring &r) const;
 	EditLog edits_;
+	IslandResult last_islands_;
 	// Apply ops (indices into `ops`) to the stored sector `sector` (absolute) of ring r in place.
 	// Returns the bricks changed.
 	int apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList &ops, const std::vector<uint32_t> &which);

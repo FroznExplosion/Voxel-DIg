@@ -3,6 +3,7 @@
 #include "core/world.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace vox {
@@ -14,7 +15,7 @@ int32_t floor_div(int32_t a, int32_t b) {
 }
 
 constexpr uint32_t SAVE_MAGIC = 0x44455856u;  // "VXED"
-constexpr uint32_t SAVE_VERSION = 1;
+constexpr uint32_t SAVE_VERSION = 2;  // 2: Mask ops (their words follow the op list); 1 still loads
 constexpr size_t SAVE_OP_BYTES = 36;
 
 } // namespace
@@ -41,10 +42,31 @@ void EditOp::bounds_at(int level, int32_t lo[3], int32_t hi[3]) const {
 	}
 }
 
+bool EditOp::mask_bit(int32_t x, int32_t y, int32_t z) const {
+	if (!mask) {
+		return false;
+	}
+	const uint32_t dx = uint32_t(x - a[0]);
+	const size_t row = size_t(z - a[2]) * size_t(b[1] - a[1]) + size_t(y - a[1]);
+	const size_t w = row * mask_words_per_row() + (dx >> 6);
+	return w < mask->size() && (((*mask)[w] >> (dx & 63)) & 1u) != 0;
+}
+
 bool EditOp::contains(int level, int32_t x, int32_t y, int32_t z) const {
 	const int64_t s = int64_t(1) << level;
 	// Doubled level-0 coordinates: the voxel's centre is (2x + 1) s / 2.
 	const int64_t p[3] = { (2 * int64_t(x) + 1) * s, (2 * int64_t(y) + 1) * s, (2 * int64_t(z) + 1) * s };
+	if (shape == EditShape::Mask) {
+		// The level-0 voxel holding the centre (floor of p / 2), inside the box, with its bit set.
+		int32_t v[3];
+		for (int k = 0; k < 3; ++k) {
+			v[k] = int32_t(p[k] >> 1);
+			if (v[k] < a[k] || v[k] >= b[k]) {
+				return false;
+			}
+		}
+		return mask_bit(v[0], v[1], v[2]);
+	}
 	if (shape == EditShape::Sphere) {
 		int64_t d2 = 0;
 		for (int k = 0; k < 3; ++k) {
@@ -75,6 +97,15 @@ bool EditOp::touches(int level, const int32_t lo[3], const int32_t hi[3]) const 
 }
 
 uint64_t EditOp::volume() const {
+	if (shape == EditShape::Mask) {
+		uint64_t n = 0;
+		if (mask) {
+			for (uint64_t w : *mask) {
+				n += uint64_t(std::popcount(w));
+			}
+		}
+		return n;
+	}
 	if (shape == EditShape::Sphere) {
 		const double rr = double(r);
 		return uint64_t(4.18879 * rr * rr * rr);
@@ -94,11 +125,23 @@ void EditLog::append(const EditOp &op) {
 	}
 	next->push_back(op);
 	ops_ = std::move(next);
+	if (op.shape == EditShape::Mask && op.mask) {
+		mask_words_ += op.mask->size();
+	}
 }
 
 std::vector<uint8_t> EditLog::save() const {
 	const size_t n = size();
 	std::vector<uint8_t> out(12 + n * SAVE_OP_BYTES);
+	// Mask ops: then, per Mask op in order, its word count and its words.
+	size_t extra = 0;
+	for (size_t i = 0; i < n; ++i) {
+		const EditOp &op = (*ops_)[i];
+		if (op.shape == EditShape::Mask) {
+			extra += 4 + (op.mask ? op.mask->size() * 8 : 0);
+		}
+	}
+	out.resize(out.size() + extra);
 	auto put = [&](size_t at, uint32_t v) { std::memcpy(out.data() + at, &v, 4); };
 	put(0, SAVE_MAGIC);
 	put(4, SAVE_VERSION);
@@ -114,6 +157,19 @@ std::vector<uint8_t> EditLog::save() const {
 		}
 		put(at + 32, uint32_t(op.r));
 	}
+	size_t at = 12 + n * SAVE_OP_BYTES;
+	for (size_t i = 0; i < n; ++i) {
+		const EditOp &op = (*ops_)[i];
+		if (op.shape != EditShape::Mask) {
+			continue;
+		}
+		const size_t words = op.mask ? op.mask->size() : 0;
+		put(at, uint32_t(words));
+		if (words) {
+			std::memcpy(out.data() + at + 4, op.mask->data(), words * 8);
+		}
+		at += 4 + words * 8;
+	}
 	return out;
 }
 
@@ -123,7 +179,7 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 		std::memcpy(&v, data + at, 4);
 		return v;
 	};
-	if (size < 12 || get(0) != SAVE_MAGIC || get(4) != SAVE_VERSION) {
+	if (size < 12 || get(0) != SAVE_MAGIC || get(4) < 1 || get(4) > SAVE_VERSION) {
 		return false;
 	}
 	const size_t n = get(8);
@@ -135,7 +191,7 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 		EditOp &op = (*list)[i];
 		const size_t at = 12 + i * SAVE_OP_BYTES;
 		const uint32_t kinds = get(at);
-		if ((kinds & 0xFF) > 1 || ((kinds >> 8) & 0xFF) > 2) {
+		if ((kinds & 0xFF) > 2 || ((kinds >> 8) & 0xFF) > 2) {
 			return false;
 		}
 		op.shape = EditShape(kinds & 0xFF);
@@ -147,7 +203,29 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 		}
 		op.r = int32_t(get(at + 32));
 	}
+	size_t at = 12 + n * SAVE_OP_BYTES;
+	uint64_t mask_words = 0;
+	for (size_t i = 0; i < n; ++i) {
+		EditOp &op = (*list)[i];
+		if (op.shape != EditShape::Mask) {
+			continue;
+		}
+		if (at + 4 > size) {
+			return false;
+		}
+		const size_t words = get(at);
+		const size_t want = size_t(op.b[1] - op.a[1]) * size_t(op.b[2] - op.a[2]) * op.mask_words_per_row();
+		if (words != want || at + 4 + words * 8 > size || op.b[0] <= op.a[0] || op.b[1] <= op.a[1] || op.b[2] <= op.a[2]) {
+			return false;
+		}
+		auto m = std::make_shared<EditMask>(words);
+		std::memcpy(m->data(), data + at + 4, words * 8);
+		op.mask = std::move(m);
+		mask_words += words;
+		at += 4 + words * 8;
+	}
 	ops_ = n ? std::shared_ptr<const EditList>(std::move(list)) : nullptr;
+	mask_words_ = mask_words;
 	return true;
 }
 

@@ -453,6 +453,8 @@ void VoxelRenderer::sync_world() {
 			rd_->buffer_clear(bufs_[vox::BUF_GEN_STATE], 0, uint32_t(cap_.bytes(vox::BUF_GEN_STATE)));
 			// The column-heights cache empty (tag zero: no column held).
 			rd_->buffer_clear(bufs_[vox::BUF_GEN_SCRATCH], 0, uint32_t(cap_.bytes(vox::BUF_GEN_SCRATCH)));
+			// No Mask op has words yet (heads zero).
+			rd_->buffer_clear(bufs_[vox::BUF_GEN_MASKS], 0, vox::GEN_MAX_OPS * 4);
 		}
 		std::memset(gen_header_, 0, sizeof(gen_header_));
 	}
@@ -542,6 +544,7 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 3, bufs_[vox::BUF_GEN_OPS]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 4, bufs_[vox::BUF_GEN_OPLIST]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, bufs_[vox::BUF_GEN_RECS]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, bufs_[vox::BUF_GEN_MASKS]));
 		TypedArray<Ref<RDUniform>> u1;
 		for (int b = 0; b <= vox::BUF_HEIGHTS; ++b) {
 			u1.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));

@@ -71,6 +71,12 @@ public:
 	float edit_sphere(Vector3 centre, float radius, int mode, int value);
 	float edit_box(Vector3 lo, Vector3 hi, int mode, int value);
 	int get_edit_count() const;
+	// Islands (Docs/IslandPlan.md): when on, every carve looks for pieces it cut loose and removes them
+	// from the world; take_detached() hands them over ({lo, hi, voxels} each, level-0 voxels).
+	void set_islands_enabled(bool on) { islands_enabled_ = on; }
+	bool get_islands_enabled() const { return islands_enabled_; }
+	Array take_detached();
+	Dictionary get_island_stats() const;
 	// A voxel value: colour (RGB565) and material id.
 	static int make_value(Color color, int material);
 	// The first solid voxel of ring 0 along a ray (metres), at most `max_dist` m: {hit: Vector3i,
@@ -106,7 +112,12 @@ private:
 	uint64_t gpu_sectors_total_ = 0;
 	void emit_gpu_chunks(vox::UploadBatch &batch);
 	void emit_gpu_ops(vox::UploadBatch &batch);
+	bool islands_enabled_ = false;
+	std::vector<vox::RingSet::Detached> detached_;
+	double island_ms_last_ = 0.0;
+	void after_edit(const vox::EditOp &op);
 	size_t ops_uploaded_ = 0;  // edit ops already sent to BUF_GEN_OPS
+	size_t mask_uints_uploaded_ = 0;  // words of Mask ops in BUF_GEN_MASKS
 	mutable std::mutex mutex_;
 	std::deque<vox::UploadBatch> pending_;
 	uint64_t generation_ = 1;

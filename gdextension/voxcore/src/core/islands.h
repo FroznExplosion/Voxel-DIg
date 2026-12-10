@@ -11,7 +11,6 @@
 #pragma once
 
 #include "core/occupancy.h"
-#include "core/rings.h"
 
 #include <cstdint>
 #include <functional>
@@ -20,6 +19,8 @@
 #include <vector>
 
 namespace vox {
+
+struct IVec3s;  // core/rings.h
 
 struct IslandLimits {
 	uint32_t max_voxels = 1u << 18;  // 262,144 (64^3): bigger components count as anchored
