@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <unordered_set>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -88,6 +89,10 @@ namespace {
 inline int32_t floor_div64(double v, int64_t size) {
 	return int32_t(std::floor(v / double(size)));
 }
+inline uint64_t gpu_job_key(const GpuSectorJob &j) {  // the GPU slot it writes
+	return (uint64_t(uint32_t(j.ring)) << 32) | uint64_t(uint32_t(j.sx & 15) + 16u * (uint32_t(j.sy & 15) + 16u * uint32_t(j.sz & 15)));
+}
+
 inline uint32_t ring_slot(int32_t x, int32_t y, int32_t z) {
 	return uint32_t(x & 15) + 16u * (uint32_t(y & 15) + 16u * uint32_t(z & 15));
 }
@@ -531,11 +536,30 @@ void RingSet::after_pack(int ring) {
 }
 
 void RingSet::take_gpu_jobs(size_t max, std::vector<GpuSectorJob> &out) {
+	// A slot may be queued more than once (a move's slab, then edit ops touching it): two copies in
+	// one frame would generate the same slot concurrently and free its pages twice. One copy is
+	// enough: its op list is made when it is sent, with every op so far.
+	std::unordered_set<uint64_t> seen;
+	for (const GpuSectorJob &j : out) {
+		seen.insert(gpu_job_key(j));
+	}
 	while (max > 0 && gpu_head_ < gpu_queue_.size()) {
 		const GpuSectorJob &j = gpu_queue_[gpu_head_++];
 		if (!j.edit) {
 			rings_[j.ring]->jobs_left--;
 			committed_++;
+		}
+		if (j.edit) {
+			// Queued for an op before a move took its slot for another sector: that one is generated
+			// with every op anyway.
+			const Ring &r = *rings_[j.ring];
+			if (j.sx < r.storage_lo[0] || j.sx >= r.storage_lo[0] + RING_SECTORS || j.sy < r.storage_lo[1] ||
+					j.sy >= r.storage_lo[1] + RING_SECTORS || j.sz < r.storage_lo[2] || j.sz >= r.storage_lo[2] + RING_SECTORS) {
+				continue;
+			}
+		}
+		if (!seen.insert(gpu_job_key(j)).second) {
+			continue;
 		}
 		out.push_back(j);
 		--max;
