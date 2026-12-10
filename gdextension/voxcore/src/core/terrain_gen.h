@@ -49,6 +49,12 @@ public:
 	NodeKind classify_brick(const BrickColumn &col, int32_t by, Value &uniform) const;
 	void fill_brick(const BrickColumn &col, int32_t by, Value *dense) const;
 
+	// Caves: is the level-0 point p (a voxel centre), `depth` level-0 voxels under its column's
+	// surface, carved out at `level`? And may brick (bx, by, bz) at `level` hold any (a bound from
+	// its noise cells' corners; false proves it cave-free)?
+	bool cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const;
+	bool cave_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const;
+
 	// One voxel at `level` (for probes): the value fill_brick would write.
 	Value voxel(int level, int32_t x, int32_t y, int32_t z) const;  // level-L voxel coordinates
 
