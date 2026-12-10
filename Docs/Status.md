@@ -3,6 +3,40 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-09: GPU terrain generator, step 4: a setting, a time budget, a heights cache
+
+Plan: [GpuGenPlan.md](GpuGenPlan.md), done. GPU generation is now the default.
+
+### What runs
+
+- **Setting "terrain_gen"** (CPU / GPU, default GPU; F7 in the F1 overlay cycles it, in memory
+  only): who generates rings 1+. Switching while running rebuilds the rings and the collision
+  (`RingScene._switch_generation`): a new `VoxelRings` given to the same renderer, which sees a new
+  generation number (now unique over every ring set) and reallocates its pools for the new layout;
+  the player keeps its place and waits for the collision as at a spawn. The rings build again in
+  about a second. `--cpu-gen` / `--gpu-gen` choose it for one run (passes, A/B). If the generation
+  shaders do not compile on the device, the scene falls back to the CPU with a warning.
+- **A GPU time budget** instead of a sector count: `VoxelRings.gpu_gen_ms` (2 ms a frame in play).
+  The renderer's timestamps carry the sector count of the frame they timed ("VoxelGen end N"), the
+  rings keep a running cost per sector from them (up fast, down slowly), and each frame sends
+  budget / cost sectors, 16 to 256. While loading: 2048 a frame, no budget.
+- **Column-heights cache on the GPU** (`BUF_GEN_SCRATCH`, gpu_layout.h): the heights pass keeps each
+  sector column's 18 x 18 heights per brick column, tagged with the column it holds, per GPU ring
+  and toroidal column slot. A vertical move finds its columns there and only rewrites the height
+  pyramid cells; a horizontal one computes the new columns. 37.6 MB for 7 rings (was a 5.4 MB
+  per-chunk scratch).
+- F1 overlay: "terrain generation: CPU / GPU" line with the budget and cost per sector.
+- Fly pass: follows the setting (GPU by default), `--cpu-gen` for the comparison, `--mountains` for a
+  60 s flight from the highest ground within 40 km; reports GPU generation p99, the sector budget
+  range and the most pages in use.
+- `gpu_ring_probe` adds the switch: all-CPU then GPU again on the same renderer, each time the
+  renderer takes the new layout, every ring matches the generator and collision is rebuilt from
+  the new ring 0.
+
+### Measurements
+
+STEP4_TABLE
+
 ## 2026-12-09: GPU terrain generator, step 3: rings 1+ generated on the GPU
 
 Plan: [GpuGenPlan.md](GpuGenPlan.md). Behind a flag for now: `res://scenes/rings.tscn -- --gpu-gen`

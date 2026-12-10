@@ -6,12 +6,16 @@ extends Node
 ## frame time, primary-march GPU ms, the rings' main-thread update ms and how far behind the rings
 ## fall (jobs pending). Settings defaults, never saved. Timing: editor closed, nothing else running,
 ## heat after (CLAUDE.md). `--no-vsync` for pass costs (MarchExperiments.md round 4).
-##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync] [--gpu-gen]   (worktree with override.cfg)
-## `--gpu-gen`: rings 1+ generated on the GPU (Docs/GpuGenPlan.md); the pass then also reports the
-## generation passes' GPU ms and sectors per frame. Both ways report CPU worker ms of generation.
+##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync] [--cpu-gen | --gpu-gen] [--mountains]
+## (worktree with override.cfg). Terrain generation follows the setting (GPU by default);
+## `--cpu-gen` / `--gpu-gen` choose it for the run (Docs/GpuGenPlan.md). With GPU generation the pass
+## also reports the generation passes' GPU ms, sectors per frame and the most pages in use (for
+## sizing the GPU part of the pools). Both ways report CPU worker ms of generation.
+## `--mountains`: start over the highest ground found within 40 km and fly 60 s (3 km) instead.
 
 const SPEED := 50.0
 const FLIGHT_S := 20.0
+const FLIGHT_S_MOUNTAINS := 60.0
 
 var scene: RingScene
 
@@ -45,18 +49,34 @@ func _run() -> void:
 		await get_tree().process_frame
 	print("[fly] rings ready after %.0f ms" % scene.load_ms)
 	var w := scene.world
-	var g := w.terrain_height(0.0, 0.0)
-	await _shot("near", Vector3(0, g + 25.0, 0), Vector3(200, g, 300))
-	await _shot("near_rings", Vector3(0, g + 25.0, 0), Vector3(200, g, 300), 6)
-	await _shot("horizon", Vector3(0, g + 60.0, 0), Vector3(3000, g + 40.0, 0))
-	await _shot("horizon_rings", Vector3(0, g + 60.0, 0), Vector3(3000, g + 40.0, 0), 6)
-	await _shot("high", Vector3(0, g + 400.0, 0), Vector3(2000, g, 2000))
+	var flight_s := FLIGHT_S
+	var origin := Vector3.ZERO
+	if "--mountains" in OS.get_cmdline_user_args():
+		# The highest ground on a 500 m grid within 40 km, then the flight from 1 km before it.
+		var best := -INF
+		for gz in range(-80, 81):
+			for gx in range(-80, 81):
+				var h := w.terrain_height(gx * 500.0, gz * 500.0)
+				if h > best:
+					best = h
+					origin = Vector3(gx * 500.0 - 1000.0, 0.0, gz * 500.0)
+		flight_s = FLIGHT_S_MOUNTAINS
+		print("[fly] mountains: highest ground %.0f m at (%.0f, %.0f); flight from x = %.0f" % [best, origin.x + 1000.0, origin.z, origin.x])
+		scene.camera.look_from(origin + Vector3(0, w.terrain_height(origin.x, origin.z) + 30.0, 0), origin + Vector3(100, 0, 0))
+		while not w.is_settled():
+			await get_tree().process_frame
+	var g := w.terrain_height(origin.x, origin.z)
+	await _shot("near", origin + Vector3(0, g + 25.0, 0), origin + Vector3(200, g, 300))
+	await _shot("near_rings", origin + Vector3(0, g + 25.0, 0), origin + Vector3(200, g, 300), 6)
+	await _shot("horizon", origin + Vector3(0, g + 60.0, 0), origin + Vector3(3000, g + 40.0, 0))
+	await _shot("horizon_rings", origin + Vector3(0, g + 60.0, 0), origin + Vector3(3000, g + 40.0, 0), 6)
+	await _shot("high", origin + Vector3(0, g + 400.0, 0), origin + Vector3(2000, g, 2000))
 	scene.renderer.set_debug_view(0)
 
 	# The flight: straight along +x, the camera held 30 m above the generator's ground.
 	var t_start := Time.get_time_string_from_system()
 	var vp := get_viewport().get_viewport_rid()
-	var pos := Vector3(0, g + 30.0, 0)
+	var pos := origin + Vector3(0, g + 30.0, 0)
 	scene.camera.look_from(pos, pos + Vector3(100, -15, 20))
 	var dt := []
 	var march := []
@@ -68,9 +88,14 @@ func _run() -> void:
 	var gen_secs := []
 	var worker_ms0: float = w.get_stats().gen_ms_total
 	var jobs := 0
+	var pages_min := [1 << 30, 1 << 30, 1 << 30]  # least pages free seen: brick, leaf, payload
+	var pass_sum := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # heights, free, sectors, settle, pyramid, upload
+	var pass_frames := 0
+	var budget_min := 1 << 30
+	var budget_max := 0
 	var prev := Time.get_ticks_usec()
 	var elapsed := 0.0
-	while elapsed < FLIGHT_S:
+	while elapsed < flight_s:
 		await get_tree().process_frame
 		var now := Time.get_ticks_usec()
 		var d := (now - prev) / 1e6
@@ -95,6 +120,19 @@ func _run() -> void:
 		gen_gpu.append(r.gen_gpu_ms)
 		gen_secs.append(r.gen_sectors)
 		jobs = maxi(jobs, s.jobs_pending)
+		if w.gpu_from_ring > 0:
+			if r.gen_brick_pages_free > 0:  # 0 until the first async read of the counters
+				pages_min[0] = mini(pages_min[0], r.gen_brick_pages_free)
+				pages_min[1] = mini(pages_min[1], r.gen_leaf_pages_free)
+				pages_min[2] = mini(pages_min[2], r.gen_payload_pages_free)
+			if r.gen_sectors > 0:
+				pass_frames += 1
+				var pm: PackedFloat64Array = r.gen_pass_ms
+				for k in pm.size():
+					pass_sum[k] += pm[k]
+			if s.last_gpu_sectors > 0:
+				budget_min = mini(budget_min, s.gpu_sector_budget)
+				budget_max = maxi(budget_max, s.gpu_sector_budget)
 	var t_end := Time.get_time_string_from_system()
 	get_viewport().get_texture().get_image().save_png("res://shots/fly_end.png")
 	var over := [0, 0, 0]
@@ -123,7 +161,7 @@ func _run() -> void:
 		var vblanks := roundi(elapsed * 60.0)
 		print("[fly] vsync: %d frames in %d vblanks: %d dropped (%.1f fps)" % [dt.size(), vblanks, maxi(0, vblanks - dt.size()), dt.size() / elapsed])
 	print("[fly] flight %.0f m in %.1f s, %d frames: frame mean %.2f ms, max %.2f, p99 %.2f; over 17.5 ms %d, over 20 ms %d, over 33 ms %d" % [
-			SPEED * FLIGHT_S, elapsed, dt.size(), _mean(dt), dt.max(), _pct(dt, 0.99), over[0], over[1], over[2]])
+			SPEED * flight_s, elapsed, dt.size(), _mean(dt), dt.max(), _pct(dt, 0.99), over[0], over[1], over[2]])
 	print("[fly] march mean %.2f ms max %.2f; GPU frame mean %.2f ms max %.2f; rings update mean %.2f ms max %.2f; most jobs pending %d; ring moves %d" % [
 			_mean(march), march.max(), _mean(gpu), gpu.max(), _mean(upd), upd.max(), jobs, st.moves])
 	var gen_frames := 0
@@ -137,6 +175,19 @@ func _run() -> void:
 	print("[fly] generation: %s; CPU worker %.0f ms over the flight; GPU passes in %d frames, %.2f ms mean, %.2f max, %d sectors (%.0f per busy frame)" % [
 			"rings 1+ on the GPU" if w.gpu_from_ring > 0 else "all rings on the CPU", st.gen_ms_total - worker_ms0,
 			gen_frames, gen_sum / maxf(1, gen_frames), gen_gpu.max(), secs, secs / maxf(1, gen_frames)])
+	if w.gpu_from_ring > 0:
+		var r: Dictionary = scene.renderer.get_stats()
+		var gen_sorted := gen_gpu.filter(func(v): return v > 0.0)
+		gen_sorted.sort()
+		print("[fly] GPU generation p99 %.2f ms; sectors budget %d-%d a frame (last measured %.2f ms); most pages in use: brick %d / %d, leaf %d / %d, payload %d / %d; overflows %d" % [
+				gen_sorted[int(0.99 * (gen_sorted.size() - 1))] if gen_sorted.size() > 0 else 0.0, budget_min if budget_max > 0 else 0, budget_max,
+				w.get_frame_stats().gpu_last_gen_ms,
+				r.gen_brick_pages - pages_min[0], r.gen_brick_pages, r.gen_leaf_pages - pages_min[1], r.gen_leaf_pages,
+				r.gen_payload_pages - pages_min[2], r.gen_payload_pages, r.gen_overflow_bricks + r.gen_overflow_sectors])
+	if pass_frames > 0:
+		print("[fly] GPU generation by pass (mean of generating frames, ms): heights %.3f, free %.3f, sectors %.3f, settle %.3f, pyramid %.3f, upload %.3f" % [
+				pass_sum[0] / pass_frames, pass_sum[1] / pass_frames, pass_sum[2] / pass_frames, pass_sum[3] / pass_frames,
+				pass_sum[4] / pass_frames, pass_sum[5] / pass_frames])
 	print("[fly] voxel data %.1f MB, GPU pools %.0f MB (live %.1f MB), overflows %d" % [st.packed_bytes / 1e6, st.gpu_pool_bytes / 1e6, st.gpu_bytes_reserved / 1e6, st.gpu_overflows])
 	print("[fly] start %s end %s (heat: python tools/heat_sum.py %s %s in brickcity)" % [t_start, t_end, t_start.substr(0, 5), t_end.substr(0, 5)])
 	get_tree().quit(0)

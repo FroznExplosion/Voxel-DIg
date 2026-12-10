@@ -73,6 +73,14 @@ layout(push_constant, std430) uniform GenPush {
 uint brick_stack() { return GEN_HEADER; }
 uint leaf_stack() { return GEN_HEADER + pc.brick_pages; }
 uint payload_stack() { return GEN_HEADER + pc.brick_pages + pc.leaf_pages; }
+// The column-heights cache (BUF_GEN_SCRATCH, gpu_layout.h): per GPU ring, per sector-column slot
+// (sx & 15, sz & 15), per brick column, GEN_SCRATCH_COLUMN ints: 18 x 18 heights, hmin, hmax, then
+// the column it holds (sx, sz + GEN_SCRATCH_TAG; zero = nothing). Vertical moves reuse it.
+#define GEN_SCRATCH_TAG 0x10000000
+uint column_scratch(ivec4 col, uint bc) {
+	const uint ring_i = uint(col.z) - pc.slot_base / SLOTS_PER_RING;
+	return ((ring_i * 256u + uint(col.x & 15) + 16u * uint(col.y & 15)) * 16u + bc) * GEN_SCRATCH_COLUMN;
+}
 uint slot_list(uint global_slot) { return GEN_HEADER + pc.brick_pages + pc.leaf_pages + pc.payload_pages + (global_slot - pc.slot_base) * GEN_SLOT_LIST; }
 
 // Pop one page (a generate pass only pops). NONE when the stack is empty: one failed pop takes

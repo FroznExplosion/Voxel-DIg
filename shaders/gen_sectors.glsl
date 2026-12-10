@@ -160,7 +160,7 @@ void main() {
 	}
 	barrier();
 	if (t < 16u) {
-		atomicMax(s_colmax, gen_scratch[(cj * 16u + t) * GEN_SCRATCH_COLUMN + 325u]);
+		atomicMax(s_colmax, gen_scratch[column_scratch(col, t) + 325u]);
 	}
 	if (t < 64u) {
 		s_ref[t] = NONE;
@@ -179,7 +179,7 @@ void main() {
 	const uvec3 lc = uvec3(li & 3u, (li >> 2u) & 3u, li >> 4u);
 	for (uint bc = 0u; bc < 16u; bc++) {
 		const int bx = col.x * 4 + int(bc & 3u), bz = col.y * 4 + int(bc >> 2u);
-		const uint cbase = (cj * 16u + bc) * GEN_SCRATCH_COLUMN;
+		const uint cbase = column_scratch(col, bc);
 		const int hmin = gen_scratch[cbase + 324u], hmax = gen_scratch[cbase + 325u];
 		bool loaded = false;
 		for (uint ly = 0u; ly < 4u; ly++) {

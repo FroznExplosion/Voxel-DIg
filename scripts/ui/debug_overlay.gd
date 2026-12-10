@@ -4,7 +4,8 @@ extends CanvasLayer
 ## The F1 overlay (Handoff-Phase0.md 4.5): fps, GPU frame ms, primary-march ms, average and max
 ## steps per ray, voxel memory. While it is shown the renderer gathers step statistics (a small
 ## async copy, never a wait). F2 cycles the debug view, F3 the upscaler, F4 the step cap, F5 the far
-## LOD: in memory only, never saved.
+## LOD, F6 the fog, F7 terrain generation (CPU / GPU; the ring scene rebuilds its rings): in memory
+## only, never saved.
 
 var scene: Node  ## the VoxelScene
 var _label: Label
@@ -39,6 +40,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_cycle(&"far_lod")
 		KEY_F6:
 			_cycle(&"fog")
+		KEY_F7:
+			_cycle(&"terrain_gen")
 		KEY_F4:
 			var caps := [64, 128, 256, 512, 1024]
 			var i := caps.find(Settings.get_value(&"step_cap"))
@@ -88,9 +91,11 @@ func text() -> String:
 		lines.append("rings: %d of %d ready, %d jobs, %d builds waiting, %d moves, update %.2f ms (commits %.2f ms, %d sectors)" % [
 				w.rings_ready, w.rings, w.jobs_pending, w.builds_waiting, w.moves, w.last_update_ms, w.last_commit_ms, w.last_committed])
 		if w.get("gpu_from_ring", 0) > 0:
-			lines.append("GPU generation (rings %d+): %d sectors this frame, %.2f ms GPU; pages free: brick %d, leaf %d, payload %d; overflows %d" % [
-					w.gpu_from_ring, r.gen_sectors, r.gen_gpu_ms, r.gen_brick_pages_free, r.gen_leaf_pages_free,
-					r.gen_payload_pages_free, r.gen_overflow_bricks + r.gen_overflow_sectors])
+			lines.append("terrain generation: GPU (rings %d+) %d sectors this frame (budget %d, last %.2f ms), %.2f ms GPU; pages free: brick %d, leaf %d, payload %d; overflows %d   [F7]" % [
+					w.gpu_from_ring, r.gen_sectors, w.gpu_sector_budget, w.gpu_last_gen_ms, r.gen_gpu_ms, r.gen_brick_pages_free,
+					r.gen_leaf_pages_free, r.gen_payload_pages_free, r.gen_overflow_bricks + r.gen_overflow_sectors])
+		else:
+			lines.append("terrain generation: CPU (all rings)   [F7]")
 	if "player" in scene and scene.player != null:
 		var pl: PlayerController = scene.player
 		var ps: Dictionary = scene.physics.get_frame_stats()
