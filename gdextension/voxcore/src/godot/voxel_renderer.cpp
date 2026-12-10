@@ -229,7 +229,7 @@ Dictionary VoxelRenderer::get_stats() const {
 		for (double v : gen_pass_ms_) {
 			pm.push_back(v);
 		}
-		d["gen_pass_ms"] = pm;  // heights, free, sectors, settle, pyramid, upload (gather_stats only)
+		d["gen_pass_ms"] = pm;  // heights, free, measure, settle, pyramid, upload, alloc, write (gather_stats only)
 	}
 	d["gen_chunks"] = int64_t(gen_chunks_frame_);
 	d["gen_pipelines"] = gen_sectors_pipeline_.is_valid() && gen_passes_pipeline_.is_valid();
@@ -347,7 +347,7 @@ bool VoxelRenderer::ensure_init() {
 	stats_buf_ = rd_->storage_buffer_create(32);  // 7 uints used
 	// GPU terrain generation and the probe sampler (optional: without them rings stay CPU-only).
 	gen_passes_shader_ = compile("res://shaders/gen_passes.glsl", "VoxelGenPasses");
-	gen_sectors_shader_ = compile("res://shaders/gen_sectors.glsl", "VoxelGenSectors");
+	gen_sectors_shader_ = compile("res://shaders/gen_bricks.glsl", "VoxelGenBricks");
 	if (gen_passes_shader_.is_valid() && gen_sectors_shader_.is_valid()) {
 		gen_passes_pipeline_ = rd_->compute_pipeline_create(gen_passes_shader_);
 		gen_sectors_pipeline_ = rd_->compute_pipeline_create(gen_sectors_shader_);
@@ -541,6 +541,7 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 2, bufs_[vox::BUF_GEN_SCRATCH]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 3, bufs_[vox::BUF_GEN_OPS]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 4, bufs_[vox::BUF_GEN_OPLIST]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, bufs_[vox::BUF_GEN_RECS]));
 		TypedArray<Ref<RDUniform>> u1;
 		for (int b = 0; b <= vox::BUF_HEIGHTS; ++b) {
 			u1.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
@@ -576,7 +577,11 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	}
 	dispatch(gen_passes_pipeline_, pa0, pa1, 0, c.n_col * 16, 0);           // column heights
 	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
-	dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec, 2);                // generate + encode
+	// Per-brick sector pass (shaders/gen_bricks.glsl): measure every brick, allocate per sector,
+	// write every stored brick. One workgroup per brick instead of a sector walking its 64.
+	dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec * 64, 2);           // measure
+	dispatch(gen_sectors_pipeline_, se0, se1, 2, c.n_sec, 6);                // allocate
+	dispatch(gen_sectors_pipeline_, se0, se1, 1, c.n_sec * 64, 7);           // write
 	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1, 3);                       // settle the stacks
 	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
 }
@@ -664,7 +669,7 @@ void VoxelRenderer::read_timestamps() {
 	const uint32_t n = rd_->get_captured_timestamps_count();
 	uint64_t t_begin = 0, t_march = 0, t_comp = 0, g_begin = 0, g_end = 0;
 	int64_t g_sectors = 0;
-	double pass_ms[6] = {};
+	double pass_ms[8] = {};
 	uint64_t prev = 0;
 	for (uint32_t i = 0; i < n; ++i) {
 		const String name = rd_->get_captured_timestamp_name(i);
@@ -672,7 +677,7 @@ void VoxelRenderer::read_timestamps() {
 			// Each pass's time since the timestamp before it (the gen timestamps are in order).
 			const uint64_t t = rd_->get_captured_timestamp_gpu_time(i);
 			const int k = name.substr(10).to_int();
-			if (prev && t >= prev && k >= 0 && k < 6) {
+			if (prev && t >= prev && k >= 0 && k < 8) {
 				pass_ms[k] += double(t - prev) / 1.0e6;
 			}
 			prev = t;
@@ -699,7 +704,7 @@ void VoxelRenderer::read_timestamps() {
 		gen_gpu_ms_ = double(g_end - g_begin) / 1.0e6;
 		gen_cost_ms_ = gen_gpu_ms_;
 		gen_cost_sectors_ = uint32_t(g_sectors);  // handed to the rings by sync_world
-		for (int k = 0; k < 6; ++k) {
+		for (int k = 0; k < 8; ++k) {
 			gen_pass_ms_[k] = pass_ms[k];
 		}
 	}

@@ -45,6 +45,7 @@ layout(set = 0, binding = 1, std430) restrict readonly buffer GenJobs { ivec4 ge
 layout(set = 0, binding = 2, std430) restrict buffer GenScratch { int gen_scratch[]; };
 layout(set = 0, binding = 3, std430) restrict readonly buffer GenOps { ivec4 gen_ops[]; };
 layout(set = 0, binding = 4, std430) restrict readonly buffer GenOpList { uint gen_oplist[]; };
+layout(set = 0, binding = 5, std430) restrict buffer GenRecs { uint gen_recs[]; };
 
 layout(set = 1, binding = 0, std430) restrict buffer Sectors { uvec4 sectors[]; };
 layout(set = 1, binding = 1, std430) restrict buffer Refs { uint refs[]; };

@@ -130,7 +130,7 @@ private:
 	double gen_gpu_ms_ = 0.0;
 	double gen_cost_ms_ = 0.0;        // render thread: the last measured generation frame, for the rings' budget
 	uint32_t gen_cost_sectors_ = 0;
-	double gen_pass_ms_[6] = {};
+	double gen_pass_ms_[8] = {};
 	uint32_t gen_sectors_frame_ = 0, gen_chunks_frame_ = 0;
 	uint32_t gen_header_[16] = {};
 	uint64_t upload_bytes_ = 0, upload_ranges_ = 0, upload_total_ = 0;
