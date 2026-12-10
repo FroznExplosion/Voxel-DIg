@@ -132,7 +132,7 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 
 // ---- Caves (as TerrainGen::cave_at / cave_possible / fill_brick; Docs/CavePlan.md) ----
 
-#define TG_CAVE_MAX_LEVEL 1
+#define TG_CAVE_MAX_LEVEL 0
 #define TG_CAVE_DEPTH_MAX 800
 #define TG_CHAMBER_DEPTH_MIN 80
 #define TG_TUNNEL_LOG2 8

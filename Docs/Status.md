@@ -3,6 +3,26 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-10: Caves (ring 0)
+
+Plan: [CavePlan.md](CavePlan.md). Tunnels (which can open at the surface) and chambers, 0-40 m under
+the surface, from integer 3D value noise, identical on CPU and GPU. Exact per-brick bounds keep
+solid rock uniform. **Ring 0 only for now** (the 51 m around the player): ring 1 caves made the GPU
+sector pass drop 35 frames in the gate flight and wait for the per-brick sector pass.
+
+- Probes: `gpu_gen_probe` (8: adds 192 cave-band bricks per seed, ~21 holding a cave, every voxel
+  equal on the GPU), `ring_probe`, `gpu_ring_probe` 39, `edit_probe` 11, `player_probe`, `gen_probe`:
+  all pass.
+- Cost (headless `ring_probe`, every ring on the CPU, rings 0-1 carving while it was tried): worker
+  time to build all rings 3.4 s without caves; the first version 18.5 s (every voxel hashed 4 noises),
+  then 13.1 s (centre + slope bounds), 7.1 s (rows along x, one blend a voxel). Ring 0 at 5 cm:
+  8,051 -> 11,028 mixed bricks (11.8 -> 13.7 MB).
+- Fly pass 2026-12-10 02:10-02:22 (peak 97.1 C, not held back): capped, GPU default: **0 dropped**,
+  GPU generation 1.48 ms mean, p99 3.8; uncapped with every ring on the CPU: 41.1 s of worker time
+  over the flight (33.4 s without caves), p99 16.8 ms.
+- The GPU cave code is compiled out while the GPU rings carve none: present but unused it cost ~40%
+  of the sector pass (registers).
+
 ## 2026-12-10: Phase 2: terrain editing (dig, place, paint, save / load)
 
 Plan: [EditPlan.md](EditPlan.md), steps 1-3 done, step 4 measured. Scene: `scenes/rings.tscn`.

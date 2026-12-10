@@ -39,6 +39,7 @@ shared uint s_bop_raw[BRICK_OPS];
 shared uint s_bops[BRICK_OPS];
 shared uint s_nbops;
 shared uint s_kind[64], s_kval[64], s_cflags[64];  // each brick's classification, made in parallel
+#if TG_CAVE_MAX_LEVEL > 0  // compiled out while the GPU rings carve no caves (register pressure)
 // The cave noises' lattice corners over the whole sector (terrain_gen.glslinc caves), hashed once by
 // all threads: brick bounds and per-voxel noise read them. Noise k: tunnels 210, 211, chambers 200, 201.
 #define CAVE_CORNERS 300
@@ -152,6 +153,7 @@ bool cv_cave(uint flags, ivec3 p, int depth) {
 	}
 	return (2 * cv_at(2, p) + cv_at(3, p)) / 3 > TG_CHAMBER_THRESHOLD;
 }
+#endif
 shared uint s_bkind, s_bval;  // this brick after encoding: 0 empty, 1 uniform, 2 stored, 3 overflow
 shared uvec2 s_stored, s_leaf_mask, s_fill_mask;
 shared uint s_leaf_base, s_data_base, s_header_bytes, s_words;
@@ -300,6 +302,7 @@ void main() {
 	}
 
 	// The cave noises' corners over the sector (levels that carve caves only).
+#if TG_CAVE_MAX_LEVEL > 0
 	const bool cave_level = level <= TG_CAVE_MAX_LEVEL;
 	if (cave_level) {
 		const ivec3 slo = ivec3(col.x, sy, col.y) * (64 * s) + ivec3(s >> 1);
@@ -323,6 +326,9 @@ void main() {
 		}
 		barrier();
 	}
+#else
+	const bool cave_level = false;
+#endif
 	// Classify the 64 bricks, one thread each (cave bounds from the shared corners). The flags only
 	// need to be conservative: they choose which voxels are tested, not what a voxel's value is.
 	if (t < 64u) {
@@ -330,7 +336,11 @@ void main() {
 		const uint cb = column_scratch(col, bcol);
 		const int kbx = col.x * 4 + int(t & 3u), kby = sy * 4 + int((t >> 2u) & 3u), kbz = col.y * 4 + int(t >> 4u);
 		const int khmin = gen_scratch[cb + 324u], khmax = gen_scratch[cb + 325u];
+#if TG_CAVE_MAX_LEVEL > 0
 		const uint kf = cave_level ? cv_flags(level, kbx, kby, kbz, khmin, khmax) : 0u;
+#else
+		const uint kf = 0u;
+#endif
 		uint ku;
 		s_kind[t] = tg_classify_flags(pc.seed, level, kbx, kby, kbz, khmin, khmax, kf, ku);
 		s_kval[t] = ku;
@@ -405,12 +415,14 @@ void main() {
 				const int slope = max(max(abs(s_hs[(z + 1) * 18 + (x + 2)] - h), abs(s_hs[(z + 1) * 18 + x] - h)),
 						max(abs(s_hs[(z + 2) * 18 + (x + 1)] - h), abs(s_hs[z * 18 + (x + 1)] - h)));
 				v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope, 0u) : (kind == 1u ? u : 0u);
+#if TG_CAVE_MAX_LEVEL > 0
 				if (cflags != 0u && kind == 2u && v[i] != 0u) {
 					const int hs2 = s >> 1, ylo = (by * 16 + y) * s;
 					if (cv_cave(cflags, ivec3((bx * 16 + x) * s + hs2, ylo + hs2, (bz * 16 + z) * s + hs2), h - (ylo + hs2))) {
 						v[i] = 0u;
 					}
 				}
+#endif
 				if (edited) {
 					const ivec3 at = ivec3(bx * 16 + x, by * 16 + y, bz * 16 + z);
 					// More ops than BRICK_OPS on one brick: the sector's whole list (slow, still exact).

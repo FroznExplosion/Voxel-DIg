@@ -9,12 +9,12 @@ extends "res://tools/probes/probe.gd"
 ## Bricks per level 0..7: the surface brick of random columns (mixed: every branch of value_for,
 ## grass, dry grass, cliff, dirt, strata, snow on mountains), the bricks just above and below it,
 ## a deep uniform one, and columns far out (+-100 km, negative coordinates: floor division and
-## arithmetic shifts). Levels 0 and 1 add bricks in the cave band (4-40 m under the surface): a
+## arithmetic shifts). Level 0 adds bricks in the cave band (4-40 m under the surface): a
 ## deep brick that comes out mixed has a cave in it (Docs/CavePlan.md), and some must.
 
 const SEEDS := [7, 1234567]
 const PER_LEVEL := 24
-const CAVE_BRICKS := 96  ## per cave level (0 and 1)
+const CAVE_BRICKS := 192  ## level 0 (the levels that carve caves)
 
 var rd: RenderingDevice
 
@@ -52,7 +52,7 @@ func _run() -> void:
 						first = "level %d brick (%d, %d, %d) voxel %d: gpu %x cpu %x" % [b[3], b[0], b[1], b[2], v, g, cpu[v]]
 			var kind: String = "empty" if distinct.size() == 1 and distinct.has(0) else ("uniform" if distinct.size() == 1 else "mixed")
 			kinds[kind] += 1
-			if i >= bricks.size() / 4 - 2 * CAVE_BRICKS and kind == "mixed" and distinct.has(0):
+			if i >= bricks.size() / 4 - CAVE_BRICKS and kind == "mixed" and distinct.has(0):
 				cave_bricks += 1
 			bad += n
 			bad_bricks += 1 if n > 0 else 0
@@ -64,7 +64,7 @@ func _run() -> void:
 		check("seed %d: every voxel equal to the CPU generator's" % seed, bad == 0, "%d voxels in %d bricks differ" % [bad, bad_bricks])
 		# The set must exercise mixed bricks (the generator's branches), not only empty ones.
 		check("seed %d: the bricks include mixed ones at every level" % seed, kinds.mixed >= 8 * 8, "%d mixed" % kinds.mixed)
-		note("seed %d: %d of %d cave-band bricks hold a cave" % [seed, cave_bricks, 2 * CAVE_BRICKS])
+		note("seed %d: %d of %d cave-band bricks hold a cave" % [seed, cave_bricks, CAVE_BRICKS])
 		check("seed %d: caves are generated (and compared)" % seed, cave_bricks >= 5, "%d" % cave_bricks)
 	rd.free_rid(pipe)
 	rd.free_rid(shader)
@@ -89,7 +89,7 @@ func _pick_bricks(seed: int) -> PackedInt32Array:
 			var dys := [0, 1, -1] if k % 6 != 5 else [0, -40]
 			for dy in dys:
 				out.append_array([bx, by + dy, bz, level])
-	for level in 2:
+	for level in 1:
 		var s := 1 << level
 		for k in CAVE_BRICKS:
 			var span := int(2000 / 0.05) / (16 * s)
