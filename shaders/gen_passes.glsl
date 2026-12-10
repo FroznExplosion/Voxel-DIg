@@ -64,7 +64,19 @@ void heights_pass() {
 		const int s = 1 << level;
 		const int top = tg_fdiv(s_hmax - tg_solid_threshold(s), s) + 1;
 		const int lo = job.w * 64, hi = (job.w + 16) * 64;
-		const int cell = top <= lo ? (-0x7FFFFFFF - 1) : min(top, hi);
+		int top_e = top;
+		if (pc.op_lists != 0u) {
+			// Placed voxels (fill ops over this column) may stand above the generated ground.
+			const uint nf = gen_oplist[0];
+			for (uint k = 0u; k < nf; k++) {
+				ivec3 ol, oh;
+				eop_bounds_at(gen_oplist[1u + k], level, ol, oh);
+				if (ol.x < bx * 16 + 16 && oh.x > bx * 16 && ol.z < bz * 16 + 16 && oh.z > bz * 16) {
+					top_e = max(top_e, oh.y);
+				}
+			}
+		}
+		const int cell = top_e <= lo ? (-0x7FFFFFFF - 1) : min(top_e, hi);
 		heights[uint(level) * HEIGHTS_PER_RING + uint(bx & 63) + 64u * uint(bz & 63)] = uint(cell);
 	}
 }

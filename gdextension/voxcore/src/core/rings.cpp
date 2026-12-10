@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <unordered_set>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -88,6 +89,15 @@ namespace {
 inline int32_t floor_div64(double v, int64_t size) {
 	return int32_t(std::floor(v / double(size)));
 }
+inline uint64_t gpu_sector_key(const GpuSectorJob &j) {  // the absolute sector (ring, x, y, z)
+	return (uint64_t(uint32_t(j.ring)) << 60) | (uint64_t(uint32_t(j.sx) & 0xFFFFFu) << 40) | (uint64_t(uint32_t(j.sy) & 0xFFFFFu) << 20) |
+			uint64_t(uint32_t(j.sz) & 0xFFFFFu);
+}
+
+inline uint64_t gpu_job_key(const GpuSectorJob &j) {  // the GPU slot it writes
+	return (uint64_t(uint32_t(j.ring)) << 32) | uint64_t(uint32_t(j.sx & 15) + 16u * (uint32_t(j.sy & 15) + 16u * uint32_t(j.sz & 15)));
+}
+
 inline uint32_t ring_slot(int32_t x, int32_t y, int32_t z) {
 	return uint32_t(x & 15) + 16u * (uint32_t(y & 15) + 16u * uint32_t(z & 15));
 }
@@ -226,22 +236,33 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 		}
 		return;
 	}
-	pool_->push(level, [this, ring, level, move_id, sx, sz, y_lo, y_hi]() {
+	std::shared_ptr<const EditList> ops = edits_.snapshot();
+	const size_t ops_seen = edits_.size();
+	pool_->push(level, [this, ring, level, move_id, sx, sz, y_lo, y_hi, ops, ops_seen]() {
 		const auto t0 = std::chrono::steady_clock::now();
 		const std::shared_ptr<const ColumnHeights> ch = column_heights(ring, sx, sz);
 		const TerrainGen::BrickColumn *cols = ch->cols;
 		const int32_t hmax = ch->hmax;
 		std::unique_ptr<Value[]> dense(new Value[BRICK_VOXELS]);
 		std::vector<std::unique_ptr<Build>> out;
+		std::vector<uint32_t> which;
 		for (int32_t sy = y_lo; sy < y_hi; ++sy) {
 			auto b = std::make_unique<Build>();
 			b->ring = ring;
 			b->move_id = move_id;
+			b->ops_seen = ops_seen;
 			b->sector[0] = sx;
 			b->sector[1] = sy;
 			b->sector[2] = sz;
+			// Edit ops touching this sector (Docs/EditPlan.md): applied brick by brick below.
+			which.clear();
+			if (ops) {
+				const int32_t lo[3] = { sx * SECTOR_VOX, sy * SECTOR_VOX, sz * SECTOR_VOX };
+				const int32_t hi[3] = { lo[0] + SECTOR_VOX, lo[1] + SECTOR_VOX, lo[2] + SECTOR_VOX };
+				ops_touching(*ops, 0, level, lo, hi, which);
+			}
 			const int64_t sector_bottom = int64_t(sy) * (int64_t(SECTOR_VOX) << level);
-			if (sector_bottom > hmax) {
+			if (sector_bottom > hmax && which.empty()) {
 				std::fill(std::begin(b->build.kinds), std::end(b->build.kinds), NodeKind::Empty);
 				std::fill(std::begin(b->build.refs), std::end(b->build.refs), 0u);
 			} else {
@@ -250,7 +271,28 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 					const TerrainGen::BrickColumn &col = cols[lz * 4 + lx];
 					Value u = 0;
 					NodeKind k = gen_.classify_brick(col, sy * 4 + ly, u);
-					if (k == NodeKind::Mixed) {
+					bool edited = false;
+					if (!which.empty()) {
+						const int32_t origin[3] = { (sx * 4 + lx) * BRICK_VOX, (sy * 4 + ly) * BRICK_VOX, (sz * 4 + lz) * BRICK_VOX };
+						const int32_t ohi[3] = { origin[0] + BRICK_VOX, origin[1] + BRICK_VOX, origin[2] + BRICK_VOX };
+						for (uint32_t i : which) {
+							edited = edited || (*ops)[i].touches(level, origin, ohi);
+						}
+						if (edited) {
+							if (k == NodeKind::Mixed) {
+								gen_.fill_brick(col, sy * 4 + ly, dense.get());
+							} else {
+								std::fill(dense.get(), dense.get() + BRICK_VOXELS, k == NodeKind::Uniform ? u : Value(0));
+							}
+							apply_ops_brick(*ops, which, level, origin, dense.get());
+							b->build.bricks.emplace_back();
+							k = encode_brick(dense.get(), b->build.bricks.back(), u);
+							if (k != NodeKind::Mixed) {
+								b->build.bricks.pop_back();
+							}
+						}
+					}
+					if (k == NodeKind::Mixed && !edited) {
 						gen_.fill_brick(col, sy * 4 + ly, dense.get());
 						b->build.bricks.emplace_back();
 						k = encode_brick(dense.get(), b->build.bricks.back(), u);
@@ -324,6 +366,17 @@ int RingSet::poll(double budget_ms) {
 		Ring &r = *rings_[b.ring];
 		if (b.move_id == r.move_id) {
 			r.world->commit_sector(ring_slot(b.sector[0], b.sector[1], b.sector[2]), b.build);
+			if (b.ops_seen < edits_.size()) {
+				// Ops made while it was being built.
+				const std::shared_ptr<const EditList> ops = edits_.snapshot();
+				const int32_t lo[3] = { b.sector[0] * SECTOR_VOX, b.sector[1] * SECTOR_VOX, b.sector[2] * SECTOR_VOX };
+				const int32_t hi[3] = { lo[0] + SECTOR_VOX, lo[1] + SECTOR_VOX, lo[2] + SECTOR_VOX };
+				std::vector<uint32_t> which;
+				ops_touching(*ops, b.ops_seen, r.level, lo, hi, which);
+				if (!which.empty()) {
+					apply_edits_in_place(r, b.sector, *ops, which);
+				}
+			}
 			if (track_commits_ && b.ring == 0) {
 				committed_ring0_.push_back(b.sector);
 			}
@@ -339,6 +392,132 @@ int RingSet::poll(double budget_ms) {
 		}
 	}
 	return n;
+}
+
+int RingSet::apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList &ops, const std::vector<uint32_t> &which) {
+	const uint32_t slot = ring_slot(sector[0], sector[1], sector[2]);
+	Value dense[BRICK_VOXELS];
+	int changed = 0;
+	for (int bi = 0; bi < 64; ++bi) {
+		const int lx = bi & 3, ly = (bi >> 2) & 3, lz = bi >> 4;
+		const int32_t origin[3] = { (sector[0] * 4 + lx) * BRICK_VOX, (sector[1] * 4 + ly) * BRICK_VOX, (sector[2] * 4 + lz) * BRICK_VOX };
+		const int32_t hi[3] = { origin[0] + BRICK_VOX, origin[1] + BRICK_VOX, origin[2] + BRICK_VOX };
+		bool touched = false;
+		for (uint32_t i : which) {
+			touched = touched || ops[i].touches(r.level, origin, hi);
+		}
+		if (!touched) {
+			continue;
+		}
+		r.world->read_brick(slot, bi, dense);
+		apply_ops_brick(ops, which, r.level, origin, dense);
+		r.world->write_brick(slot, bi, dense);
+		changed++;
+	}
+	return changed;
+}
+
+double RingSet::add_edit(const EditOp &op) {
+	const auto t0 = std::chrono::steady_clock::now();
+	edits_.append(op);
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	const std::vector<uint32_t> which = { uint32_t(ops->size() - 1) };
+	for (auto &rp : rings_) {
+		Ring &r = *rp;
+		if (!r.started) {
+			continue;
+		}
+		int32_t lo[3], hi[3];
+		op.bounds_at(r.level, lo, hi);
+		IVec3s slo, shi;
+		bool empty = false;
+		for (int a = 0; a < 3; ++a) {
+			slo[a] = std::max(int32_t(lo[a] >> 6), r.storage_lo[a]);
+			shi[a] = std::min(int32_t(((hi[a] - 1) >> 6) + 1), r.storage_lo[a] + RING_SECTORS);
+			empty = empty || slo[a] >= shi[a];
+		}
+		if (empty) {
+			continue;
+		}
+		if (r.level >= gpu_from_) {
+			// GPU rings regenerate the sectors it touches, with every op so far (EditPlan step 2).
+			// A sector of a slab still queued gets it anyway: its op list is made when it is sent.
+			for (int32_t z = slo[2]; z < shi[2]; ++z) {
+				for (int32_t y = slo[1]; y < shi[1]; ++y) {
+					for (int32_t x = slo[0]; x < shi[0]; ++x) {
+						const GpuSectorJob j{ r.level, x, y, z, r.storage_lo[1], true };
+						// Already queued for an earlier op: that job will carry this op too.
+						if (gpu_edit_pending_.insert(gpu_sector_key(j)).second) {
+							gpu_queue_.push_back(j);
+						}
+					}
+				}
+			}
+			continue;
+		}
+		for (int32_t z = slo[2]; z < shi[2]; ++z) {
+			for (int32_t y = slo[1]; y < shi[1]; ++y) {
+				for (int32_t x = slo[0]; x < shi[0]; ++x) {
+					IVec3s s;
+					s[0] = x;
+					s[1] = y;
+					s[2] = z;
+					if (apply_edits_in_place(r, s, *ops, which) > 0 && track_commits_ && r.level == 0) {
+						committed_ring0_.push_back(s);
+					}
+				}
+			}
+		}
+	}
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+bool RingSet::raycast(const double origin[3], const double dir[3], double max_dist, int32_t hit[3], int32_t before[3]) const {
+	if (rings_.empty()) {
+		return false;
+	}
+	const Ring &r = *rings_[0];
+	const double len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+	if (len <= 0.0) {
+		return false;
+	}
+	double d[3], t_max[3], t_delta[3];
+	int32_t v[3], step[3];
+	for (int a = 0; a < 3; ++a) {
+		d[a] = dir[a] / len;
+		v[a] = int32_t(std::floor(origin[a]));
+		step[a] = d[a] > 0 ? 1 : -1;
+		t_delta[a] = d[a] != 0.0 ? std::abs(1.0 / d[a]) : 1e30;
+		const double edge = d[a] > 0 ? double(v[a] + 1) - origin[a] : origin[a] - double(v[a]);
+		t_max[a] = d[a] != 0.0 ? edge * t_delta[a] : 1e30;
+	}
+	int32_t prev[3] = { v[0], v[1], v[2] };
+	double t = 0.0;
+	while (t <= max_dist) {
+		bool inside = true;
+		for (int a = 0; a < 3; ++a) {
+			const int32_t s = v[a] >> 6;
+			inside = inside && s >= r.render_lo[a] && s < r.render_hi[a];
+		}
+		if (!inside) {
+			return false;  // left ring 0's window: nothing editable past it
+		}
+		if (r.world->get(v[0] & 1023, v[1] & 1023, v[2] & 1023) != 0) {
+			for (int a = 0; a < 3; ++a) {
+				hit[a] = v[a];
+				before[a] = prev[a];
+			}
+			return true;
+		}
+		for (int a = 0; a < 3; ++a) {
+			prev[a] = v[a];
+		}
+		const int a = t_max[0] < t_max[1] ? (t_max[0] < t_max[2] ? 0 : 2) : (t_max[1] < t_max[2] ? 1 : 2);
+		v[a] += step[a];
+		t = t_max[a];
+		t_max[a] += t_delta[a];
+	}
+	return false;
 }
 
 bool RingSet::sector_occupancy(int r, const IVec3s &sector, SectorOccupancy &out) const {
@@ -366,10 +545,34 @@ void RingSet::after_pack(int ring) {
 }
 
 void RingSet::take_gpu_jobs(size_t max, std::vector<GpuSectorJob> &out) {
+	// A slot may be queued more than once (a move's slab, then edit ops touching it): two copies in
+	// one frame would generate the same slot concurrently and free its pages twice. One copy is
+	// enough: its op list is made when it is sent, with every op so far.
+	std::unordered_set<uint64_t> seen;
+	for (const GpuSectorJob &j : out) {
+		seen.insert(gpu_job_key(j));
+	}
 	while (max > 0 && gpu_head_ < gpu_queue_.size()) {
 		const GpuSectorJob &j = gpu_queue_[gpu_head_++];
-		rings_[j.ring]->jobs_left--;
-		committed_++;
+		if (j.edit) {
+			gpu_edit_pending_.erase(gpu_sector_key(j));
+		}
+		if (!j.edit) {
+			rings_[j.ring]->jobs_left--;
+			committed_++;
+		}
+		if (j.edit) {
+			// Queued for an op before a move took its slot for another sector: that one is generated
+			// with every op anyway.
+			const Ring &r = *rings_[j.ring];
+			if (j.sx < r.storage_lo[0] || j.sx >= r.storage_lo[0] + RING_SECTORS || j.sy < r.storage_lo[1] ||
+					j.sy >= r.storage_lo[1] + RING_SECTORS || j.sz < r.storage_lo[2] || j.sz >= r.storage_lo[2] + RING_SECTORS) {
+				continue;
+			}
+		}
+		if (!seen.insert(gpu_job_key(j)).second) {
+			continue;
+		}
 		out.push_back(j);
 		--max;
 	}

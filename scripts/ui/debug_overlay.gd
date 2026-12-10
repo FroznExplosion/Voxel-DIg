@@ -96,6 +96,8 @@ func text() -> String:
 					r.gen_leaf_pages_free, r.gen_payload_pages_free, r.gen_overflow_bricks + r.gen_overflow_sectors])
 		else:
 			lines.append("terrain generation: CPU (all rings)   [F7]")
+	if "edit_tool" in scene and scene.edit_tool != null:
+		lines.append(scene.edit_tool.status())
 	if "player" in scene and scene.player != null:
 		var pl: PlayerController = scene.player
 		var ps: Dictionary = scene.physics.get_frame_stats()

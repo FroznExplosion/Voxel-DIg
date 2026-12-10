@@ -33,6 +33,11 @@ shared uint s_ref[64];     // per brick: NONE (empty), UNIFORM_FLAG | value, or 
 shared uint s_pcount, s_pal_over;
 shared uint s_lm0, s_lm1, s_fm0, s_fm1, s_sm0, s_sm1;  // leaf / fill / sector masks, built with atomics
 shared uint s_notsame, s_best, s_nbytes;
+// The ops touching the current brick, in log order (collected per brick from the sector's list).
+#define BRICK_OPS 256u
+shared uint s_bop_raw[BRICK_OPS];
+shared uint s_bops[BRICK_OPS];
+shared uint s_nbops;
 shared uint s_bkind, s_bval;  // this brick after encoding: 0 empty, 1 uniform, 2 stored, 3 overflow
 shared uvec2 s_stored, s_leaf_mask, s_fill_mask;
 shared uint s_leaf_base, s_data_base, s_header_bytes, s_words;
@@ -148,6 +153,9 @@ void main() {
 	const int level = col.z;
 	const int s = 1 << level;
 	const uint list = slot_list(slot);
+	// Edit ops touching this sector (EditPlan step 2): gen_oplist[ol] = count, then the indices.
+	const uint ol = (pc.op_lists != 0u && job.w > 0) ? uint(job.w - 1) : 0u;
+	const uint n_ops = (pc.op_lists != 0u && job.w > 0) ? gen_oplist[ol] : 0u;
 
 	if (t == 0u) {
 		s_bpage = NONE;
@@ -169,7 +177,7 @@ void main() {
 	}
 	barrier();
 	// Above every column of the sector: all air (as RingSet::schedule_column).
-	if (int64_t(sy) * int64_t(64 * s) > int64_t(s_colmax)) {
+	if (n_ops == 0u && int64_t(sy) * int64_t(64 * s) > int64_t(s_colmax)) {
 		if (t == 0u) {
 			sectors[slot] = uvec4(0u);
 			atomicAdd(gen_state[H_SECTORS_MADE], 1u);
@@ -189,7 +197,38 @@ void main() {
 			const int by = sy * 4 + int(ly);
 			uint u;
 			const uint kind = tg_classify(pc.seed, level, bx, by, bz, hmin, hmax, u);
-			if (kind != 2u) {
+			// This brick's ops: collected in parallel, then put back in log order (rank by index).
+			uint nb = 0u;
+			if (n_ops > 0u) {
+				barrier();
+				if (t == 0u) {
+					s_nbops = 0u;
+				}
+				barrier();
+				const ivec3 blo = ivec3(bx, by, bz) * 16;
+				for (uint k = t; k < n_ops; k += 256u) {
+					const uint oi = gen_oplist[ol + 1u + k];
+					if (eop_touches(oi, level, blo, blo + ivec3(16))) {
+						const uint at = atomicAdd(s_nbops, 1u);
+						if (at < BRICK_OPS) {
+							s_bop_raw[at] = oi;
+						}
+					}
+				}
+				barrier();
+				nb = s_nbops;
+				if (nb <= BRICK_OPS && t < nb) {
+					const uint mine = s_bop_raw[t];
+					uint rank = 0u;
+					for (uint k = 0u; k < nb; k++) {
+						rank += s_bop_raw[k] < mine ? 1u : 0u;
+					}
+					s_bops[rank] = mine;
+				}
+				barrier();
+			}
+			const bool edited = nb > 0u;
+			if (kind != 2u && !edited) {
 				if (t == 0u) {
 					s_ref[bi] = kind == 0u ? NONE : (UNIFORM_FLAG | u);
 				}
@@ -213,7 +252,19 @@ void main() {
 				const int h = s_hs[(z + 1) * 18 + (x + 1)];
 				const int slope = max(max(abs(s_hs[(z + 1) * 18 + (x + 2)] - h), abs(s_hs[(z + 1) * 18 + x] - h)),
 						max(abs(s_hs[(z + 2) * 18 + (x + 1)] - h), abs(s_hs[z * 18 + (x + 1)] - h)));
-				v[i] = tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope);
+				v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope) : (kind == 1u ? u : 0u);
+				if (edited) {
+					const ivec3 at = ivec3(bx * 16 + x, by * 16 + y, bz * 16 + z);
+					// More ops than BRICK_OPS on one brick: the sector's whole list (slow, still exact).
+					const bool own = nb <= BRICK_OPS;
+					const uint cnt = own ? nb : n_ops;
+					for (uint k = 0u; k < cnt; k++) {
+						const uint oi = own ? s_bops[k] : gen_oplist[ol + 1u + k];
+						if (eop_contains(oi, level, at)) {
+							v[i] = eop_apply(oi, v[i]);
+						}
+					}
+				}
 				if (v[i] != 0u) {
 					part |= 1u << i;
 					if (first == 0u) {

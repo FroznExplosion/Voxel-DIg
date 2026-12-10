@@ -10,6 +10,8 @@ extends "res://tools/probes/probe.gd"
 ##     follow the camera and the content still matches;
 ##   - no page ran out (no magenta bricks), and how many pages the terrain takes;
 ##   - GPU ms of the generation passes per frame (indicative: a probe, not a timing run);
+##   - edit ops (carve, fill, paint; Docs/EditPlan.md step 2): GPU rings regenerate the sectors an op
+##     touches and apply it, so every ring, around every op, holds the generator plus the ops;
 ##   - the terrain_gen setting switched while running (RingScene._switch_generation): a new ring set
 ##     given to the same renderer, all-CPU and then GPU again. The renderer reallocates its pools
 ##     for the new layout, every ring matches the generator again, and collision is rebuilt from
@@ -86,8 +88,73 @@ func _run() -> void:
 	check("no page ran out (no magenta bricks or sectors)", st.gen_overflow_bricks == 0 and st.gen_overflow_sectors == 0,
 			"%d bricks, %d sectors" % [st.gen_overflow_bricks, st.gen_overflow_sectors])
 	check("the CPU part of the pools did not overflow", rs.gpu_overflows == 0, str(rs.gpu_overflows))
+	await _edits(p)
 	await _switch(p)
 
+
+func _edits(p: Vector3) -> void:
+	var g := rings.terrain_height(p.x, p.z)
+	var rock := VoxelRings.make_value(Color(0.55, 0.5, 0.45), 3)
+	var red := VoxelRings.make_value(Color(0.9, 0.1, 0.1), 3)
+	var c1 := Vector3(p.x, g, p.z)
+	var c2 := c1 + Vector3(5.0, 3.0, 0.0)
+	var c3 := c1 + Vector3(-60.0, 0.0, 40.0)
+	c3.y = rings.terrain_height(c3.x, c3.z)
+	var c4 := c1 + Vector3(0.0, 25.0, 30.0)  # a floating ball: the heights pyramid must rise for it
+	var ops := [[c1, 2.0], [c2, 1.5], [c3, 14.0], [c4, 6.0]]
+	rings.edit_sphere(c1, 2.0, 0, 0)
+	rings.edit_sphere(c2, 1.5, 1, rock)
+	rings.edit_sphere(c3, 14.0, 0, 0)
+	rings.edit_sphere(c4, 6.0, 1, rock)
+	rings.edit_box(c1 - Vector3(4, 3, 1), c1 + Vector3(4, 0.5, 1), 2, red)
+	ops.append([c1, 4.5])
+	if not check("edits: rings settle", await _settle(p, "edits")):
+		return
+	# Samples in and around each op, in every ring whose window holds them.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 17
+	var pts := PackedInt32Array()
+	var want := PackedInt32Array()
+	var vs := rings.get_voxel_size()
+	for ring in RINGS:
+		var s := 1 << ring
+		var w: Dictionary = rings.debug_window(ring)
+		var wlo: Vector3i = w.lo * 64
+		var whi: Vector3i = w.hi * 64
+		for op in ops:
+			var lo := Vector3i(((op[0] - Vector3.ONE * (op[1] + 0.3)) / (vs * s)).floor())
+			var hi := Vector3i(((op[0] + Vector3.ONE * (op[1] + 0.3)) / (vs * s)).ceil())
+			for i in 120:
+				var q := Vector3i(rng.randi_range(lo.x, hi.x), rng.randi_range(lo.y, hi.y), rng.randi_range(lo.z, hi.z))
+				if q.x < wlo.x or q.y < wlo.y or q.z < wlo.z or q.x >= whi.x or q.y >= whi.y or q.z >= whi.z:
+					continue
+				pts.append_array([q.x, q.y, q.z, ring])
+				want.append(rings.expected_voxel(ring, q))
+	renderer.request_samples(pts)
+	var got := PackedInt32Array()
+	for i in 120:
+		await _frames(p, 1)
+		got = renderer.get_samples()
+		if got.size() > 0:
+			break
+	if not check("edits: samples read back", got.size() == want.size(), "%d of %d" % [got.size(), want.size()]):
+		return
+	var bad := [0, 0]
+	var edited := 0
+	var shown := 0
+	for i in want.size():
+		var ring := pts[4 * i + 3]
+		if want[i] != VoxCore.gen_voxel(SEED, ring, pts[4 * i], pts[4 * i + 1], pts[4 * i + 2]):
+			edited += 1
+		if got[i] != want[i]:
+			bad[0 if ring == 0 else 1] += 1
+			if shown < 6:
+				shown += 1
+				note("ring %d at (%d, %d, %d): GPU %x, expected %x" % [ring, pts[4 * i], pts[4 * i + 1], pts[4 * i + 2], got[i], want[i]])
+	note("edits: %d samples, %d edited" % [want.size(), edited])
+	check("edits: ring 0 (CPU) holds generator + ops", bad[0] == 0, "%d differ" % bad[0])
+	check("edits: rings 1-%d (GPU) hold generator + ops" % (RINGS - 1), bad[1] == 0 and edited > 0, "%d differ, %d edited" % [bad[1], edited])
+	_pages(renderer.get_stats())
 
 func _switch(p: Vector3) -> void:
 	for gpu in [false, true]:
@@ -163,7 +230,7 @@ func _check_contents(pos: Vector3, label: String) -> void:
 				var h := VoxCore.gen_height(SEED, x * s + s / 2, z * s + s / 2, ring)
 				y = clampi(h / s + rng.randi_range(-6, 3), lo.y, hi.y - 1)
 			pts.append_array([x, y, z, ring])
-			want.append(VoxCore.gen_voxel(SEED, ring, x, y, z))
+			want.append(rings.expected_voxel(ring, Vector3i(x, y, z)))
 	renderer.request_samples(pts)
 	var got := PackedInt32Array()
 	for i in 120:

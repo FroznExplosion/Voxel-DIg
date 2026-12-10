@@ -87,7 +87,7 @@ struct GenPush {
 	uint32_t seed, n_col, n_sec, ring_mask;
 	uint32_t slot_base, refs_base, bricks_base, leaves_base;
 	uint32_t payload_base, brick_pages, leaf_pages, payload_pages;
-	uint32_t slots, mode, pad1, pad2;
+	uint32_t slots, mode, op_lists, pad2;  // op_lists: 1 when the chunk has BUF_GEN_OPLIST lists
 };
 static_assert(sizeof(GenPush) == 64, "push constant layout");
 
@@ -525,12 +525,22 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	p.leaf_pages = g.leaf_pages;
 	p.payload_pages = g.payload_pages;
 	p.slots = g.slots;
+	p.op_lists = 0;
+	if (!c.op_list.empty() && c.op_list.size() <= vox::GEN_OPLIST_MAX) {
+		PackedByteArray lists;
+		lists.resize(int64_t(c.op_list.size() * 4));
+		std::memcpy(lists.ptrw(), c.op_list.data(), c.op_list.size() * 4);
+		rd_->buffer_update(bufs_[vox::BUF_GEN_OPLIST], 0, uint32_t(lists.size()), lists);
+		p.op_lists = 1;
+	}
 
 	auto sets = [&](const RID &shader, RID &set0, RID &set1) {
 		TypedArray<Ref<RDUniform>> u0;
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 0, bufs_[vox::BUF_GEN_STATE]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 1, bufs_[vox::BUF_GEN_JOBS]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 2, bufs_[vox::BUF_GEN_SCRATCH]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 3, bufs_[vox::BUF_GEN_OPS]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 4, bufs_[vox::BUF_GEN_OPLIST]));
 		TypedArray<Ref<RDUniform>> u1;
 		for (int b = 0; b <= vox::BUF_HEIGHTS; ++b) {
 			u1.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
