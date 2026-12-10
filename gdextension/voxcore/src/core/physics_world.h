@@ -65,6 +65,9 @@ public:
 	void update(const OccupancySource &src, double budget_ms);
 	// Every sector overlapping [lo, hi] has its collision (a body, or known to be empty).
 	bool ready(const double lo[3], const double hi[3]) const;
+	// Every sector overlapping [lo, hi] has current collision: built, and not rebuilding after an edit
+	// (a detached island waits for this, so it never starts inside the collision it was cut from).
+	bool fresh(const double lo[3], const double hi[3]) const;
 
 	struct Stats {
 		int sectors = 0;          // entries kept

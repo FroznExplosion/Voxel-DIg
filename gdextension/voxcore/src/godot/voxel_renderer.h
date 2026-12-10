@@ -57,6 +57,10 @@ public:
 	int get_march_flags() const { return march_flags_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
 	float get_lod_distance() const { return lod_distance_; }
+	// The GPU sector pass: true = per-brick (gen_bricks.glsl), false = one workgroup per sector
+	// (gen_sectors.glsl, the old pass, kept for A/B timing).
+	void set_gen_bricks(bool v) { gen_bricks_ = v; }
+	bool get_gen_bricks() const { return gen_bricks_; }
 	void set_gather_stats(bool v) { gather_stats_ = v; }
 	bool get_gather_stats() const { return gather_stats_; }
 	void set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground);
@@ -103,7 +107,8 @@ private:
 	int64_t comp_fb_format_ = -1;
 	RID bufs_[vox::BUF_ALL];
 	// GPU terrain generation (Docs/GpuGenPlan.md step 3).
-	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_;
+	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_, gen_bricks_shader_, gen_bricks_pipeline_;
+	bool gen_bricks_ = true;
 	RID gen_state_read_buf_;
 	bool gen_stats_in_flight_ = false;
 	uint32_t gen_seed_ = 0;

@@ -76,6 +76,13 @@ public:
 	void set_islands_enabled(bool on) { islands_enabled_ = on; }
 	bool get_islands_enabled() const { return islands_enabled_; }
 	Array take_detached();
+	// C++ (VoxelPhysics): the pieces themselves, to become bodies.
+	void take_detached_raw(std::vector<vox::RingSet::Detached> &out) {
+		for (auto &d : detached_) {
+			out.push_back(std::move(d));
+		}
+		detached_.clear();
+	}
 	Dictionary get_island_stats() const;
 	// A voxel value: colour (RGB565) and material id.
 	static int make_value(Color color, int material);

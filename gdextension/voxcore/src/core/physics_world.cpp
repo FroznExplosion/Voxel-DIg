@@ -13,6 +13,7 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
+#include "core/physics_impl.h"
 #include "core/physics_layers.h"
 #include "core/physics_smoke.h"
 
@@ -37,15 +38,6 @@ inline int32_t sector_of(double m) { return int32_t(std::floor(m / SECTOR_M)); }
 
 // ---------------------------------------------------------------------------------------------
 // PhysicsWorld
-
-struct PhysicsWorld::Impl {
-	BPLayerInterfaceImpl bp_layers;
-	ObjectVsBroadPhaseLayerFilterImpl obj_vs_bp;
-	ObjectLayerPairFilterImpl obj_pairs;
-	JPH::PhysicsSystem system;
-	JPH::TempAllocatorImpl temp{ 8 * 1024 * 1024 };
-	std::unique_ptr<JPH::JobSystemThreadPool> jobs;
-};
 
 PhysicsWorld::PhysicsWorld() {
 	jolt_acquire();
@@ -283,6 +275,22 @@ bool TerrainCollision::ready(const double lo[3], const double hi[3]) const {
 				s[0] = x, s[1] = y, s[2] = z;
 				auto it = entries_.find(key(s));
 				if (it == entries_.end() || !it->second.valid) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+bool TerrainCollision::fresh(const double lo[3], const double hi[3]) const {
+	for (int32_t z = sector_of(lo[2]); z <= sector_of(hi[2]); ++z) {
+		for (int32_t y = sector_of(lo[1]); y <= sector_of(hi[1]); ++y) {
+			for (int32_t x = sector_of(lo[0]); x <= sector_of(hi[0]); ++x) {
+				IVec3s s;
+				s[0] = x, s[1] = y, s[2] = z;
+				auto it = entries_.find(key(s));
+				if (it == entries_.end() || it->second.state != Entry::BUILT) {
 					return false;
 				}
 			}

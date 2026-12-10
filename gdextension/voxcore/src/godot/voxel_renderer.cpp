@@ -134,6 +134,9 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_lod_distance", "metres"), &VoxelRenderer::set_lod_distance);
 	ClassDB::bind_method(D_METHOD("get_lod_distance"), &VoxelRenderer::get_lod_distance);
 	ClassDB::bind_method(D_METHOD("set_gather_stats", "on"), &VoxelRenderer::set_gather_stats);
+	ClassDB::bind_method(D_METHOD("set_gen_bricks", "on"), &VoxelRenderer::set_gen_bricks);
+	ClassDB::bind_method(D_METHOD("get_gen_bricks"), &VoxelRenderer::get_gen_bricks);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "gen_bricks"), "set_gen_bricks", "get_gen_bricks");
 	ClassDB::bind_method(D_METHOD("get_gather_stats"), &VoxelRenderer::get_gather_stats);
 	ClassDB::bind_method(D_METHOD("set_lighting", "sun_dir", "sun_color", "sky_color", "ground_color"), &VoxelRenderer::set_lighting);
 	ClassDB::bind_method(D_METHOD("get_stats"), &VoxelRenderer::get_stats);
@@ -156,7 +159,7 @@ void VoxelRenderer::_notification(int p_what) {
 	}
 	Array rids;
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
-				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_ }) {
+				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
@@ -347,10 +350,12 @@ bool VoxelRenderer::ensure_init() {
 	stats_buf_ = rd_->storage_buffer_create(32);  // 7 uints used
 	// GPU terrain generation and the probe sampler (optional: without them rings stay CPU-only).
 	gen_passes_shader_ = compile("res://shaders/gen_passes.glsl", "VoxelGenPasses");
-	gen_sectors_shader_ = compile("res://shaders/gen_bricks.glsl", "VoxelGenBricks");
-	if (gen_passes_shader_.is_valid() && gen_sectors_shader_.is_valid()) {
+	gen_sectors_shader_ = compile("res://shaders/gen_sectors.glsl", "VoxelGenSectors");
+	gen_bricks_shader_ = compile("res://shaders/gen_bricks.glsl", "VoxelGenBricks");
+	if (gen_passes_shader_.is_valid() && gen_sectors_shader_.is_valid() && gen_bricks_shader_.is_valid()) {
 		gen_passes_pipeline_ = rd_->compute_pipeline_create(gen_passes_shader_);
 		gen_sectors_pipeline_ = rd_->compute_pipeline_create(gen_sectors_shader_);
+		gen_bricks_pipeline_ = rd_->compute_pipeline_create(gen_bricks_shader_);
 	}
 	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
 	if (sample_shader_.is_valid()) {
@@ -554,7 +559,7 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	};
 	RID pa0, pa1, se0, se1;
 	sets(gen_passes_shader_, pa0, pa1);
-	sets(gen_sectors_shader_, se0, se1);
+	sets(gen_bricks_ ? gen_bricks_shader_ : gen_sectors_shader_, se0, se1);
 	// One compute list per pass: the render graph orders them by the buffers they share.
 	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups, int pass) {
 		if (groups == 0) {
@@ -582,9 +587,13 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
 	// Per-brick sector pass (shaders/gen_bricks.glsl): measure every brick, allocate per sector,
 	// write every stored brick. One workgroup per brick instead of a sector walking its 64.
-	dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec * 64, 2);           // measure
-	dispatch(gen_sectors_pipeline_, se0, se1, 2, c.n_sec, 6);                // allocate
-	dispatch(gen_sectors_pipeline_, se0, se1, 1, c.n_sec * 64, 7);           // write
+	if (gen_bricks_) {
+		dispatch(gen_bricks_pipeline_, se0, se1, 0, c.n_sec * 64, 2);  // measure
+		dispatch(gen_bricks_pipeline_, se0, se1, 2, c.n_sec, 6);       // allocate
+		dispatch(gen_bricks_pipeline_, se0, se1, 1, c.n_sec * 64, 7);  // write
+	} else {
+		dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec, 2);      // generate + encode, per sector
+	}
 	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1, 3);                       // settle the stacks
 	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
 }

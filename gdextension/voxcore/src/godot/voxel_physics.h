@@ -2,6 +2,7 @@
 // from ring 0's 5 cm voxels around the player, and the player's character.
 #pragma once
 
+#include "core/bodies.h"
 #include "core/physics_world.h"
 #include "godot/voxel_rings.h"
 
@@ -46,6 +47,20 @@ public:
 	float get_player_radius() const { return player_ ? player_->params().radius : 0.3f; }
 
 	Dictionary get_frame_stats() const;
+
+	// Voxel bodies (Docs/IslandPlan.md step 3): pieces the rings cut loose (VoxelRings.islands_enabled)
+	// become dynamic bodies. update() takes them and keeps terrain collision around them; step_bodies()
+	// adds the ready ones, steps the Jolt world and reads the poses. Main thread, once a frame each.
+	void step_bodies(float delta);
+	Dictionary get_body_stats() const;
+	// Bodies as {id, position (grid corner, m), rotation (Quaternion), size (voxels), voxels}.
+	Array get_bodies() const;
+	// C++ (the renderer's objects pass): this frame's bodies.
+	void objects_snapshot(std::vector<vox::ObjectView> &out) const {
+		if (bodies_) {
+			bodies_->snapshot(out);
+		}
+	}
 	// For probes: 0 = XZY (terraces), 1 = XYZ (walls).
 	void set_box_order(int order);
 
@@ -61,6 +76,8 @@ private:
 	std::unique_ptr<vox::PhysicsWorld> world_;
 	std::unique_ptr<vox::TerrainCollision> terrain_;
 	std::unique_ptr<vox::PlayerCharacter> player_;
+	std::unique_ptr<vox::BodySet> bodies_;
+	std::vector<vox::RingSet::Detached> detached_;
 	std::unique_ptr<RingSource> source_;
 	std::vector<vox::IVec3s> committed_;
 	double last_update_ms_ = 0.0;
