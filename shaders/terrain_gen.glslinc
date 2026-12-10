@@ -130,9 +130,171 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 	return tg_make_value(tg_rock_band(uint(band) % 6u), TG_ROCK);
 }
 
+// ---- Caves (as TerrainGen::cave_at / cave_possible / fill_brick; Docs/CavePlan.md) ----
+
+#define TG_CAVE_MAX_LEVEL 1
+#define TG_CAVE_DEPTH_MAX 800
+#define TG_CHAMBER_DEPTH_MIN 80
+#define TG_TUNNEL_LOG2 8
+#define TG_TUNNEL_WIDTH 1100
+#define TG_CHAMBER_LOG2_A 7
+#define TG_CHAMBER_LOG2_B 5
+#define TG_CHAMBER_THRESHOLD 50000
+
+uint tg_hash5(uint seed, int x, int y, int z, uint salt) {
+	uint h = seed * 0x9E3779B1u ^ uint(x) * 0x85EBCA77u ^ uint(y) * 0x165667B1u ^ uint(z) * 0xC2B2AE3Du ^ salt * 0x27D4EB2Fu;
+	h ^= h >> 15u;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 12u;
+	h *= 0x297A2D39u;
+	h ^= h >> 15u;
+	return h;
+}
+
+int64_t tg_smooth_weight(int v, int cell_log2) {
+	int64_t w = int64_t(v & ((1 << cell_log2) - 1));
+	w = w << (16 - cell_log2);
+	return (w * w * (int64_t(3 * 65536) - int64_t(2) * w)) >> 32;
+}
+
+int64_t tg_lerp16(int64_t a, int64_t b, int64_t w) {
+	return a + (((b - a) * w) >> 16);
+}
+
+// 3D value noise, blended along z, then y, then x (as value_noise3).
+int tg_noise3(uint seed, int x, int y, int z, int cell_log2, uint salt) {
+	const int ix = x >> cell_log2, iy = y >> cell_log2, iz = z >> cell_log2;
+	const int64_t sx = tg_smooth_weight(x, cell_log2), sy = tg_smooth_weight(y, cell_log2), sz = tg_smooth_weight(z, cell_log2);
+	int64_t f[2];
+	for (int dx = 0; dx < 2; ++dx) {
+		int64_t e[2];
+		for (int dy = 0; dy < 2; ++dy) {
+			const int64_t v0 = int64_t(tg_hash5(seed, ix + dx, iy + dy, iz, salt) & 0xFFFFu);
+			const int64_t v1 = int64_t(tg_hash5(seed, ix + dx, iy + dy, iz + 1, salt) & 0xFFFFu);
+			e[dy] = tg_lerp16(v0, v1, sz);
+		}
+		f[dx] = tg_lerp16(e[0], e[1], sy);
+	}
+	return int(tg_lerp16(f[0], f[1], sx));
+}
+
+// The range of a cave noise over a brick (as NoiseBlock::init + range): the centre voxel's value
+// plus the most the noise can change within `ext` voxels, clipped to the corners' range.
+ivec2 tg_noise3_range(uint seed, ivec3 lo, ivec3 hi, ivec3 c, int ext, int cl, uint salt) {
+	const ivec3 base = lo >> cl;
+	const ivec3 n = min(ivec3(4), (hi >> cl) + ivec3(2) - base);
+	int v[64];
+	int mn = 65535, mx = 0;
+	for (int z = 0; z < n.z; ++z) {
+		for (int y = 0; y < n.y; ++y) {
+			for (int x = 0; x < n.x; ++x) {
+				const int h = int(tg_hash5(seed, base.x + x, base.y + y, base.z + z, salt) & 0xFFFFu);
+				v[x + 4 * (y + 4 * z)] = h;
+				mn = min(mn, h);
+				mx = max(mx, h);
+			}
+		}
+	}
+	int64_t e0 = 0, e1 = 0, e2 = 0;
+	for (int z = 0; z < n.z; ++z) {
+		for (int y = 0; y < n.y; ++y) {
+			for (int x = 0; x < n.x; ++x) {
+				const int w = v[x + 4 * (y + 4 * z)];
+				if (x + 1 < n.x) {
+					e0 = max(e0, int64_t(abs(v[x + 1 + 4 * (y + 4 * z)] - w)));
+				}
+				if (y + 1 < n.y) {
+					e1 = max(e1, int64_t(abs(v[x + 4 * (y + 1 + 4 * z)] - w)));
+				}
+				if (z + 1 < n.z) {
+					e2 = max(e2, int64_t(abs(v[x + 4 * (y + 4 * (z + 1))] - w)));
+				}
+			}
+		}
+	}
+	const int64_t cell2 = int64_t(2) << cl;
+	const int64_t ex = int64_t(ext);
+	const int64_t b = int64_t(32) + (int64_t(3) * e0 * ex + cell2 - int64_t(1)) / cell2 + (int64_t(3) * e1 * ex + cell2 - int64_t(1)) / cell2 +
+			(int64_t(3) * e2 * ex + cell2 - int64_t(1)) / cell2;
+	const int64_t vc = int64_t(tg_noise3(seed, c.x, c.y, c.z, cl, salt));
+	return ivec2(int(max(int64_t(mn), vc - b)), int(min(int64_t(mx), vc + b)));
+}
+
+// Which caves brick (bx, by, bz) at `level` may hold (as cave_blocks): bit 0 tunnels, bit 1
+// chambers; 0 proves it cave-free.
+uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int hmax) {
+	if (level > TG_CAVE_MAX_LEVEL) {
+		return 0u;
+	}
+	const int s = 1 << level, hs = s >> 1;
+	const ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
+	const ivec3 hi = lo + ivec3(15 * s);
+	const int dmin = hmin - hi.y, dmax = hmax - lo.y;
+	if (dmax < 0 || dmin > TG_CAVE_DEPTH_MAX) {
+		return 0u;
+	}
+	const ivec3 c = lo + ivec3(7 * s);
+	const int ext = 8 * s;
+	uint flags = 0u;
+	ivec2 r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2, 210u);
+	if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
+		r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2, 211u);
+		if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
+			flags |= 1u;
+		}
+	}
+	if (dmax >= TG_CHAMBER_DEPTH_MIN) {
+		const ivec2 a = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_A, 200u);
+		const ivec2 b = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_B, 201u);
+		if ((2 * a.y + b.y) / 3 > TG_CHAMBER_THRESHOLD) {
+			flags |= 2u;
+		}
+	}
+	return flags;
+}
+
+// Is the voxel centre p, `depth` under its column's surface, a cave (given the brick's flags)?
+bool tg_cave_at(uint seed, uint flags, ivec3 p, int depth) {
+	if (flags == 0u || depth < 0 || depth > TG_CAVE_DEPTH_MAX) {
+		return false;
+	}
+	if ((flags & 1u) != 0u) {
+		const int a = tg_noise3(seed, p.x, p.y, p.z, TG_TUNNEL_LOG2, 210u) - 32768;
+		if (a > -TG_TUNNEL_WIDTH && a < TG_TUNNEL_WIDTH) {
+			const int b = tg_noise3(seed, p.x, p.y, p.z, TG_TUNNEL_LOG2, 211u) - 32768;
+			if (b > -TG_TUNNEL_WIDTH && b < TG_TUNNEL_WIDTH) {
+				return true;
+			}
+		}
+	}
+	if ((flags & 2u) == 0u || depth < TG_CHAMBER_DEPTH_MIN) {
+		return false;
+	}
+	const int n = (2 * tg_noise3(seed, p.x, p.y, p.z, TG_CHAMBER_LOG2_A, 200u) + tg_noise3(seed, p.x, p.y, p.z, TG_CHAMBER_LOG2_B, 201u)) / 3;
+	return n > TG_CHAMBER_THRESHOLD;
+}
+
 // Kind of brick (bx, by, bz) at `level` from its inner 16 x 16 heights' range (as classify_brick).
 // 0 empty, 1 uniform (value in `uniform_value`), 2 mixed.
-uint tg_classify(uint seed, int level, int bx, int by, int bz, int hmin, int hmax, out uint uniform_value) {
+uint tg_classify(uint seed, int level, int bx, int by, int bz, int hmin, int hmax, out uint uniform_value, out uint cave_flags) {
+	const int s = 1 << level, th = tg_solid_threshold(s);
+	const int y0 = by * 16 * s;
+	uniform_value = 0u;
+	cave_flags = 0u;
+	if (hmax < y0 + th) {
+		return 0u;
+	}
+	const int top = y0 + 16 * s;
+	cave_flags = tg_cave_flags(seed, level, bx, by, bz, hmin, hmax);
+	if (hmin >= top + th && top <= hmin - TG_DIRT_DEPTH && 2 * hmin - (2 * (top - s) + s) > 4 && cave_flags == 0u) {
+		uniform_value = tg_value_for(seed, level, bx * 16 * s, bz * 16 * s, y0, hmin, 0, false);
+		return 1u;
+	}
+	return 2u;
+}
+
+// tg_classify with the cave flags already known (a conservative superset is fine).
+uint tg_classify_flags(uint seed, int level, int bx, int by, int bz, int hmin, int hmax, uint cave_flags, out uint uniform_value) {
 	const int s = 1 << level, th = tg_solid_threshold(s);
 	const int y0 = by * 16 * s;
 	uniform_value = 0u;
@@ -140,7 +302,7 @@ uint tg_classify(uint seed, int level, int bx, int by, int bz, int hmin, int hma
 		return 0u;
 	}
 	const int top = y0 + 16 * s;
-	if (hmin >= top + th && top <= hmin - TG_DIRT_DEPTH && 2 * hmin - (2 * (top - s) + s) > 4) {
+	if (hmin >= top + th && top <= hmin - TG_DIRT_DEPTH && 2 * hmin - (2 * (top - s) + s) > 4 && cave_flags == 0u) {
 		uniform_value = tg_value_for(seed, level, bx * 16 * s, bz * 16 * s, y0, hmin, 0, false);
 		return 1u;
 	}
@@ -148,11 +310,15 @@ uint tg_classify(uint seed, int level, int bx, int by, int bz, int hmin, int hma
 }
 
 // One voxel of a mixed brick (as fill_brick): `h` its column's height, `slope` the largest height
-// difference to its four neighbours, all at `level`. Local x, y, z in 0..15.
-uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, int z, int h, int slope) {
-	const int s = 1 << level, th = tg_solid_threshold(s);
+// difference to its four neighbours, all at `level`; `cave_flags` from tg_classify. Local x, y, z in
+// 0..15.
+uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, int z, int h, int slope, uint cave_flags) {
+	const int s = 1 << level, th = tg_solid_threshold(s), hs = s >> 1;
 	const int y_lo = (by * 16 + y) * s;
 	if (h < y_lo + th) {
+		return 0u;
+	}
+	if (cave_flags != 0u && tg_cave_at(seed, cave_flags, ivec3((bx * 16 + x) * s + hs, y_lo + hs, (bz * 16 + z) * s + hs), h - (y_lo + hs))) {
 		return 0u;
 	}
 	const bool surface = h < y_lo + s + th;

@@ -38,6 +38,120 @@ shared uint s_notsame, s_best, s_nbytes;
 shared uint s_bop_raw[BRICK_OPS];
 shared uint s_bops[BRICK_OPS];
 shared uint s_nbops;
+shared uint s_kind[64], s_kval[64], s_cflags[64];  // each brick's classification, made in parallel
+// The cave noises' lattice corners over the whole sector (terrain_gen.glslinc caves), hashed once by
+// all threads: brick bounds and per-voxel noise read them. Noise k: tunnels 210, 211, chambers 200, 201.
+#define CAVE_CORNERS 300
+shared int s_cv[CAVE_CORNERS];
+const int CV_LOG2[4] = int[4](TG_TUNNEL_LOG2, TG_TUNNEL_LOG2, TG_CHAMBER_LOG2_A, TG_CHAMBER_LOG2_B);
+const uint CV_SALT[4] = uint[4](210u, 211u, 200u, 201u);
+ivec3 g_cv_base[4];
+ivec3 g_cv_n[4];
+int g_cv_off[4];
+
+int cv_at(int k, ivec3 p) {
+	const int cl = CV_LOG2[k];
+	const ivec3 i = (p >> cl) - g_cv_base[k];
+	const ivec3 n = g_cv_n[k];
+	const int o = g_cv_off[k];
+	const int64_t sx = tg_smooth_weight(p.x, cl), sy = tg_smooth_weight(p.y, cl), sz = tg_smooth_weight(p.z, cl);
+	int64_t f[2];
+	for (int dx = 0; dx < 2; ++dx) {
+		const int x = i.x + dx;
+		const int64_t e0 = tg_lerp16(int64_t(s_cv[o + x + n.x * (i.y + n.y * i.z)]), int64_t(s_cv[o + x + n.x * (i.y + n.y * (i.z + 1))]), sz);
+		const int64_t e1 = tg_lerp16(int64_t(s_cv[o + x + n.x * (i.y + 1 + n.y * i.z)]), int64_t(s_cv[o + x + n.x * (i.y + 1 + n.y * (i.z + 1))]), sz);
+		f[dx] = tg_lerp16(e0, e1, sy);
+	}
+	return int(tg_lerp16(f[0], f[1], sx));
+}
+
+// As tg_noise3_range over a brick, from the shared corners (the brick's own corner subset).
+ivec2 cv_range(int k, ivec3 lo, ivec3 hi, ivec3 c, int ext) {
+	const int cl = CV_LOG2[k];
+	const ivec3 b0 = (lo >> cl) - g_cv_base[k];
+	const ivec3 bn = min(ivec3(4), (hi >> cl) + ivec3(2) - (lo >> cl));
+	const ivec3 n = g_cv_n[k];
+	const int o = g_cv_off[k];
+	int mn = 65535, mx = 0;
+	int64_t e0 = 0, e1 = 0, e2 = 0;
+	for (int z = 0; z < bn.z; ++z) {
+		for (int y = 0; y < bn.y; ++y) {
+			for (int x = 0; x < bn.x; ++x) {
+				const int at = o + (b0.x + x) + n.x * ((b0.y + y) + n.y * (b0.z + z));
+				const int w = s_cv[at];
+				mn = min(mn, w);
+				mx = max(mx, w);
+				if (x + 1 < bn.x) {
+					e0 = max(e0, int64_t(abs(s_cv[at + 1] - w)));
+				}
+				if (y + 1 < bn.y) {
+					e1 = max(e1, int64_t(abs(s_cv[at + n.x] - w)));
+				}
+				if (z + 1 < bn.z) {
+					e2 = max(e2, int64_t(abs(s_cv[at + n.x * n.y] - w)));
+				}
+			}
+		}
+	}
+	const int64_t cell2 = int64_t(2) << cl;
+	const int64_t ex = int64_t(ext);
+	const int64_t b = int64_t(32) + (int64_t(3) * e0 * ex + cell2 - int64_t(1)) / cell2 + (int64_t(3) * e1 * ex + cell2 - int64_t(1)) / cell2 +
+			(int64_t(3) * e2 * ex + cell2 - int64_t(1)) / cell2;
+	const int64_t vc = int64_t(cv_at(k, c));
+	return ivec2(int(max(int64_t(mn), vc - b)), int(min(int64_t(mx), vc + b)));
+}
+
+// As tg_cave_flags, from the shared corners.
+uint cv_flags(int level, int bx, int by, int bz, int hmin, int hmax) {
+	if (level > TG_CAVE_MAX_LEVEL) {
+		return 0u;
+	}
+	const int s = 1 << level, hs = s >> 1;
+	const ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
+	const ivec3 hi = lo + ivec3(15 * s);
+	const int dmin = hmin - hi.y, dmax = hmax - lo.y;
+	if (dmax < 0 || dmin > TG_CAVE_DEPTH_MAX) {
+		return 0u;
+	}
+	const ivec3 c = lo + ivec3(7 * s);
+	const int ext = 8 * s;
+	uint flags = 0u;
+	ivec2 r = cv_range(0, lo, hi, c, ext);
+	if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
+		r = cv_range(1, lo, hi, c, ext);
+		if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
+			flags |= 1u;
+		}
+	}
+	if (dmax >= TG_CHAMBER_DEPTH_MIN) {
+		const ivec2 a = cv_range(2, lo, hi, c, ext);
+		const ivec2 b = cv_range(3, lo, hi, c, ext);
+		if ((2 * a.y + b.y) / 3 > TG_CHAMBER_THRESHOLD) {
+			flags |= 2u;
+		}
+	}
+	return flags;
+}
+
+// As tg_cave_at, from the shared corners.
+bool cv_cave(uint flags, ivec3 p, int depth) {
+	if (flags == 0u || depth < 0 || depth > TG_CAVE_DEPTH_MAX) {
+		return false;
+	}
+	if ((flags & 1u) != 0u) {
+		const int a = cv_at(0, p) - 32768;
+		if (a > -TG_TUNNEL_WIDTH && a < TG_TUNNEL_WIDTH) {
+			const int b = cv_at(1, p) - 32768;
+			if (b > -TG_TUNNEL_WIDTH && b < TG_TUNNEL_WIDTH) {
+				return true;
+			}
+		}
+	}
+	if ((flags & 2u) == 0u || depth < TG_CHAMBER_DEPTH_MIN) {
+		return false;
+	}
+	return (2 * cv_at(2, p) + cv_at(3, p)) / 3 > TG_CHAMBER_THRESHOLD;
+}
 shared uint s_bkind, s_bval;  // this brick after encoding: 0 empty, 1 uniform, 2 stored, 3 overflow
 shared uvec2 s_stored, s_leaf_mask, s_fill_mask;
 shared uint s_leaf_base, s_data_base, s_header_bytes, s_words;
@@ -185,18 +299,56 @@ void main() {
 		return;
 	}
 
+	// The cave noises' corners over the sector (levels that carve caves only).
+	const bool cave_level = level <= TG_CAVE_MAX_LEVEL;
+	if (cave_level) {
+		const ivec3 slo = ivec3(col.x, sy, col.y) * (64 * s) + ivec3(s >> 1);
+		const ivec3 shi = slo + ivec3(63 * s);
+		int off = 0;
+		for (int k = 0; k < 4; ++k) {
+			g_cv_base[k] = slo >> CV_LOG2[k];
+			g_cv_n[k] = (shi >> CV_LOG2[k]) + ivec3(2) - g_cv_base[k];
+			g_cv_off[k] = off;
+			off += g_cv_n[k].x * g_cv_n[k].y * g_cv_n[k].z;
+		}
+		for (int i = int(t); i < min(off, CAVE_CORNERS); i += 256) {
+			int k = 0;
+			while (k < 3 && i >= g_cv_off[k + 1]) {
+				k++;
+			}
+			const int j = i - g_cv_off[k];
+			const ivec3 n = g_cv_n[k];
+			const ivec3 c = g_cv_base[k] + ivec3(j % n.x, (j / n.x) % n.y, j / (n.x * n.y));
+			s_cv[i] = int(tg_hash5(pc.seed, c.x, c.y, c.z, CV_SALT[k]) & 0xFFFFu);
+		}
+		barrier();
+	}
+	// Classify the 64 bricks, one thread each (cave bounds from the shared corners). The flags only
+	// need to be conservative: they choose which voxels are tested, not what a voxel's value is.
+	if (t < 64u) {
+		const uint bcol = (t & 3u) | ((t >> 4u) << 2u);
+		const uint cb = column_scratch(col, bcol);
+		const int kbx = col.x * 4 + int(t & 3u), kby = sy * 4 + int((t >> 2u) & 3u), kbz = col.y * 4 + int(t >> 4u);
+		const int khmin = gen_scratch[cb + 324u], khmax = gen_scratch[cb + 325u];
+		const uint kf = cave_level ? cv_flags(level, kbx, kby, kbz, khmin, khmax) : 0u;
+		uint ku;
+		s_kind[t] = tg_classify_flags(pc.seed, level, kbx, kby, kbz, khmin, khmax, kf, ku);
+		s_kval[t] = ku;
+		s_cflags[t] = kf;
+	}
+	barrier();
 	const uint li = t >> 2u, q = t & 3u;
 	const uvec3 lc = uvec3(li & 3u, (li >> 2u) & 3u, li >> 4u);
 	for (uint bc = 0u; bc < 16u; bc++) {
 		const int bx = col.x * 4 + int(bc & 3u), bz = col.y * 4 + int(bc >> 2u);
 		const uint cbase = column_scratch(col, bc);
-		const int hmin = gen_scratch[cbase + 324u], hmax = gen_scratch[cbase + 325u];
 		bool loaded = false;
 		for (uint ly = 0u; ly < 4u; ly++) {
 			const uint bi = (bc & 3u) | (ly << 2u) | ((bc >> 2u) << 4u);
 			const int by = sy * 4 + int(ly);
-			uint u;
-			const uint kind = tg_classify(pc.seed, level, bx, by, bz, hmin, hmax, u);
+			const uint u = s_kval[bi];
+			const uint kind = s_kind[bi];
+			const uint cflags = s_cflags[bi];
 			// This brick's ops: collected in parallel, then put back in log order (rank by index).
 			uint nb = 0u;
 			if (n_ops > 0u) {
@@ -252,7 +404,13 @@ void main() {
 				const int h = s_hs[(z + 1) * 18 + (x + 1)];
 				const int slope = max(max(abs(s_hs[(z + 1) * 18 + (x + 2)] - h), abs(s_hs[(z + 1) * 18 + x] - h)),
 						max(abs(s_hs[(z + 2) * 18 + (x + 1)] - h), abs(s_hs[z * 18 + (x + 1)] - h)));
-				v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope) : (kind == 1u ? u : 0u);
+				v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope, 0u) : (kind == 1u ? u : 0u);
+				if (cflags != 0u && kind == 2u && v[i] != 0u) {
+					const int hs2 = s >> 1, ylo = (by * 16 + y) * s;
+					if (cv_cave(cflags, ivec3((bx * 16 + x) * s + hs2, ylo + hs2, (bz * 16 + z) * s + hs2), h - (ylo + hs2))) {
+						v[i] = 0u;
+					}
+				}
 				if (edited) {
 					const ivec3 at = ivec3(bx * 16 + x, by * 16 + y, bz * 16 + z);
 					// More ops than BRICK_OPS on one brick: the sector's whole list (slow, still exact).

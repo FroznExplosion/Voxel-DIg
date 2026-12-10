@@ -9,10 +9,12 @@ extends "res://tools/probes/probe.gd"
 ## Bricks per level 0..7: the surface brick of random columns (mixed: every branch of value_for,
 ## grass, dry grass, cliff, dirt, strata, snow on mountains), the bricks just above and below it,
 ## a deep uniform one, and columns far out (+-100 km, negative coordinates: floor division and
-## arithmetic shifts).
+## arithmetic shifts). Levels 0 and 1 add bricks in the cave band (4-40 m under the surface): a
+## deep brick that comes out mixed has a cave in it (Docs/CavePlan.md), and some must.
 
 const SEEDS := [7, 1234567]
 const PER_LEVEL := 24
+const CAVE_BRICKS := 96  ## per cave level (0 and 1)
 
 var rd: RenderingDevice
 
@@ -35,6 +37,7 @@ func _run() -> void:
 		var bad_bricks := 0
 		var kinds := {"empty": 0, "uniform": 0, "mixed": 0}
 		var first := ""
+		var cave_bricks := 0
 		for i in bricks.size() / 4:
 			var b := [bricks[4 * i], bricks[4 * i + 1], bricks[4 * i + 2], bricks[4 * i + 3]]
 			var cpu: PackedInt32Array = VoxCore.gen_brick_dense(seed, b[3], b[0], b[1], b[2])
@@ -47,7 +50,10 @@ func _run() -> void:
 					n += 1
 					if first == "":
 						first = "level %d brick (%d, %d, %d) voxel %d: gpu %x cpu %x" % [b[3], b[0], b[1], b[2], v, g, cpu[v]]
-			kinds["empty" if distinct.size() == 1 and distinct.has(0) else ("uniform" if distinct.size() == 1 else "mixed")] += 1
+			var kind: String = "empty" if distinct.size() == 1 and distinct.has(0) else ("uniform" if distinct.size() == 1 else "mixed")
+			kinds[kind] += 1
+			if i >= bricks.size() / 4 - 2 * CAVE_BRICKS and kind == "mixed" and distinct.has(0):
+				cave_bricks += 1
 			bad += n
 			bad_bricks += 1 if n > 0 else 0
 		note("seed %d: %d bricks (%d empty, %d uniform, %d mixed) generated on the GPU in %.1f ms (with upload, sync and read-back)" % [
@@ -58,6 +64,8 @@ func _run() -> void:
 		check("seed %d: every voxel equal to the CPU generator's" % seed, bad == 0, "%d voxels in %d bricks differ" % [bad, bad_bricks])
 		# The set must exercise mixed bricks (the generator's branches), not only empty ones.
 		check("seed %d: the bricks include mixed ones at every level" % seed, kinds.mixed >= 8 * 8, "%d mixed" % kinds.mixed)
+		note("seed %d: %d of %d cave-band bricks hold a cave" % [seed, cave_bricks, 2 * CAVE_BRICKS])
+		check("seed %d: caves are generated (and compared)" % seed, cave_bricks >= 5, "%d" % cave_bricks)
 	rd.free_rid(pipe)
 	rd.free_rid(shader)
 	rd.free()
@@ -81,6 +89,15 @@ func _pick_bricks(seed: int) -> PackedInt32Array:
 			var dys := [0, 1, -1] if k % 6 != 5 else [0, -40]
 			for dy in dys:
 				out.append_array([bx, by + dy, bz, level])
+	for level in 2:
+		var s := 1 << level
+		for k in CAVE_BRICKS:
+			var span := int(2000 / 0.05) / (16 * s)
+			var bx := rng.randi_range(-span, span)
+			var bz := rng.randi_range(-span, span)
+			var h := VoxCore.gen_height(seed, bx * 16 * s + 8 * s, bz * 16 * s + 8 * s, level)
+			var by := floori(float(h) / (16 * s)) - rng.randi_range(5, int(40.0 / (0.8 * s)))
+			out.append_array([bx, by, bz, level])
 	return out
 
 

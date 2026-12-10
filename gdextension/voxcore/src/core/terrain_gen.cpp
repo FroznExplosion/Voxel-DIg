@@ -42,6 +42,177 @@ int32_t value_noise(uint32_t seed, int32_t x, int32_t z, int cell_log2, uint32_t
 	return int32_t(a + (((b - a) * sz) >> 16));
 }
 
+uint32_t hash5(uint32_t seed, int32_t x, int32_t y, int32_t z, uint32_t salt) {
+	uint32_t h = seed * 0x9E3779B1u ^ uint32_t(x) * 0x85EBCA77u ^ uint32_t(y) * 0x165667B1u ^ uint32_t(z) * 0xC2B2AE3Du ^ salt * 0x27D4EB2Fu;
+	h ^= h >> 15;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 12;
+	h *= 0x297A2D39u;
+	h ^= h >> 15;
+	return h;
+}
+
+inline int64_t smooth_weight(int32_t v, int cell_log2) {
+	int64_t w = v & ((1 << cell_log2) - 1);
+	w = w << (16 - cell_log2);  // cell_log2 <= 16
+	return (w * w * (3 * 65536 - 2 * w)) >> 32;
+}
+
+// 3D value noise on a lattice of 2^cell_log2 voxels, smoothstep-blended (trilinear), in 0..65535.
+// Blended along z, then y, then x (so a row along x needs one blend per voxel: NoiseBlock::row).
+// Each blend is convex with floor rounding: a value never leaves the range of its cell's eight
+// corners, which is what lets classify_brick prove a brick cave-free.
+inline int64_t lerp16(int64_t a, int64_t b, int64_t w) {
+	return a + (((b - a) * w) >> 16);
+}
+
+int32_t value_noise3(uint32_t seed, int32_t x, int32_t y, int32_t z, int cell_log2, uint32_t salt) {
+	const int32_t ix = x >> cell_log2, iy = y >> cell_log2, iz = z >> cell_log2;
+	const int64_t sx = smooth_weight(x, cell_log2), sy = smooth_weight(y, cell_log2), sz = smooth_weight(z, cell_log2);
+	int64_t f[2];
+	for (int dx = 0; dx < 2; ++dx) {
+		int64_t e[2];
+		for (int dy = 0; dy < 2; ++dy) {
+			const int64_t v0 = hash5(seed, ix + dx, iy + dy, iz, salt) & 0xFFFF;
+			const int64_t v1 = hash5(seed, ix + dx, iy + dy, iz + 1, salt) & 0xFFFF;
+			e[dy] = lerp16(v0, v1, sz);
+		}
+		f[dx] = lerp16(e[0], e[1], sy);
+	}
+	return int32_t(lerp16(f[0], f[1], sx));
+}
+
+// value_noise3 with the corner hashes of one brick's cells computed once (fill_brick): the same
+// integer maths, so the same bits. At most 4 corners per axis (a brick spans <= 2 cells at the levels
+// that carve caves).
+struct NoiseBlock {
+	int cl = 0;
+	int32_t base[3] = { 0, 0, 0 };
+	int n[3] = { 0, 0, 0 };
+	int32_t v[64] = {};
+	int32_t mn = 65535, mx = 0;
+	void init(uint32_t seed, const int32_t lo[3], const int32_t hi[3], int cell_log2, uint32_t salt) {
+		cl = cell_log2;
+		for (int k = 0; k < 3; ++k) {
+			base[k] = lo[k] >> cl;
+			n[k] = std::min(4, (hi[k] >> cl) + 2 - base[k]);
+		}
+		mn = 65535;
+		mx = 0;
+		for (int z = 0; z < n[2]; ++z) {
+			for (int y = 0; y < n[1]; ++y) {
+				for (int x = 0; x < n[0]; ++x) {
+					const int32_t h = int32_t(hash5(seed, base[0] + x, base[1] + y, base[2] + z, salt) & 0xFFFF);
+					v[x + 4 * (y + 4 * z)] = h;
+					mn = std::min(mn, h);
+					mx = std::max(mx, h);
+				}
+			}
+		}
+	}
+	// The range of the noise over a brick: its value at the centre voxel `c` plus the most it can
+	// change within `ext` level-0 voxels on each axis (smoothstep slope <= 1.5 times the largest
+	// corner difference along that axis, over a cell of 2^cl), plus a margin for integer rounding;
+	// clipped to the corners' range. Conservative: a value outside it cannot occur in the brick.
+	void range(const int32_t c[3], int32_t ext, int32_t &lo, int32_t &hi) const {
+		int64_t edge[3] = { 0, 0, 0 };
+		for (int z = 0; z < n[2]; ++z) {
+			for (int y = 0; y < n[1]; ++y) {
+				for (int x = 0; x < n[0]; ++x) {
+					const int32_t w = v[x + 4 * (y + 4 * z)];
+					if (x + 1 < n[0]) {
+						edge[0] = std::max<int64_t>(edge[0], std::abs(v[x + 1 + 4 * (y + 4 * z)] - w));
+					}
+					if (y + 1 < n[1]) {
+						edge[1] = std::max<int64_t>(edge[1], std::abs(v[x + 4 * (y + 1 + 4 * z)] - w));
+					}
+					if (z + 1 < n[2]) {
+						edge[2] = std::max<int64_t>(edge[2], std::abs(v[x + 4 * (y + 4 * (z + 1))] - w));
+					}
+				}
+			}
+		}
+		const int64_t cell2 = int64_t(2) << cl;
+		int64_t b = 32;
+		for (int k = 0; k < 3; ++k) {
+			b += (3 * edge[k] * ext + cell2 - 1) / cell2;
+		}
+		const int64_t vc = at(c[0], c[1], c[2]);
+		lo = int32_t(std::max<int64_t>(mn, vc - b));
+		hi = int32_t(std::min<int64_t>(mx, vc + b));
+	}
+	// The z- and y-blended value at each x corner of the block, for the row (y, z): then the noise
+	// at any x of the row is lerp16(f[i], f[i + 1], smooth_weight(x)) with i = (x >> cl) - base[0].
+	void row(int32_t y, int32_t z, int64_t f[4]) const {
+		const int iy = (y >> cl) - base[1], iz = (z >> cl) - base[2];
+		const int64_t sy = smooth_weight(y, cl), sz = smooth_weight(z, cl);
+		for (int i = 0; i < n[0]; ++i) {
+			const int64_t e0 = lerp16(v[i + 4 * (iy + 4 * iz)], v[i + 4 * (iy + 4 * (iz + 1))], sz);
+			const int64_t e1 = lerp16(v[i + 4 * (iy + 1 + 4 * iz)], v[i + 4 * (iy + 1 + 4 * (iz + 1))], sz);
+			f[i] = lerp16(e0, e1, sy);
+		}
+	}
+	int32_t at(int32_t x, int32_t y, int32_t z) const {
+		int64_t f[4];
+		row(y, z, f);
+		const int ix = (x >> cl) - base[0];
+		return int32_t(lerp16(f[ix], f[ix + 1], smooth_weight(x, cl)));
+	}
+};
+
+// Caves (PerfAndVisuals D11: 3D noise only in a band under the surface; Docs/CavePlan.md).
+// Tunnels where two noises are both near their middle (the meeting of two zero-sets is a line);
+// they may break the surface (entrances). Chambers where a two-octave noise is high, from 4 m down.
+// Only rings up to CAVE_MAX_LEVEL carve them: farther rings stay solid, as thin things vanish.
+constexpr int CAVE_MAX_LEVEL = 1;
+constexpr int32_t CAVE_DEPTH_MAX = 800;      // 40 m under the surface
+constexpr int32_t CHAMBER_DEPTH_MIN = 80;    // 4 m
+constexpr int TUNNEL_LOG2 = 8;               // 12.8 m lattice
+constexpr int32_t TUNNEL_WIDTH = 1100;       // |noise - 32768| under this on both noises
+constexpr int CHAMBER_LOG2_A = 7, CHAMBER_LOG2_B = 5;
+constexpr int32_t CHAMBER_THRESHOLD = 50000;
+
+// One brick's cave noises (corners hashed once) and which kinds of cave it may hold: a false flag
+// proves no voxel of the brick meets that condition, so fill skips it (and classify keeps the
+// brick uniform when both are false). The GLSL port computes the same flags.
+struct CaveBlocks {
+	NoiseBlock t1, t2, ca, cb;
+	bool tunnels = false, chambers = false;
+};
+
+bool cave_blocks(uint32_t seed, int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, CaveBlocks &out) {
+	out.tunnels = out.chambers = false;
+	if (level > CAVE_MAX_LEVEL) {
+		return false;
+	}
+	const int32_t s = 1 << level, half = s >> 1;
+	const int32_t lo[3] = { bx * 16 * s + half, by * 16 * s + half, bz * 16 * s + half };
+	const int32_t hi[3] = { lo[0] + 15 * s, lo[1] + 15 * s, lo[2] + 15 * s };
+	const int32_t dmin = hmin - hi[1], dmax = hmax - lo[1];
+	if (dmax < 0 || dmin > CAVE_DEPTH_MAX) {
+		return false;
+	}
+	const int32_t c[3] = { lo[0] + 7 * s, lo[1] + 7 * s, lo[2] + 7 * s };
+	const int32_t ext = 8 * s;
+	int32_t rl, rh;
+	out.t1.init(seed, lo, hi, TUNNEL_LOG2, 210);
+	out.t1.range(c, ext, rl, rh);
+	if (rl - 32768 < TUNNEL_WIDTH && rh - 32768 > -TUNNEL_WIDTH) {
+		out.t2.init(seed, lo, hi, TUNNEL_LOG2, 211);
+		out.t2.range(c, ext, rl, rh);
+		out.tunnels = rl - 32768 < TUNNEL_WIDTH && rh - 32768 > -TUNNEL_WIDTH;
+	}
+	if (dmax >= CHAMBER_DEPTH_MIN) {
+		int32_t al, ah, bl, bh;
+		out.ca.init(seed, lo, hi, CHAMBER_LOG2_A, 200);
+		out.ca.range(c, ext, al, ah);
+		out.cb.init(seed, lo, hi, CHAMBER_LOG2_B, 201);
+		out.cb.range(c, ext, bl, bh);
+		out.chambers = (2 * ah + bh) / 3 > CHAMBER_THRESHOLD;
+	}
+	return out.tunnels || out.chambers;
+}
+
 struct Octave {
 	int cell_log2;
 	int32_t amp;  // level-0 voxels (5 cm)
@@ -70,6 +241,29 @@ inline int32_t solid_threshold(int32_t s) {
 }
 
 } // namespace
+
+bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const {
+	if (level > CAVE_MAX_LEVEL || depth < 0 || depth > CAVE_DEPTH_MAX) {
+		return false;
+	}
+	const int32_t t1 = value_noise3(seed_, px, py, pz, TUNNEL_LOG2, 210) - 32768;
+	if (t1 > -TUNNEL_WIDTH && t1 < TUNNEL_WIDTH) {
+		const int32_t t2 = value_noise3(seed_, px, py, pz, TUNNEL_LOG2, 211) - 32768;
+		if (t2 > -TUNNEL_WIDTH && t2 < TUNNEL_WIDTH) {
+			return true;
+		}
+	}
+	if (depth < CHAMBER_DEPTH_MIN) {
+		return false;
+	}
+	const int32_t n = (2 * value_noise3(seed_, px, py, pz, CHAMBER_LOG2_A, 200) + value_noise3(seed_, px, py, pz, CHAMBER_LOG2_B, 201)) / 3;
+	return n > CHAMBER_THRESHOLD;
+}
+
+bool TerrainGen::cave_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const {
+	CaveBlocks cb;
+	return cave_blocks(seed_, level, bx, by, bz, hmin, hmax, cb);
+}
 
 int32_t TerrainGen::height(int32_t x, int32_t z, int level) const {
 	int64_t h = BASE_HEIGHT;
@@ -138,8 +332,9 @@ NodeKind TerrainGen::classify_brick(const BrickColumn &col, int32_t by, Value &u
 		return NodeKind::Empty;
 	}
 	const int32_t top = y0 + 16 * s;
-	// Every voxel solid, none at the surface, none in the dirt layer: one rock band.
-	if (col.hmin >= top + th && top <= col.hmin - DIRT_DEPTH && 2 * col.hmin - (2 * (top - s) + s) > 4) {
+	// Every voxel solid, none at the surface, none in the dirt layer, no cave: one rock band.
+	if (col.hmin >= top + th && top <= col.hmin - DIRT_DEPTH && 2 * col.hmin - (2 * (top - s) + s) > 4 &&
+			!cave_possible(col.level, col.bx, by, col.bz, col.hmin, col.hmax)) {
 		uniform = value_for(col.level, col.bx * 16 * s, col.bz * 16 * s, y0, col.hmin, 0, false);
 		return NodeKind::Uniform;
 	}
@@ -147,7 +342,64 @@ NodeKind TerrainGen::classify_brick(const BrickColumn &col, int32_t by, Value &u
 }
 
 void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) const {
-	const int32_t s = 1 << col.level, th = solid_threshold(s);
+	const int32_t s = 1 << col.level, th = solid_threshold(s), half = s >> 1;
+	CaveBlocks cv;
+	const bool caves = cave_blocks(seed_, col.level, col.bx, by, col.bz, col.hmin, col.hmax, cv);
+	// Where the cave noises carve (before the depth band), row by row along x: one blend per voxel
+	// and noise. Bit 0: a tunnel; bit 1: a chamber. As cave_at.
+	uint8_t hit[BRICK_VOXELS];
+	if (caves) {
+		int64_t w[16];
+		for (int x = 0; x < 16; ++x) {
+			w[x] = smooth_weight((col.bx * 16 + x) * s + half, TUNNEL_LOG2);
+		}
+		int64_t wa[16], wb[16];
+		for (int x = 0; x < 16; ++x) {
+			wa[x] = smooth_weight((col.bx * 16 + x) * s + half, CHAMBER_LOG2_A);
+			wb[x] = smooth_weight((col.bx * 16 + x) * s + half, CHAMBER_LOG2_B);
+		}
+		for (int z = 0; z < 16; ++z) {
+			const int32_t pz = (col.bz * 16 + z) * s + half;
+			for (int y = 0; y < 16; ++y) {
+				const int32_t py = (by * 16 + y) * s + half;
+				int64_t f1[4], f2[4], fa[4], fb[4];
+				if (cv.tunnels) {
+					cv.t1.row(py, pz, f1);
+					cv.t2.row(py, pz, f2);
+				}
+				if (cv.chambers) {
+					cv.ca.row(py, pz, fa);
+					cv.cb.row(py, pz, fb);
+				}
+				for (int x = 0; x < 16; ++x) {
+					const int32_t px = (col.bx * 16 + x) * s + half;
+					uint8_t bits = 0;
+					if (cv.tunnels) {
+						const int i1 = (px >> TUNNEL_LOG2) - cv.t1.base[0];
+						const int64_t a = lerp16(f1[i1], f1[i1 + 1], w[x]) - 32768;
+						if (a > -TUNNEL_WIDTH && a < TUNNEL_WIDTH) {
+							const int i2 = (px >> TUNNEL_LOG2) - cv.t2.base[0];
+							const int64_t b = lerp16(f2[i2], f2[i2 + 1], w[x]) - 32768;
+							bits |= (b > -TUNNEL_WIDTH && b < TUNNEL_WIDTH) ? 1 : 0;
+						}
+					}
+					if (cv.chambers) {
+						const int ia = (px >> CHAMBER_LOG2_A) - cv.ca.base[0], ib = (px >> CHAMBER_LOG2_B) - cv.cb.base[0];
+						const int64_t na = lerp16(fa[ia], fa[ia + 1], wa[x]), nb = lerp16(fb[ib], fb[ib + 1], wb[x]);
+						bits |= (2 * na + nb) / 3 > CHAMBER_THRESHOLD ? 2 : 0;
+					}
+					hit[dense_index(x, y, z)] = bits;
+				}
+			}
+		}
+	}
+	auto cave = [&](int x, int y, int z, int32_t depth) {
+		if (depth < 0 || depth > CAVE_DEPTH_MAX) {
+			return false;
+		}
+		const uint8_t b = hit[dense_index(x, y, z)];
+		return (b & 1) != 0 || ((b & 2) != 0 && depth >= CHAMBER_DEPTH_MIN);
+	};
 	for (int z = 0; z < 16; ++z) {
 		for (int x = 0; x < 16; ++x) {
 			const int32_t h = col.at(x, z);
@@ -158,7 +410,10 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 				Value v = 0;
 				if (h >= y_lo + th) {
 					const bool surface = h < y_lo + s + th;  // the voxel above is air
-					v = value_for(col.level, wx, wz, y_lo, h, slope, surface);
+					// A cave voxel is air, judged at the voxel's centre.
+					if (!caves || !cave(x, y, z, h - (y_lo + half))) {
+						v = value_for(col.level, wx, wz, y_lo, h, slope, surface);
+					}
 				}
 				dense[dense_index(x, y, z)] = v;
 			}

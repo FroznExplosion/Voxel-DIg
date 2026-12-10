@@ -47,8 +47,8 @@ void main() {
 		}
 	}
 	barrier();
-	uint u;
-	const uint kind = tg_classify(pc.seed, level, b.x, b.y, b.z, s_hmin, s_hmax, u);
+	uint u, cf;
+	const uint kind = tg_classify(pc.seed, level, b.x, b.y, b.z, s_hmin, s_hmax, u, cf);
 	for (uint v = t; v < 4096u; v += 256u) {
 		uint value = 0u;
 		if (kind == 1u) {
@@ -58,7 +58,7 @@ void main() {
 			const int h = hs[(z + 1) * 18 + (x + 1)];
 			const int slope = max(max(abs(hs[(z + 1) * 18 + (x + 2)] - h), abs(hs[(z + 1) * 18 + x] - h)),
 					max(abs(hs[(z + 2) * 18 + (x + 1)] - h), abs(hs[z * 18 + (x + 1)] - h)));
-			value = tg_fill_voxel(pc.seed, level, b.x, b.y, b.z, x, y, z, h, slope);
+			value = tg_fill_voxel(pc.seed, level, b.x, b.y, b.z, x, y, z, h, slope, cf);
 		}
 		dense[bi * 4096u + v] = value;
 	}
