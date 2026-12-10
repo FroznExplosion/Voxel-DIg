@@ -89,6 +89,11 @@ namespace {
 inline int32_t floor_div64(double v, int64_t size) {
 	return int32_t(std::floor(v / double(size)));
 }
+inline uint64_t gpu_sector_key(const GpuSectorJob &j) {  // the absolute sector (ring, x, y, z)
+	return (uint64_t(uint32_t(j.ring)) << 60) | (uint64_t(uint32_t(j.sx) & 0xFFFFFu) << 40) | (uint64_t(uint32_t(j.sy) & 0xFFFFFu) << 20) |
+			uint64_t(uint32_t(j.sz) & 0xFFFFFu);
+}
+
 inline uint64_t gpu_job_key(const GpuSectorJob &j) {  // the GPU slot it writes
 	return (uint64_t(uint32_t(j.ring)) << 32) | uint64_t(uint32_t(j.sx & 15) + 16u * (uint32_t(j.sy & 15) + 16u * uint32_t(j.sz & 15)));
 }
@@ -440,7 +445,11 @@ double RingSet::add_edit(const EditOp &op) {
 			for (int32_t z = slo[2]; z < shi[2]; ++z) {
 				for (int32_t y = slo[1]; y < shi[1]; ++y) {
 					for (int32_t x = slo[0]; x < shi[0]; ++x) {
-						gpu_queue_.push_back({ r.level, x, y, z, r.storage_lo[1], true });
+						const GpuSectorJob j{ r.level, x, y, z, r.storage_lo[1], true };
+						// Already queued for an earlier op: that job will carry this op too.
+						if (gpu_edit_pending_.insert(gpu_sector_key(j)).second) {
+							gpu_queue_.push_back(j);
+						}
 					}
 				}
 			}
@@ -545,6 +554,9 @@ void RingSet::take_gpu_jobs(size_t max, std::vector<GpuSectorJob> &out) {
 	}
 	while (max > 0 && gpu_head_ < gpu_queue_.size()) {
 		const GpuSectorJob &j = gpu_queue_[gpu_head_++];
+		if (j.edit) {
+			gpu_edit_pending_.erase(gpu_sector_key(j));
+		}
 		if (!j.edit) {
 			rings_[j.ring]->jobs_left--;
 			committed_++;

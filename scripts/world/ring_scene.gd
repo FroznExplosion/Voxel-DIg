@@ -90,8 +90,8 @@ func _ready() -> void:
 
 ## A new ring set (and the collision reading its ring 0). The old ones go when their last reference
 ## does: their workers finish the job in hand first.
-func _create_world(gpu: bool) -> void:
-	var edits := world.save_edits() if world != null else PackedByteArray()
+func _create_world(gpu: bool, edits_in: Variant = null) -> void:
+	var edits: PackedByteArray = edits_in if edits_in != null else (world.save_edits() if world != null else PackedByteArray())
 	world = VoxelRings.new()
 	world.gpu_from_ring = 1 if gpu else 0
 	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING
@@ -104,6 +104,16 @@ func _create_world(gpu: bool) -> void:
 	physics.create(world)
 	loading = true
 	_gpu_checked = not gpu
+
+
+## Rebuild the rings from a saved edit log (EditTool, F9): the player keeps its place.
+func load_edits(edits: PackedByteArray) -> void:
+	var feet: Vector3 = physics.get_player_position() if player.walking else camera.global_position - Vector3(0, physics.get_player_eye_height(), 0)
+	_t0 = Time.get_ticks_msec()
+	_create_world(world.gpu_from_ring > 0, edits)
+	player.setup(camera, physics)
+	if player.walking:
+		player.spawn(feet)
 
 
 func _gen_is_gpu(setting: Variant) -> bool:

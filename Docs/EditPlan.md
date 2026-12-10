@@ -42,7 +42,28 @@ every ring.**
 
 | # | Step | Measured by |
 |---|---|---|
-| 1 | Op log, CPU application (ring 0 and CPU rings, build-time and in place), collision, ray targeting, dig/place/paint tools | `edit_probe`: rings after an op equal the generator + ops evaluated directly; 100k-voxel op timing |
-| 2 | GPU rings apply ops (generation + regeneration of touched sectors) | `gpu_ring_probe`: GPU rings after ops equal the CPU reference |
-| 3 | Save / load of the op log | probe: load reproduces the rings |
-| 4 | Gate pass: edit while walking/flying, frame times | edit pass: no frame over 20 ms |
+| 1 | Op log, CPU application (ring 0 and CPU rings, build-time and in place), collision, ray targeting, dig/place/paint tools (**done 2026-12-10**, `edit_probe` 11/11) | `edit_probe`: rings after an op equal the generator + ops evaluated directly; 100k-voxel op timing |
+| 2 | GPU rings apply ops (generation + regeneration of touched sectors) (**done 2026-12-10**, `gpu_ring_probe` 39/39) | `gpu_ring_probe`: GPU rings after ops equal the CPU reference |
+| 3 | Save / load of the op log (**done**: F8 / F9, `edit_probe` reloads into a new ring set) | probe: load reproduces the rings |
+| 4 | Gate pass: edit while walking/flying, frame times (**measured 2026-12-10**: met as played, numbers in Status.md) | edit pass: no frame over 20 ms |
+
+## As built (steps 1-3)
+
+- `core/edit_ops`: `EditOp`, `EditLog` (append-only, snapshots for workers), `apply_ops_brick`.
+  `RingSet::add_edit` applies an op in place to the CPU rings' stored sectors (read brick, apply,
+  write brick) and queues GPU regeneration jobs (`GpuSectorJob::edit`: not part of a move) for the
+  GPU rings; worker jobs take a log snapshot when scheduled, and a commit catches up the ops made
+  while it was built.
+- GPU: `BUF_GEN_OPS` (the log, uploaded in the ordered stream before any chunk lists it) and
+  `BUF_GEN_OPLIST` (per chunk: the fill ops over each column's whole storage height for the heights
+  pass, then each sector's ops). `gen_sectors` forces the encode path for any brick an op touches
+  and applies the ops per voxel; the heights pass raises a column's pyramid cell over placed
+  voxels. A slot queued twice in one frame (a slab, then an op) is sent once: two copies generated
+  the same slot concurrently and freed its pages twice (found by the probe).
+- Collision: ring 0 sectors an op changes go to `take_committed` like regenerated ones.
+- GPU sector pass: each brick collects the ops touching it into shared memory (ranked back into log
+  order) before the voxels loop; edit jobs already queued for a sector absorb later ops. Without
+  these, regeneration cost grew with the log (9 ms a frame and a 44 ms frame in the gate pass).
+- Known: every GPU sector job scans the whole log for its op list (fine for thousands of ops; a
+  spatial index when logs grow). Ops are applied in the frame they are made, whatever their size:
+  a 12 m crater (7 M voxels) takes ~156 ms on the main thread with every ring on the CPU.

@@ -75,6 +75,9 @@ func _run() -> void:
 	sorted_dt.sort()
 	print("[edit] %d frames, one ~100k-voxel op each (%d ops, %.1f M voxels): frame mean %.2f ms, p99 %.2f, max %.2f; over 20 ms %d, over 33 ms %d" % [
 			dt.size(), w.get_edit_count() - ops0, voxels / 1e6, _mean(dt), sorted_dt[int(0.99 * (dt.size() - 1))], dt.max(), over[0], over[1]])
+	if DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED:
+		var vblanks := roundi(elapsed * 60.0)
+		print("[edit] vsync: %d frames in %d vblanks: %d dropped (%.1f fps)" % [dt.size(), vblanks, maxi(0, vblanks - dt.size()), dt.size() / elapsed])
 	print("[edit] op on the main thread %.2f ms mean, max %.2f; rings update %.2f ms mean, max %.2f; GPU generation %.2f ms mean, max %.2f; GPU frame %.2f ms mean, max %.2f" % [
 			_mean(edit_ms), edit_ms.max(), _mean(upd), upd.max(), _mean(gen), gen.max(), _mean(gpu), gpu.max()])
 	print("[edit] generation %s; start %s end %s (heat: python tools/heat_sum.py %s %s in brickcity)" % [

@@ -25,6 +25,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vox {
@@ -173,6 +174,7 @@ private:
 	std::vector<WindowChange> window_changes_;
 	int gpu_from_ = MAX_RINGS;
 	std::vector<GpuSectorJob> gpu_queue_;
+	std::unordered_set<uint64_t> gpu_edit_pending_;  // sectors with an edit job queued, not yet taken
 	size_t gpu_head_ = 0;
 	bool track_commits_ = false;
 	std::vector<IVec3s> committed_ring0_;

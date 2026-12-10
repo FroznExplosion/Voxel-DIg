@@ -6,7 +6,9 @@ extends Node
 ## sets the radius, 1-4 the material. The target is the first solid voxel of ring 0 along the view
 ## (VoxelRings.raycast: a CPU walk, no read-back), at most REACH metres away. Every op goes through
 ## VoxelRings.edit_sphere: into the edit log, applied to the CPU rings now and to every later slab.
+## F8 saves the log to SAVE_PATH, F9 loads it (the rings rebuild from the generator and the log).
 
+const SAVE_PATH := "user://edits.bin"
 const REACH := 20.0
 const REPEAT_S := 0.12
 const RADII := [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
@@ -47,6 +49,21 @@ func _ready() -> void:
 
 func radius() -> float:
 	return RADII[radius_index]
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo or scene.camera.scripted:
+		return
+	if k.keycode == KEY_F8:
+		var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+		if f != null:
+			f.store_buffer(scene.world.save_edits())
+			last_action = "saved %d ops" % scene.world.get_edit_count()
+	elif k.keycode == KEY_F9 and FileAccess.file_exists(SAVE_PATH):
+		var data := FileAccess.get_file_as_bytes(SAVE_PATH)
+		scene.load_edits(data)
+		last_action = "loaded %d ops" % scene.world.get_edit_count()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -127,6 +144,6 @@ func _buries_player(centre: Vector3) -> bool:
 
 
 func status() -> String:
-	return "edit: %s, radius %.2f m, %s; last %s %.2f ms; %d ops   [LMB dig  RMB place  MMB paint  wheel radius  1-4 material]" % [
+	return "edit: %s, radius %.2f m, %s; last %s %.2f ms; %d ops   [LMB dig  RMB place  MMB paint  wheel radius  1-4 material  F8 save  F9 load]" % [
 			"on" if scene.camera.is_captured() else "click to capture the mouse", radius(), MATERIALS[material_index][0],
 			last_action if last_action != "" else "-", last_ms, scene.world.get_edit_count()]

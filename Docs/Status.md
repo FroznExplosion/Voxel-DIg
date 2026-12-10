@@ -3,6 +3,68 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-10: Phase 2: terrain editing (dig, place, paint, save / load)
+
+Plan: [EditPlan.md](EditPlan.md), steps 1-3 done, step 4 measured. Scene: `scenes/rings.tscn`.
+
+### What runs
+
+- **Edit log** (`core/edit_ops`, PerfAndVisuals D9): ordered ops (sphere or box; carve, fill or
+  paint) in integer level-0 voxels. The world is the generator plus the ops in order; an op applies
+  to a voxel of any ring by the voxel's centre, identically on the CPU and the GPU.
+- **Every ring shows edits.** CPU rings apply a new op in place on the main thread (ring 0 always;
+  all rings with the CPU setting) and to every sector they generate later (workers take a log
+  snapshot; a commit catches up ops made while it was built). GPU rings regenerate the sectors an op
+  touches with the op applied (a sector queued for several ops goes once and carries all of them);
+  placed voxels raise the column heights the march skips by.
+- **Collision follows:** ring 0 sectors an op changes are rebuilt by the terrain collision like
+  regenerated ones (a player standing where a crater is dug falls in).
+- **Tools** (`EditTool`, `scripts/edit/`): with the mouse captured, left button digs, right places,
+  middle paints (held: repeats every 0.12 s), wheel sets the radius (0.25-4 m), 1-4 the material
+  (dirt, rock, sand, snow). The target is the first solid voxel of ring 0 along the view (a CPU ray
+  walk, no read-back), up to 20 m. Placing never buries the player. A crosshair while captured.
+- **Save / load:** F8 writes the log to `user://edits.bin` (36 bytes an op), F9 loads it and rebuilds
+  the rings. The CPU / GPU switch keeps the edits.
+- F1 overlay: an "edit" line (radius, material, last op ms, ops).
+- Probes: `edit_probe` (11, headless, CPU rings: every ring equals generator + ops after ops, moves
+  and a reload; the crater fall; the ray), `gpu_ring_probe` (39: adds GPU rings after ops, sampled on
+  the GPU). Pass: `res://scenes/rings.tscn -- --edit [--no-vsync] [--cpu-gen]`
+  (tools/shots/edit_pass.gd: one ~100k-voxel op every frame for 10 s, digging and placing).
+
+### Measurements (2026-12-10 01:40-01:50, editor closed, peak 93.1 C, not held back; RAM >= 5.3 GB)
+
+Main-thread cost of a 100k-voxel op (`edit_probe`, headless): **1.7 ms** with ring 0 on the CPU
+(GPU generation), 2.3 ms with every ring on the CPU.
+
+Edit gate pass, one ~100k-voxel op EVERY frame (7x the tool's repeat rate):
+
+| | GPU generation (default) | CPU generation |
+|---|---|---|
+| Capped (as played) | **0 dropped** (600 frames in 600 vblanks); op 1.42 ms mean, max 1.83; GPU regeneration 3.7 ms mean, max 6.4 | 0 over 20 ms beyond vsync jitter; op 1.64 ms mean, max 2.6 |
+| Uncapped | 916 frames, mean 10.9 ms, p99 18.1, **5 over 20 ms** (max 31.2); regeneration 4.9 ms mean, max 15.9 | 1415 frames, mean 7.1 ms, p99 9.9, **max 11.8, none over 20 ms**; op 2.6 ms mean |
+
+(The 01:40-01:47 runs overlapped another project's headless probe; the final GPU runs at 01:49-01:50
+did not, peak 73 C.)
+
+**Gate (SystemDesign 12):** 100k voxels in one frame with no frame over 20 ms: **met as played**
+(no dropped frame with an op every frame) and uncapped on the CPU setting; uncapped on the GPU
+setting 5 of 916 frames went over 20 ms under that unrealistic op rate. Edits visible at every
+ring: probed (CPU and GPU rings).
+
+The first GPU version scanned every op of a sector for every voxel (a ring-7 sector sees the
+whole log): 9.1 ms of regeneration a frame and a 44 ms frame. Per-brick op lists (collected in
+shared memory, back in log order) and coalescing queued edit jobs brought it to 3.7 ms.
+
+### Not done yet (known)
+
+- Ops apply in the frame they are made, whatever their size: a 12 m crater is ~156 ms with every
+  ring on the CPU (fine with GPU generation: ring 0 only). Big ops should be spread over frames.
+- GPU regeneration is a whole sector per op; one slow sector is still the frame's floor (the
+  latency-bound sector pass, GpuGenPlan.md).
+- Every GPU sector job scans the whole log for its ops: a spatial index when logs get long.
+- No per-voxel deltas (the user painting single voxels, settled debris): a later op kind.
+- The simulation region (D15) is still ring 0 (51 m), not 192 m.
+
 ## 2026-12-09: GPU terrain generator, step 4: a setting, a time budget, a heights cache
 
 Plan: [GpuGenPlan.md](GpuGenPlan.md), done. GPU generation is now the default.
