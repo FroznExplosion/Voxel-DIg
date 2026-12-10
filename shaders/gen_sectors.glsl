@@ -31,6 +31,8 @@ shared uint s_pal[256];
 shared uint s_bytes[1024];
 shared uint s_ref[64];     // per brick: NONE (empty), UNIFORM_FLAG | value, or a brick slot
 shared uint s_pcount, s_pal_over;
+shared uint s_lm0, s_lm1, s_fm0, s_fm1, s_sm0, s_sm1;  // leaf / fill / sector masks, built with atomics
+shared uint s_notsame, s_best, s_nbytes;
 shared uint s_bkind, s_bval;  // this brick after encoding: 0 empty, 1 uniform, 2 stored, 3 overflow
 shared uvec2 s_stored, s_leaf_mask, s_fill_mask;
 shared uint s_leaf_base, s_data_base, s_header_bytes, s_words;
@@ -240,62 +242,60 @@ void main() {
 				s_lval[t] = (a != 0u && s_uv[b4 + 1u] == a && s_uv[b4 + 2u] == a && s_uv[b4 + 3u] == a) ? a : 0u;
 			}
 			barrier();
-			// The brick's shape (as encode_brick): empty, one value, or leaves with a fill value.
+			// The brick's shape (as encode_brick): empty, one value, or leaves with a fill value. One
+			// thread per leaf (a single thread walking the 64 leaves was most of the pass's time). The
+			// fill value is the most common one-value leaf (ties: the lowest leaf); the CPU may pick
+			// another, which changes the bytes, never the values.
 			if (t == 0u) {
-				uvec2 leaf_mask = uvec2(0u);
-				bool all_same = true;
-				uint cand[8];
-				uint count[8];
-				uint nc = 0u;
-				for (uint k = 0u; k < 64u; k++) {
-					const uvec2 o = s_occ[k];
-					if (o != uvec2(0u)) {
-						leaf_mask |= bit2(k);
-					}
-					const uint lv = s_lval[k];
-					if (lv == 0u || lv != s_lval[0]) {
-						all_same = false;
-					}
-					if (lv != 0u) {
-						uint c = 0u;
-						while (c < nc && cand[c] != lv) {
-							c++;
-						}
-						if (c == nc && nc < 8u) {
-							cand[nc] = lv;
-							count[nc] = 0u;
-							nc++;
-						}
-						if (c < nc) {
-							count[c]++;
-						}
+				s_lm0 = 0u;
+				s_lm1 = 0u;
+				s_fm0 = 0u;
+				s_fm1 = 0u;
+				s_notsame = 0u;
+				s_best = 0u;
+			}
+			barrier();
+			if (t < 64u) {
+				const uint lv = s_lval[t];
+				if (s_occ[t] != uvec2(0u)) {
+					if (t < 32u) {
+						atomicOr(s_lm0, 1u << t);
+					} else {
+						atomicOr(s_lm1, 1u << (t - 32u));
 					}
 				}
+				if (lv == 0u || lv != s_lval[0]) {
+					atomicOr(s_notsame, 1u);
+				}
+				if (lv != 0u) {
+					uint c = 0u;
+					for (uint k = 0u; k < 64u; k++) {
+						c += s_lval[k] == lv ? 1u : 0u;
+					}
+					atomicMax(s_best, (c << 8u) | (255u - t));
+				}
+			}
+			barrier();
+			if (t < 64u && s_best != 0u && s_lval[t] == s_lval[255u - (s_best & 255u)]) {
+				if (t < 32u) {
+					atomicOr(s_fm0, 1u << t);
+				} else {
+					atomicOr(s_fm1, 1u << (t - 32u));
+				}
+			}
+			barrier();
+			if (t == 0u) {
+				const uvec2 leaf_mask = uvec2(s_lm0, s_lm1);
 				if (leaf_mask == uvec2(0u)) {
 					s_bkind = 0u;
-				} else if (all_same) {
+				} else if (s_notsame == 0u) {
 					s_bkind = 1u;
 					s_bval = s_lval[0];
 				} else {
 					s_bkind = 2u;
-					uint fill = 0u;
-					uvec2 fill_mask = uvec2(0u);
-					if (nc > 0u) {
-						uint best = 0u;
-						for (uint c = 1u; c < nc; c++) {
-							if (count[c] > count[best]) {
-								best = c;
-							}
-						}
-						fill = cand[best];
-						for (uint k = 0u; k < 64u; k++) {
-							if (s_lval[k] == fill) {
-								fill_mask |= bit2(k);
-							}
-						}
-					}
+					const uvec2 fill_mask = uvec2(s_fm0, s_fm1);
 					s_stored = leaf_mask & ~fill_mask;
-					s_bval = fill;
+					s_bval = s_best != 0u ? s_lval[255u - (s_best & 255u)] : 0u;
 					s_leaf_mask = leaf_mask;
 					s_fill_mask = fill_mask;
 				}
@@ -330,18 +330,31 @@ void main() {
 				}
 			}
 			barrier();
-			// Sizes and pages (thread 0).
+			// Byte offsets of the stored voxel leaves (one thread per leaf), then sizes and pages.
+			if (t < 64u) {
+				const uvec2 stored = s_stored;
+				uint off = 0u;
+				for (uint k = 0u; k <= t; k++) {
+					if (mask_bit(stored, k) && s_lval[k] == 0u) {
+						const uvec2 o = s_occ[k];
+						const uint n = uint(bitCount(o.x) + bitCount(o.y));
+						if (k < t) {
+							off += n;
+						} else if (t == 63u) {
+							s_nbytes = off + n;
+						}
+					}
+				}
+				s_loff[t] = off;
+				if (t == 63u && !(mask_bit(stored, 63u) && s_lval[63] == 0u)) {
+					s_nbytes = off;
+				}
+			}
+			barrier();
 			if (t == 0u) {
 				const uint npal = s_pcount;
 				const uvec2 stored = s_stored;
-				uint nbytes = 0u;
-				for (uint k = 0u; k < 64u; k++) {
-					if (mask_bit(stored, k) && s_lval[k] == 0u) {
-						s_loff[k] = nbytes;
-						const uvec2 o = s_occ[k];
-						nbytes += uint(bitCount(o.x) + bitCount(o.y));
-					}
-				}
+				const uint nbytes = s_nbytes;
 				const uint n_leaf = uint(bitCount(stored.x) + bitCount(stored.y));
 				const uint header = 1u + npal;
 				const uint words = (nbytes + 3u) / 4u;
@@ -402,23 +415,33 @@ void main() {
 	barrier();
 	// The sector node (as World::commit_sector): all air, all one value, or a brick list.
 	if (t == 0u) {
-		uvec2 mask = uvec2(0u);
-		bool uniform_same = true;
-		const uint r0 = s_ref[0];
-		for (uint k = 0u; k < 64u; k++) {
-			const uint r = s_ref[k];
-			if (r != NONE) {
-				mask |= bit2(k);
-			}
-			if (r == NONE || (r & UNIFORM_FLAG) == 0u || r != r0) {
-				uniform_same = false;
+		s_sm0 = 0u;
+		s_sm1 = 0u;
+		s_notsame = 0u;
+	}
+	barrier();
+	if (t < 64u) {
+		const uint r = s_ref[t];
+		if (r != NONE) {
+			if (t < 32u) {
+				atomicOr(s_sm0, 1u << t);
+			} else {
+				atomicOr(s_sm1, 1u << (t - 32u));
 			}
 		}
+		if (r == NONE || (r & UNIFORM_FLAG) == 0u || r != s_ref[0]) {
+			atomicOr(s_notsame, 1u);
+		}
+	}
+	barrier();
+	if (t == 0u) {
+		const uvec2 mask = uvec2(s_sm0, s_sm1);
+		const uint r0 = s_ref[0];
 		s_stored = mask;
 		s_bkind = 0u;
 		if (mask == uvec2(0u)) {
 			sectors[slot] = uvec4(0u);
-		} else if (uniform_same) {
+		} else if (s_notsame == 0u) {
 			sectors[slot] = uvec4(0u, 0u, 0u, r0);
 		} else {
 			s_bkind = 1u;
