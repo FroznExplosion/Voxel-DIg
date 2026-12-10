@@ -6,7 +6,10 @@
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/color.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/vector3.hpp>
+#include <godot_cpp/variant/vector3i.hpp>
 
 #include <atomic>
 #include <deque>
@@ -61,6 +64,25 @@ public:
 	int debug_voxel(int ring, Vector3i p) const;
 	Dictionary debug_window(int ring) const;
 	bool is_settled() const;  // no jobs, no waiting builds, nothing dirty, every ring's window full
+
+	// Terrain edits (Docs/EditPlan.md). Positions in metres; `mode` 0 carve, 1 fill, 2 paint; `value`
+	// a voxel value (make_value). Applied to the CPU rings now, to later generation always. Returns
+	// the main-thread ms it took.
+	float edit_sphere(Vector3 centre, float radius, int mode, int value);
+	float edit_box(Vector3 lo, Vector3 hi, int mode, int value);
+	int get_edit_count() const;
+	// A voxel value: colour (RGB565) and material id.
+	static int make_value(Color color, int material);
+	// The first solid voxel of ring 0 along a ray (metres), at most `max_dist` m: {hit: Vector3i,
+	// before: Vector3i (level-0 voxels), position: Vector3 (the hit voxel's centre, metres)}, or empty.
+	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist) const;
+	// Probe helper: what ring `ring` should hold at absolute ring-level voxel p: the generator and
+	// every edit op in order, evaluated directly.
+	int expected_voxel(int ring, Vector3i p) const;
+	// The edit log as bytes, and back (load replaces the log: call after create() and before the first
+	// update(), or the sectors already built keep what they had).
+	PackedByteArray save_edits() const;
+	bool load_edits(const PackedByteArray &data);
 
 	// For VoxelPhysics (main thread): the ring set it reads ring 0's voxels from. Null before create().
 	vox::RingSet *ring_set() { return set_.get(); }

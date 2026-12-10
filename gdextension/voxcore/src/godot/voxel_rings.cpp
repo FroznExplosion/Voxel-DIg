@@ -34,6 +34,14 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gpu_sectors_per_frame"), &VoxelRings::get_gpu_sectors_per_frame);
 	ClassDB::bind_method(D_METHOD("set_gpu_gen_ms", "ms"), &VoxelRings::set_gpu_gen_ms);
 	ClassDB::bind_method(D_METHOD("get_gpu_gen_ms"), &VoxelRings::get_gpu_gen_ms);
+	ClassDB::bind_method(D_METHOD("edit_sphere", "centre", "radius", "mode", "value"), &VoxelRings::edit_sphere);
+	ClassDB::bind_method(D_METHOD("edit_box", "lo", "hi", "mode", "value"), &VoxelRings::edit_box);
+	ClassDB::bind_method(D_METHOD("get_edit_count"), &VoxelRings::get_edit_count);
+	ClassDB::bind_static_method("VoxelRings", D_METHOD("make_value", "color", "material"), &VoxelRings::make_value);
+	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);
+	ClassDB::bind_method(D_METHOD("expected_voxel", "ring", "p"), &VoxelRings::expected_voxel);
+	ClassDB::bind_method(D_METHOD("save_edits"), &VoxelRings::save_edits);
+	ClassDB::bind_method(D_METHOD("load_edits", "data"), &VoxelRings::load_edits);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_from_ring"), "set_gpu_from_ring", "get_gpu_from_ring");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_sectors_per_frame"), "set_gpu_sectors_per_frame", "get_gpu_sectors_per_frame");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gpu_gen_ms"), "set_gpu_gen_ms", "get_gpu_gen_ms");
@@ -314,6 +322,102 @@ Dictionary VoxelRings::get_stats() const {
 	d["gpu_sectors_total"] = int64_t(gpu_sectors_total_);
 	d["gpu_jobs_queued"] = int64_t(set_->gpu_jobs_queued());
 	return d;
+}
+
+namespace {
+int32_t to_voxel(float metres) {
+	return int32_t(std::floor(double(metres) / double(vox::VOXEL_SIZE_M)));
+}
+} // namespace
+
+float VoxelRings::edit_sphere(Vector3 centre, float radius, int mode, int value) {
+	if (!set_ || mode < 0 || mode > 2) {
+		return 0.0f;
+	}
+	vox::EditOp op;
+	op.shape = vox::EditShape::Sphere;
+	op.mode = vox::EditMode(mode);
+	op.value = vox::Value(value);
+	const double vs = vox::VOXEL_SIZE_M;
+	op.a[0] = int32_t(std::lround(double(centre.x) / vs));
+	op.a[1] = int32_t(std::lround(double(centre.y) / vs));
+	op.a[2] = int32_t(std::lround(double(centre.z) / vs));
+	op.r = std::max(1, int32_t(std::lround(double(radius) / vs)));
+	return float(set_->add_edit(op));
+}
+
+float VoxelRings::edit_box(Vector3 lo, Vector3 hi, int mode, int value) {
+	if (!set_ || mode < 0 || mode > 2) {
+		return 0.0f;
+	}
+	vox::EditOp op;
+	op.shape = vox::EditShape::Box;
+	op.mode = vox::EditMode(mode);
+	op.value = vox::Value(value);
+	op.a[0] = to_voxel(lo.x);
+	op.a[1] = to_voxel(lo.y);
+	op.a[2] = to_voxel(lo.z);
+	op.b[0] = to_voxel(hi.x);
+	op.b[1] = to_voxel(hi.y);
+	op.b[2] = to_voxel(hi.z);
+	return float(set_->add_edit(op));
+}
+
+int VoxelRings::get_edit_count() const {
+	return set_ ? int(set_->edits().size()) : 0;
+}
+
+int VoxelRings::make_value(Color color, int material) {
+	return int(vox::make_value(vox::rgb565(uint32_t(color.get_r8()), uint32_t(color.get_g8()), uint32_t(color.get_b8())), uint32_t(material)));
+}
+
+Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) const {
+	Dictionary d;
+	if (!set_) {
+		return d;
+	}
+	const double vs = vox::VOXEL_SIZE_M;
+	const double o[3] = { double(origin.x) / vs, double(origin.y) / vs, double(origin.z) / vs };
+	const double v[3] = { double(dir.x), double(dir.y), double(dir.z) };
+	int32_t hit[3], before[3];
+	if (!set_->raycast(o, v, double(max_dist) / vs, hit, before)) {
+		return d;
+	}
+	d["hit"] = Vector3i(hit[0], hit[1], hit[2]);
+	d["before"] = Vector3i(before[0], before[1], before[2]);
+	d["position"] = Vector3(float((hit[0] + 0.5) * vs), float((hit[1] + 0.5) * vs), float((hit[2] + 0.5) * vs));
+	return d;
+}
+
+int VoxelRings::expected_voxel(int ring, Vector3i p) const {
+	if (!set_) {
+		return 0;
+	}
+	vox::Value v = set_->generator().voxel(ring, p.x, p.y, p.z);
+	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+	if (ops) {
+		for (const vox::EditOp &op : *ops) {
+			if (op.contains(ring, p.x, p.y, p.z)) {
+				v = op.apply(v);
+			}
+		}
+	}
+	return int(v);
+}
+
+PackedByteArray VoxelRings::save_edits() const {
+	PackedByteArray out;
+	if (!set_) {
+		return out;
+	}
+	const std::vector<uint8_t> bytes = set_->edits().save();
+	out.resize(int64_t(bytes.size()));
+	std::memcpy(out.ptrw(), bytes.data(), bytes.size());
+	return out;
+}
+
+bool VoxelRings::load_edits(const PackedByteArray &data) {
+	return set_ && set_->load_edits(data.ptr(), size_t(data.size()));
 }
 
 int VoxelRings::debug_voxel(int ring, Vector3i p) const {

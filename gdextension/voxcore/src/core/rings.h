@@ -12,6 +12,7 @@
 // Nothing here waits on a worker (D4): poll() takes what is finished, within a time budget (D6).
 #pragma once
 
+#include "core/edit_ops.h"
 #include "core/terrain_gen.h"
 #include "core/world.h"
 
@@ -119,10 +120,24 @@ public:
 	IVec3s render_lo(int r) const { return rings_[r]->render_lo; }
 	IVec3s render_hi(int r) const { return rings_[r]->render_hi; }
 
+	// Terrain edits (Docs/EditPlan.md). Main thread. The op joins the log; the CPU rings apply it in
+	// place now (ring 0 sectors it changes are reported to the collision like regenerated ones);
+	// sectors generated later apply it while they are built. Returns the main-thread ms it took.
+	double add_edit(const EditOp &op);
+	const EditLog &edits() const { return edits_; }
+	// Replace the log with a saved one. Only before the rings start (the first set_camera): sectors
+	// already built keep what they had.
+	bool load_edits(const uint8_t *data, size_t size) { return edits_.load(data, size); }
+	// The first solid voxel of ring 0 along a ray (level-0 voxel units: origin, direction, at most
+	// `max_dist` voxels), inside ring 0's render window. `hit` is that voxel, `before` the air voxel
+	// the ray came from. Main thread (reads ring 0's World).
+	bool raycast(const double origin[3], const double dir[3], double max_dist, int32_t hit[3], int32_t before[3]) const;
+
 private:
 	struct Build {
 		int ring;
 		uint64_t move_id;
+		size_t ops_seen = 0;  // edit ops applied while building (the log's size when scheduled)
 		IVec3s sector;  // absolute
 		SectorBuild build;
 	};
@@ -171,6 +186,10 @@ private:
 	void schedule_all(Ring &r);
 	void schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int32_t y_hi);
 	IVec3s camera_sector(const Ring &r) const;
+	EditLog edits_;
+	// Apply ops (indices into `ops`) to the stored sector `sector` (absolute) of ring r in place.
+	// Returns the bricks changed.
+	int apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList &ops, const std::vector<uint32_t> &which);
 };
 
 } // namespace vox
