@@ -34,6 +34,20 @@ func _run() -> void:
 	scene.camera.look_from(pos, pos + Vector3(10, -12, 0))
 	for i in 60:
 		await get_tree().process_frame
+	# The tool's own path once (aim through ring 0, dig, place, reload the log as F9 does).
+	var tool: EditTool = scene.edit_tool
+	var aim := tool.target()
+	var dug := tool.act(0)
+	var placed := tool.act(1)
+	var n_before := w.get_edit_count()
+	scene.load_edits(w.save_edits())
+	w = scene.world
+	while scene.loading:
+		await get_tree().process_frame
+	print("[edit] tool: target %s, dig %.2f ms, place %.2f ms; reload kept %d of %d ops" % [
+			aim.get("position", "none"), dug, placed, w.get_edit_count(), n_before])
+	pos = Vector3(0, w.terrain_height(0, 0) + 12.0, 0)
+	scene.camera.look_from(pos, pos + Vector3(10, -12, 0))
 	var t_start := Time.get_time_string_from_system()
 	var dt := []
 	var edit_ms := []
