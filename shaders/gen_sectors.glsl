@@ -111,7 +111,7 @@ uint cv_flags(int level, int bx, int by, int bz, int hmin, int hmax) {
 	const ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
 	const ivec3 hi = lo + ivec3(15 * s);
 	const int dmin = hmin - hi.y, dmax = hmax - lo.y;
-	if (dmax < 0 || dmin > TG_CAVE_DEPTH_MAX) {
+	if (dmax < 0 || dmin > tg_cave_depth_max(level)) {
 		return 0u;
 	}
 	const ivec3 c = lo + ivec3(7 * s);
@@ -124,19 +124,19 @@ uint cv_flags(int level, int bx, int by, int bz, int hmin, int hmax) {
 			flags |= 1u;
 		}
 	}
-	if (dmax >= TG_CHAMBER_DEPTH_MIN) {
+	if (level == 0 && dmax >= TG_CHAMBER_DEPTH_MIN) {
 		const ivec2 a = cv_range(2, lo, hi, c, ext);
 		const ivec2 b = cv_range(3, lo, hi, c, ext);
 		if ((2 * a.y + b.y) / 3 > TG_CHAMBER_THRESHOLD) {
 			flags |= 2u;
 		}
 	}
-	return flags;
+	return flags != 0u && level > 0 ? flags | 4u : flags;  // bit 2: the shallow limit (rings 1+)
 }
 
 // As tg_cave_at, from the shared corners.
 bool cv_cave(uint flags, ivec3 p, int depth) {
-	if (flags == 0u || depth < 0 || depth > TG_CAVE_DEPTH_MAX) {
+	if ((flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
 		return false;
 	}
 	if ((flags & 1u) != 0u) {
