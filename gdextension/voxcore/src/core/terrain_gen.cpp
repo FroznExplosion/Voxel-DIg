@@ -164,8 +164,12 @@ struct NoiseBlock {
 // Tunnels where two noises are both near their middle (the meeting of two zero-sets is a line);
 // they may break the surface (entrances). Chambers where a two-octave noise is high, from 4 m down.
 // Only rings up to CAVE_MAX_LEVEL carve them: farther rings stay solid, as thin things vanish.
-constexpr int CAVE_MAX_LEVEL = 0;  // ring 0 for now: ring 1 fails the gate flight with either sector pass (CavePlan.md decision 5)
-constexpr int32_t CAVE_DEPTH_MAX = 800;      // 40 m under the surface
+// Ring 0 carves the whole band; rings 1+ only tunnels in the top CAVE_DEPTH_SHALLOW, so entrances
+// show from afar without generating the 40 m band (CavePlan.md decision 5).
+constexpr int CAVE_MAX_LEVEL = 1;
+constexpr int32_t CAVE_DEPTH_MAX = 800;      // 40 m under the surface (ring 0)
+constexpr int32_t CAVE_DEPTH_SHALLOW = 100;  // 5 m (rings 1+: tunnels only)
+inline int32_t cave_depth_max(int level) { return level == 0 ? CAVE_DEPTH_MAX : CAVE_DEPTH_SHALLOW; }
 constexpr int32_t CHAMBER_DEPTH_MIN = 80;    // 4 m
 constexpr int TUNNEL_LOG2 = 8;               // 12.8 m lattice
 constexpr int32_t TUNNEL_WIDTH = 1100;       // |noise - 32768| under this on both noises
@@ -189,7 +193,7 @@ bool cave_blocks(uint32_t seed, int level, int32_t bx, int32_t by, int32_t bz, i
 	const int32_t lo[3] = { bx * 16 * s + half, by * 16 * s + half, bz * 16 * s + half };
 	const int32_t hi[3] = { lo[0] + 15 * s, lo[1] + 15 * s, lo[2] + 15 * s };
 	const int32_t dmin = hmin - hi[1], dmax = hmax - lo[1];
-	if (dmax < 0 || dmin > CAVE_DEPTH_MAX) {
+	if (dmax < 0 || dmin > cave_depth_max(level)) {
 		return false;
 	}
 	const int32_t c[3] = { lo[0] + 7 * s, lo[1] + 7 * s, lo[2] + 7 * s };
@@ -202,7 +206,7 @@ bool cave_blocks(uint32_t seed, int level, int32_t bx, int32_t by, int32_t bz, i
 		out.t2.range(c, ext, rl, rh);
 		out.tunnels = rl - 32768 < TUNNEL_WIDTH && rh - 32768 > -TUNNEL_WIDTH;
 	}
-	if (dmax >= CHAMBER_DEPTH_MIN) {
+	if (level == 0 && dmax >= CHAMBER_DEPTH_MIN) {
 		int32_t al, ah, bl, bh;
 		out.ca.init(seed, lo, hi, CHAMBER_LOG2_A, 200);
 		out.ca.range(c, ext, al, ah);
@@ -243,7 +247,7 @@ inline int32_t solid_threshold(int32_t s) {
 } // namespace
 
 bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const {
-	if (level > CAVE_MAX_LEVEL || depth < 0 || depth > CAVE_DEPTH_MAX) {
+	if (level > CAVE_MAX_LEVEL || depth < 0 || depth > cave_depth_max(level)) {
 		return false;
 	}
 	const int32_t t1 = value_noise3(seed_, px, py, pz, TUNNEL_LOG2, 210) - 32768;
@@ -253,7 +257,7 @@ bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t 
 			return true;
 		}
 	}
-	if (depth < CHAMBER_DEPTH_MIN) {
+	if (level != 0 || depth < CHAMBER_DEPTH_MIN) {
 		return false;
 	}
 	const int32_t n = (2 * value_noise3(seed_, px, py, pz, CHAMBER_LOG2_A, 200) + value_noise3(seed_, px, py, pz, CHAMBER_LOG2_B, 201)) / 3;
@@ -394,7 +398,7 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 		}
 	}
 	auto cave = [&](int x, int y, int z, int32_t depth) {
-		if (depth < 0 || depth > CAVE_DEPTH_MAX) {
+		if (depth < 0 || depth > cave_depth_max(col.level)) {
 			return false;
 		}
 		const uint8_t b = hit[dense_index(x, y, z)];

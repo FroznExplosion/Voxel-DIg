@@ -9,13 +9,14 @@ extends "res://tools/probes/probe.gd"
 ## Bricks per level 0..7: the surface brick of random columns (mixed: every branch of value_for,
 ## grass, dry grass, cliff, dirt, strata, snow on mountains), the bricks just above and below it,
 ## a deep uniform one, and columns far out (+-100 km, negative coordinates: floor division and
-## arithmetic shifts). Levels 0-1 (the levels that carve caves, CAVE_LEVELS) add bricks in the cave band (4-40 m under the surface): a
+## arithmetic shifts). Levels 0-1 (the levels that carve caves, CAVE_LEVELS) add bricks in their cave band
+## (ring 0: 4-40 m down; ring 1: the top 5 m, tunnels only) (4-40 m under the surface): a
 ## deep brick that comes out mixed has a cave in it (Docs/CavePlan.md), and some must.
 
 const SEEDS := [7, 1234567]
 const PER_LEVEL := 24
 const CAVE_BRICKS := 192  ## per level that carves caves
-const CAVE_LEVELS := 1    ## CAVE_MAX_LEVEL + 1 (core/terrain_gen.cpp, TG_CAVE_MAX_LEVEL)
+const CAVE_LEVELS := 2    ## CAVE_MAX_LEVEL + 1 (core/terrain_gen.cpp, TG_CAVE_MAX_LEVEL)
 
 var rd: RenderingDevice
 
@@ -67,8 +68,10 @@ func _run() -> void:
 		# The set must exercise mixed bricks (the generator's branches), not only empty ones.
 		check("seed %d: the bricks include mixed ones at every level" % seed, kinds.mixed >= 8 * 8, "%d mixed" % kinds.mixed)
 		for level in CAVE_LEVELS:
-			note("seed %d level %d: %d of %d cave-band bricks hold a cave" % [seed, level, cave_bricks[level], CAVE_BRICKS])
-			check("seed %d level %d: caves are generated (and compared)" % [seed, level], cave_bricks[level] >= 5, "%d" % cave_bricks[level])
+			note("seed %d level %d: %d of %d cave-band bricks are mixed with air" % [seed, level, cave_bricks[level], CAVE_BRICKS])
+		# Ring 0's band is 4+ m down, so air there is a cave. Ring 1's band starts at the surface, where
+		# air is ordinary: its caves are covered by the bit-exact comparison and by gpu_ring_probe.
+		check("seed %d: caves are generated (and compared)" % seed, cave_bricks[0] >= 5, "%d" % cave_bricks[0])
 	rd.free_rid(pipe)
 	rd.free_rid(shader)
 	rd.free()
@@ -99,7 +102,9 @@ func _pick_bricks(seed: int) -> PackedInt32Array:
 			var bx := rng.randi_range(-span, span)
 			var bz := rng.randi_range(-span, span)
 			var h := VoxCore.gen_height(seed, bx * 16 * s + 8 * s, bz * 16 * s + 8 * s, level)
-			var by := floori(float(h) / (16 * s)) - rng.randi_range(5, int(40.0 / (0.8 * s)))
+			# Ring 0 carves 4-40 m down; rings 1+ only tunnels in the top 5 m (CavePlan.md decision 5).
+			var deepest := int(40.0 / (0.8 * s)) if level == 0 else 3
+			var by := floori(float(h) / (16 * s)) - rng.randi_range(5 if level == 0 else 0, deepest)
 			out.append_array([bx, by, bz, level])
 	return out
 

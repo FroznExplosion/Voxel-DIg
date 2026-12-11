@@ -132,8 +132,12 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 
 // ---- Caves (as TerrainGen::cave_at / cave_possible / fill_brick; Docs/CavePlan.md) ----
 
-#define TG_CAVE_MAX_LEVEL 0
+#define TG_CAVE_MAX_LEVEL 1
 #define TG_CAVE_DEPTH_MAX 800
+#define TG_CAVE_DEPTH_SHALLOW 100  // rings 1+: tunnels only, in the top 5 m (as terrain_gen.cpp)
+int tg_cave_depth_max(int level) {
+	return level == 0 ? TG_CAVE_DEPTH_MAX : TG_CAVE_DEPTH_SHALLOW;
+}
 #define TG_CHAMBER_DEPTH_MIN 80
 #define TG_TUNNEL_LOG2 8
 #define TG_TUNNEL_WIDTH 1100
@@ -221,7 +225,8 @@ ivec2 tg_noise3_range(uint seed, ivec3 lo, ivec3 hi, ivec3 c, int ext, int cl, u
 }
 
 // Which caves brick (bx, by, bz) at `level` may hold (as cave_blocks): bit 0 tunnels, bit 1
-// chambers; 0 proves it cave-free.
+// chambers (ring 0 only), bit 2 set at rings 1+ (depth limit TG_CAVE_DEPTH_SHALLOW); 0 proves it
+// cave-free.
 uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int hmax) {
 	if (level > TG_CAVE_MAX_LEVEL) {
 		return 0u;
@@ -230,7 +235,7 @@ uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int h
 	const ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
 	const ivec3 hi = lo + ivec3(15 * s);
 	const int dmin = hmin - hi.y, dmax = hmax - lo.y;
-	if (dmax < 0 || dmin > TG_CAVE_DEPTH_MAX) {
+	if (dmax < 0 || dmin > tg_cave_depth_max(level)) {
 		return 0u;
 	}
 	const ivec3 c = lo + ivec3(7 * s);
@@ -243,19 +248,19 @@ uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int h
 			flags |= 1u;
 		}
 	}
-	if (dmax >= TG_CHAMBER_DEPTH_MIN) {
+	if (level == 0 && dmax >= TG_CHAMBER_DEPTH_MIN) {
 		const ivec2 a = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_A, 200u);
 		const ivec2 b = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_B, 201u);
 		if ((2 * a.y + b.y) / 3 > TG_CHAMBER_THRESHOLD) {
 			flags |= 2u;
 		}
 	}
-	return flags;
+	return flags != 0u && level > 0 ? flags | 4u : flags;  // bit 2: the shallow limit (rings 1+)
 }
 
 // Is the voxel centre p, `depth` under its column's surface, a cave (given the brick's flags)?
 bool tg_cave_at(uint seed, uint flags, ivec3 p, int depth) {
-	if (flags == 0u || depth < 0 || depth > TG_CAVE_DEPTH_MAX) {
+	if ((flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
 		return false;
 	}
 	if ((flags & 1u) != 0u) {

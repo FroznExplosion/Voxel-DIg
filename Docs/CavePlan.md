@@ -26,8 +26,9 @@ overhang bands, in both generators). The design authority stays SystemDesign.md.
    bricks one at a time, then dropped 35 frames in the gate flight (generation p99 32 ms). Ring 1
    caves were to come back after the sector pass was split per brick (GpuGenPlan, "After step 4").
    **2026-12-11:** the per-brick pass did worse (54 dropped, generation p99 23.9 ms; Status.md), so
-   ring 1 stays without caves. Next idea: ring 1 carves only bricks near the surface, where entrances
-   show. The GPU code is in place behind `TG_CAVE_MAX_LEVEL`; `gpu_gen_probe` covers levels
+   ring 1 stays without the band. **Built the same day:** rings 1+ carve tunnels only, and only in
+   the top 5 m (`CAVE_DEPTH_SHALLOW`, flag bit 2 on the GPU), so entrances show past ring 0. Gate
+   flight passed (3,602 frames in 60 s, one 33.6 ms frame; Status.md). The GPU code is in place behind `TG_CAVE_MAX_LEVEL`; `gpu_gen_probe` covers levels
    0..`CAVE_LEVELS`-1.
 
 ## Not done
