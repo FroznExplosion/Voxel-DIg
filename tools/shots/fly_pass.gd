@@ -6,11 +6,13 @@ extends Node
 ## frame time, primary-march GPU ms, the rings' main-thread update ms and how far behind the rings
 ## fall (jobs pending). Settings defaults, never saved. Timing: editor closed, nothing else running,
 ## heat after (CLAUDE.md). `--no-vsync` for pass costs (MarchExperiments.md round 4).
-##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync] [--cpu-gen | --gpu-gen] [--mountains]
+##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync] [--cpu-gen | --gpu-gen] [--gen-sectors | --gen-bricks] [--mountains]
 ## (worktree with override.cfg). Terrain generation follows the setting (GPU by default);
 ## `--cpu-gen` / `--gpu-gen` choose it for the run (Docs/GpuGenPlan.md). With GPU generation the pass
 ## also reports the generation passes' GPU ms, sectors per frame and the most pages in use (for
 ## sizing the GPU part of the pools). Both ways report CPU worker ms of generation.
+## `--gen-sectors` / `--gen-bricks`: the GPU sector pass for the run, one workgroup per sector (the
+## default) or per brick (VoxelRenderer.gen_bricks; A/B).
 ## `--mountains`: start over the highest ground found within 40 km and fly 60 s (3 km) instead.
 
 const SPEED := 50.0
@@ -42,6 +44,11 @@ func _run() -> void:
 	scene.measuring = true
 	scene.camera.scripted = true
 	scene.renderer.set_gather_stats(true)
+	if "--gen-sectors" in OS.get_cmdline_user_args():
+		scene.renderer.gen_bricks = false
+	elif "--gen-bricks" in OS.get_cmdline_user_args():
+		scene.renderer.gen_bricks = true
+	print("[fly] GPU sector pass: %s" % ("gen_bricks" if scene.renderer.gen_bricks else "gen_sectors"))
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
@@ -89,7 +96,7 @@ func _run() -> void:
 	var worker_ms0: float = w.get_stats().gen_ms_total
 	var jobs := 0
 	var pages_min := [1 << 30, 1 << 30, 1 << 30]  # least pages free seen: brick, leaf, payload
-	var pass_sum := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # heights, free, sectors, settle, pyramid, upload
+	var pass_sum := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # heights, free, measure, settle, pyramid, upload, alloc, write
 	var pass_frames := 0
 	var budget_min := 1 << 30
 	var budget_max := 0
@@ -128,7 +135,7 @@ func _run() -> void:
 			if r.gen_sectors > 0:
 				pass_frames += 1
 				var pm: PackedFloat64Array = r.gen_pass_ms
-				for k in pm.size():
+				for k in mini(pm.size(), pass_sum.size()):
 					pass_sum[k] += pm[k]
 			if s.last_gpu_sectors > 0:
 				budget_min = mini(budget_min, s.gpu_sector_budget)
@@ -185,9 +192,9 @@ func _run() -> void:
 				r.gen_brick_pages - pages_min[0], r.gen_brick_pages, r.gen_leaf_pages - pages_min[1], r.gen_leaf_pages,
 				r.gen_payload_pages - pages_min[2], r.gen_payload_pages, r.gen_overflow_bricks + r.gen_overflow_sectors])
 	if pass_frames > 0:
-		print("[fly] GPU generation by pass (mean of generating frames, ms): heights %.3f, free %.3f, sectors %.3f, settle %.3f, pyramid %.3f, upload %.3f" % [
-				pass_sum[0] / pass_frames, pass_sum[1] / pass_frames, pass_sum[2] / pass_frames, pass_sum[3] / pass_frames,
-				pass_sum[4] / pass_frames, pass_sum[5] / pass_frames])
+		print("[fly] GPU generation by pass (mean of generating frames, ms): heights %.3f, free %.3f, measure %.3f, alloc %.3f, write %.3f, settle %.3f, pyramid %.3f, upload %.3f" % [
+				pass_sum[0] / pass_frames, pass_sum[1] / pass_frames, pass_sum[2] / pass_frames, pass_sum[6] / pass_frames,
+				pass_sum[7] / pass_frames, pass_sum[3] / pass_frames, pass_sum[4] / pass_frames, pass_sum[5] / pass_frames])
 	print("[fly] voxel data %.1f MB, GPU pools %.0f MB (live %.1f MB), overflows %d" % [st.packed_bytes / 1e6, st.gpu_pool_bytes / 1e6, st.gpu_bytes_reserved / 1e6, st.gpu_overflows])
 	print("[fly] start %s end %s (heat: python tools/heat_sum.py %s %s in brickcity)" % [t_start, t_end, t_start.substr(0, 5), t_end.substr(0, 5)])
 	get_tree().quit(0)

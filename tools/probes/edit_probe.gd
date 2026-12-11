@@ -74,6 +74,49 @@ func _check_ops(r: VoxelRings, label: String) -> void:
 	check("%s: every ring holds generator + ops" % label, bad == 0 and differs_from_gen > 0, "%d of %d differ, %d edited" % [bad, n, differs_from_gen])
 
 
+## Islands (Docs/IslandPlan.md steps 1-2): a tower filled up from the ground and cut through 3 m up.
+## The top comes loose as one island (a solid box: exactly the tower above the cut) and leaves the
+## world on every ring as a Mask carve op (checked with the other ops); the stump stays. Carving
+## plain ground detaches nothing but specks (voxels left touching only at an edge or corner).
+func _island(rock: int, t: Vector3) -> void:
+	rings.islands_enabled = true
+	var vs := rings.get_voxel_size()
+	t.y = rings.terrain_height(t.x, t.z)
+	var t_lo := t + Vector3(-0.75, -2.0, -0.75)
+	var t_hi := t + Vector3(0.75, 9.0, 0.75)
+	rings.edit_box(t_lo, t_hi, 1, rock)
+	ops.append([t_lo, t_hi, "box"])
+	var cut_lo := t + Vector3(-1.0, 3.0, -1.0)
+	var cut_hi := t + Vector3(1.0, 3.5, 1.0)
+	var ms := rings.edit_box(cut_lo, cut_hi, 0, 0)
+	var det: Array = rings.take_detached()
+	var st: Dictionary = rings.get_island_stats()
+	note("tower cut: edit %.2f ms; islands: %d components, %d anchored, %d visited, %d sectors, fill %.3f ms (fetch %.3f), detach %.3f ms" % [
+			ms, st.components, st.anchored, st.visited, st.sectors_read, st.fill_ms, st.fetch_ms, st.ms])
+	var ok := det.size() == 1
+	var detail := "%d islands" % det.size()
+	if ok:
+		var d: Dictionary = det[0]
+		var size: Vector3i = d.hi - d.lo
+		detail = "box %s..%s, %d voxels" % [d.lo, d.hi, d.voxels]
+		ok = d.voxels == size.x * size.y * size.z and size.x == 30 and size.z == 30 \
+				and absi(d.lo.y - int(floor(cut_hi.y / vs))) <= 1 and absi(d.hi.y - int(floor(t_hi.y / vs))) <= 1
+	check("islands: the tower's top comes loose as one island (exactly the box above the cut)", ok, detail)
+	var c := Vector3(t.x + 6.0, 0.0, t.z)
+	c.y = rings.terrain_height(c.x, c.z)
+	rings.edit_sphere(c, 1.0, 0, 0)
+	ops.append([c, 1.0, "sphere"])
+	# Voxels the sphere leaves touching the rest only at an edge or a corner come loose too (the fill
+	# joins faces): specks, debris later. Nothing bigger may.
+	det = rings.take_detached()
+	var big := 0
+	for d in det:
+		note("crater detached %s..%s, %d voxels" % [d.lo, d.hi, d.voxels])
+		big += 1 if d.voxels >= 64 else 0
+	check("islands: a crater in plain ground detaches nothing but specks", big == 0, "%d islands, %d of 64+ voxels" % [det.size(), big])
+	rings.islands_enabled = false
+
+
 func _run() -> void:
 	rings = _make(0)
 	var cam := Vector3(40.0, 0.0, -25.0)
@@ -118,6 +161,7 @@ func _run() -> void:
 	c3.y = rings.terrain_height(c3.x, c3.z)
 	ops.append([c3, 12.0, "sphere"])
 	note("carve r 12 m: %.2f ms" % rings.edit_sphere(c3, 12.0, 0, 0))
+	_island(rock, c1 + Vector3(-10.0, 0.0, -8.0))
 	await _settle(rings, cam, "after ops")
 	_check_ops(rings, "after ops")
 	for i in 300:

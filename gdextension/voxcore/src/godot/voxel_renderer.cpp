@@ -21,6 +21,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 
@@ -91,6 +92,34 @@ struct GenPush {
 };
 static_assert(sizeof(GenPush) == 64, "push constant layout");
 
+// One body for shaders/voxel_objects.glsl (std430, 128 bytes): rows of the object-to-world
+// rotation with the grid corner relative to the camera (m) in w, the same for the last frame (corner
+// relative to this frame's camera), dims + words per row, pool offsets of bits, prefix, values + id.
+struct ObjectRow {
+	float rot[12];
+	float prev_rot[12];
+	uint32_t dims[4];
+	uint32_t offs[4];
+};
+static_assert(sizeof(ObjectRow) == 128, "object row layout");
+constexpr uint32_t OBJECTS_MAX = 64;             // drawn per frame (BodySet caps live bodies at 32)
+constexpr uint32_t POOL_UINTS = 4u << 20;        // 16 MB of grids
+
+void quat_rows(const float q[4], const double corner[3], float out[12]) {
+	const float x = q[0], y = q[1], z = q[2], w = q[3];
+	const float m[3][3] = {
+		{ 1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w) },
+		{ 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w) },
+		{ 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y) },
+	};
+	for (int r = 0; r < 3; ++r) {
+		out[r * 4 + 0] = m[r][0];
+		out[r * 4 + 1] = m[r][1];
+		out[r * 4 + 2] = m[r][2];
+		out[r * 4 + 3] = float(corner[r]);
+	}
+}
+
 // Read a shader source under res://shaders/, expanding `#include "file"` (relative to that folder).
 String load_source(const String &path, int depth = 0) {
 	const String text = FileAccess::get_file_as_string(path);
@@ -125,6 +154,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_world"), &VoxelRenderer::get_world);
 	ClassDB::bind_method(D_METHOD("set_rings", "rings"), &VoxelRenderer::set_rings);
 	ClassDB::bind_method(D_METHOD("get_rings"), &VoxelRenderer::get_rings);
+	ClassDB::bind_method(D_METHOD("set_physics", "physics"), &VoxelRenderer::set_physics);
+	ClassDB::bind_method(D_METHOD("get_physics"), &VoxelRenderer::get_physics);
 	ClassDB::bind_method(D_METHOD("set_step_cap", "steps"), &VoxelRenderer::set_step_cap);
 	ClassDB::bind_method(D_METHOD("get_step_cap"), &VoxelRenderer::get_step_cap);
 	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &VoxelRenderer::set_debug_view);
@@ -134,6 +165,9 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_lod_distance", "metres"), &VoxelRenderer::set_lod_distance);
 	ClassDB::bind_method(D_METHOD("get_lod_distance"), &VoxelRenderer::get_lod_distance);
 	ClassDB::bind_method(D_METHOD("set_gather_stats", "on"), &VoxelRenderer::set_gather_stats);
+	ClassDB::bind_method(D_METHOD("set_gen_bricks", "on"), &VoxelRenderer::set_gen_bricks);
+	ClassDB::bind_method(D_METHOD("get_gen_bricks"), &VoxelRenderer::get_gen_bricks);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "gen_bricks"), "set_gen_bricks", "get_gen_bricks");
 	ClassDB::bind_method(D_METHOD("get_gather_stats"), &VoxelRenderer::get_gather_stats);
 	ClassDB::bind_method(D_METHOD("set_lighting", "sun_dir", "sun_color", "sky_color", "ground_color"), &VoxelRenderer::set_lighting);
 	ClassDB::bind_method(D_METHOD("get_stats"), &VoxelRenderer::get_stats);
@@ -156,7 +190,8 @@ void VoxelRenderer::_notification(int p_what) {
 	}
 	Array rids;
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
-				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_ }) {
+				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
+				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
@@ -192,6 +227,16 @@ Ref<VoxelRings> VoxelRenderer::get_rings() const {
 	return rings_;
 }
 
+void VoxelRenderer::set_physics(const Ref<VoxelPhysics> &p) {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	physics_ = p;
+}
+
+Ref<VoxelPhysics> VoxelRenderer::get_physics() const {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	return physics_;
+}
+
 void VoxelRenderer::set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground) {
 	std::lock_guard<std::mutex> lock(settings_mutex_);
 	sun_dir_ = sun_dir.normalized();
@@ -206,6 +251,10 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["status"] = status_;
 	d["march_gpu_ms"] = march_gpu_ms_;
 	d["composite_gpu_ms"] = composite_gpu_ms_;
+	d["objects_gpu_ms"] = objects_gpu_ms_;
+	d["objects_drawn"] = int64_t(objects_drawn_);
+	d["objects_skipped"] = int64_t(objects_skipped_);
+	d["objects_pool_uints"] = int64_t(pool_used_);
 	d["callback_cpu_ms"] = callback_cpu_ms_;
 	d["upload_cpu_ms"] = upload_cpu_ms_;
 	d["upload_bytes"] = int64_t(upload_bytes_);
@@ -229,7 +278,7 @@ Dictionary VoxelRenderer::get_stats() const {
 		for (double v : gen_pass_ms_) {
 			pm.push_back(v);
 		}
-		d["gen_pass_ms"] = pm;  // heights, free, sectors, settle, pyramid, upload (gather_stats only)
+		d["gen_pass_ms"] = pm;  // heights, free, measure, settle, pyramid, upload, alloc, write (gather_stats only)
 	}
 	d["gen_chunks"] = int64_t(gen_chunks_frame_);
 	d["gen_pipelines"] = gen_sectors_pipeline_.is_valid() && gen_passes_pipeline_.is_valid();
@@ -348,9 +397,18 @@ bool VoxelRenderer::ensure_init() {
 	// GPU terrain generation and the probe sampler (optional: without them rings stay CPU-only).
 	gen_passes_shader_ = compile("res://shaders/gen_passes.glsl", "VoxelGenPasses");
 	gen_sectors_shader_ = compile("res://shaders/gen_sectors.glsl", "VoxelGenSectors");
-	if (gen_passes_shader_.is_valid() && gen_sectors_shader_.is_valid()) {
+	gen_bricks_shader_ = compile("res://shaders/gen_bricks.glsl", "VoxelGenBricks");
+	if (gen_passes_shader_.is_valid() && gen_sectors_shader_.is_valid() && gen_bricks_shader_.is_valid()) {
 		gen_passes_pipeline_ = rd_->compute_pipeline_create(gen_passes_shader_);
 		gen_sectors_pipeline_ = rd_->compute_pipeline_create(gen_sectors_shader_);
+		gen_bricks_pipeline_ = rd_->compute_pipeline_create(gen_bricks_shader_);
+	}
+	objects_shader_ = compile("res://shaders/voxel_objects.glsl", "VoxelObjects");
+	if (objects_shader_.is_valid()) {
+		objects_pipeline_ = rd_->compute_pipeline_create(objects_shader_);
+		objects_buf_ = rd_->storage_buffer_create(OBJECTS_MAX * sizeof(ObjectRow));
+		pool_buf_ = rd_->storage_buffer_create(POOL_UINTS * 4u);
+		pool_free_.push_back({ 0, POOL_UINTS });
 	}
 	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
 	if (sample_shader_.is_valid()) {
@@ -453,6 +511,8 @@ void VoxelRenderer::sync_world() {
 			rd_->buffer_clear(bufs_[vox::BUF_GEN_STATE], 0, uint32_t(cap_.bytes(vox::BUF_GEN_STATE)));
 			// The column-heights cache empty (tag zero: no column held).
 			rd_->buffer_clear(bufs_[vox::BUF_GEN_SCRATCH], 0, uint32_t(cap_.bytes(vox::BUF_GEN_SCRATCH)));
+			// No Mask op has words yet (heads zero).
+			rd_->buffer_clear(bufs_[vox::BUF_GEN_MASKS], 0, vox::GEN_MAX_OPS * 4);
 		}
 		std::memset(gen_header_, 0, sizeof(gen_header_));
 	}
@@ -541,6 +601,8 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 2, bufs_[vox::BUF_GEN_SCRATCH]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 3, bufs_[vox::BUF_GEN_OPS]));
 		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 4, bufs_[vox::BUF_GEN_OPLIST]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, bufs_[vox::BUF_GEN_RECS]));
+		u0.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, bufs_[vox::BUF_GEN_MASKS]));
 		TypedArray<Ref<RDUniform>> u1;
 		for (int b = 0; b <= vox::BUF_HEIGHTS; ++b) {
 			u1.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
@@ -550,7 +612,7 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	};
 	RID pa0, pa1, se0, se1;
 	sets(gen_passes_shader_, pa0, pa1);
-	sets(gen_sectors_shader_, se0, se1);
+	sets(gen_bricks_ ? gen_bricks_shader_ : gen_sectors_shader_, se0, se1);
 	// One compute list per pass: the render graph orders them by the buffers they share.
 	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups, int pass) {
 		if (groups == 0) {
@@ -576,7 +638,15 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	}
 	dispatch(gen_passes_pipeline_, pa0, pa1, 0, c.n_col * 16, 0);           // column heights
 	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
-	dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec, 2);                // generate + encode
+	// Per-brick sector pass (shaders/gen_bricks.glsl): measure every brick, allocate per sector,
+	// write every stored brick. One workgroup per brick instead of a sector walking its 64.
+	if (gen_bricks_) {
+		dispatch(gen_bricks_pipeline_, se0, se1, 0, c.n_sec * 64, 2);  // measure
+		dispatch(gen_bricks_pipeline_, se0, se1, 2, c.n_sec, 6);       // allocate
+		dispatch(gen_bricks_pipeline_, se0, se1, 1, c.n_sec * 64, 7);  // write
+	} else {
+		dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec, 2);      // generate + encode, per sector
+	}
 	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1, 3);                       // settle the stacks
 	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
 }
@@ -662,9 +732,9 @@ void VoxelRenderer::on_samples(const PackedByteArray &data) {
 
 void VoxelRenderer::read_timestamps() {
 	const uint32_t n = rd_->get_captured_timestamps_count();
-	uint64_t t_begin = 0, t_march = 0, t_comp = 0, g_begin = 0, g_end = 0;
+	uint64_t t_begin = 0, t_march = 0, t_obj = 0, t_comp = 0, g_begin = 0, g_end = 0;
 	int64_t g_sectors = 0;
-	double pass_ms[6] = {};
+	double pass_ms[8] = {};
 	uint64_t prev = 0;
 	for (uint32_t i = 0; i < n; ++i) {
 		const String name = rd_->get_captured_timestamp_name(i);
@@ -672,7 +742,7 @@ void VoxelRenderer::read_timestamps() {
 			// Each pass's time since the timestamp before it (the gen timestamps are in order).
 			const uint64_t t = rd_->get_captured_timestamp_gpu_time(i);
 			const int k = name.substr(10).to_int();
-			if (prev && t >= prev && k >= 0 && k < 6) {
+			if (prev && t >= prev && k >= 0 && k < 8) {
 				pass_ms[k] += double(t - prev) / 1.0e6;
 			}
 			prev = t;
@@ -690,6 +760,8 @@ void VoxelRenderer::read_timestamps() {
 			t_begin = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelMarch end") {
 			t_march = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == "VoxelObjects end") {
+			t_obj = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelComposite end") {
 			t_comp = rd_->get_captured_timestamp_gpu_time(i);
 		}
@@ -699,15 +771,17 @@ void VoxelRenderer::read_timestamps() {
 		gen_gpu_ms_ = double(g_end - g_begin) / 1.0e6;
 		gen_cost_ms_ = gen_gpu_ms_;
 		gen_cost_sectors_ = uint32_t(g_sectors);  // handed to the rings by sync_world
-		for (int k = 0; k < 6; ++k) {
+		for (int k = 0; k < 8; ++k) {
 			gen_pass_ms_[k] = pass_ms[k];
 		}
 	}
 	if (t_begin && t_march >= t_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
 		march_gpu_ms_ = double(t_march - t_begin) / 1.0e6;  // nanoseconds
-		if (t_comp >= t_march) {
-			composite_gpu_ms_ = double(t_comp - t_march) / 1.0e6;
+		const uint64_t t_before_comp = t_obj >= t_march ? t_obj : t_march;
+		objects_gpu_ms_ = t_obj >= t_march ? double(t_obj - t_march) / 1.0e6 : 0.0;
+		if (t_comp >= t_before_comp) {
+			composite_gpu_ms_ = double(t_comp - t_before_comp) / 1.0e6;
 		}
 	}
 }
@@ -886,6 +960,14 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		rd_->buffer_get_data_async(stats_buf_, callable_mp(this, &VoxelRenderer::on_stats), 0, 32);
 	}
 
+	// Voxel bodies over the march's output (rings mode only).
+	if (rings_mode) {
+		const uint32_t drawn = run_objects(sd, push, size);
+		if (drawn > 0) {
+			rd_->capture_timestamp("VoxelObjects end");
+		}
+	}
+
 	// Composite into Godot's own framebuffer: colour, velocity, depth.
 	const RID color = rb->get_color_texture();
 	const RID depth = rb->get_depth_texture();
@@ -939,6 +1021,145 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	callback_cpu_ms_ = ms_since(t0);
 	internal_size_ = size;
 	status_ = velocity.is_valid() ? "ok" : "ok (no velocity buffer)";
+}
+
+bool VoxelRenderer::pool_alloc(uint32_t len, uint32_t &off) {
+	for (size_t i = 0; i < pool_free_.size(); ++i) {
+		PoolRange &r = pool_free_[i];
+		if (r.len >= len) {
+			off = r.off;
+			r.off += len;
+			r.len -= len;
+			if (r.len == 0) {
+				pool_free_.erase(pool_free_.begin() + std::ptrdiff_t(i));
+			}
+			pool_used_ += len;
+			return true;
+		}
+	}
+	return false;
+}
+
+void VoxelRenderer::pool_free(PoolRange r) {
+	pool_used_ -= r.len;
+	auto it = std::lower_bound(pool_free_.begin(), pool_free_.end(), r, [](const PoolRange &a, const PoolRange &b) { return a.off < b.off; });
+	it = pool_free_.insert(it, r);
+	// Merge with the neighbours.
+	if (it + 1 != pool_free_.end() && it->off + it->len == (it + 1)->off) {
+		it->len += (it + 1)->len;
+		pool_free_.erase(it + 1);
+	}
+	if (it != pool_free_.begin() && (it - 1)->off + (it - 1)->len == it->off) {
+		(it - 1)->len += it->len;
+		pool_free_.erase(it);
+	}
+}
+
+// The objects pass (Docs/IslandPlan.md step 4): the bodies of physics_ drawn over the ring march's
+// images. Grids are uploaded once per body id (buffer_update: an upload, never a read-back) and their
+// pool ranges freed when the id is gone. Returns the objects dispatched (0: no dispatch).
+uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size) {
+	Ref<VoxelPhysics> phys;
+	{
+		std::lock_guard<std::mutex> lock(settings_mutex_);
+		phys = physics_;
+	}
+	obj_views_.clear();
+	if (phys.is_valid()) {
+		phys->objects_snapshot(obj_views_);
+	}
+	phys = Ref<VoxelPhysics>();
+	// Free the ranges of bodies that are gone.
+	for (auto it = obj_ranges_.begin(); it != obj_ranges_.end();) {
+		const uint32_t id = it->first;
+		const bool alive = std::any_of(obj_views_.begin(), obj_views_.end(), [id](const vox::ObjectView &o) { return o.id == id; });
+		if (!alive) {
+			pool_free(it->second);
+			it = obj_ranges_.erase(it);
+		} else {
+			++it;
+		}
+	}
+	if (!objects_pipeline_.is_valid() || obj_views_.empty()) {
+		objects_drawn_ = 0;
+		return 0;
+	}
+	const Vector3 cam = sd->get_cam_transform().origin;
+	const double c[3] = { double(cam.x), double(cam.y), double(cam.z) };
+	std::vector<ObjectRow> rows;
+	rows.reserve(obj_views_.size());
+	uint32_t skipped = 0;
+	for (const vox::ObjectView &o : obj_views_) {
+		if (rows.size() >= OBJECTS_MAX || !o.grid) {
+			skipped++;
+			continue;
+		}
+		const vox::BodyGrid &g = *o.grid;
+		auto it = obj_ranges_.find(o.id);
+		if (it == obj_ranges_.end()) {
+			const uint64_t need = g.gpu_uints();
+			uint32_t off = 0;
+			if (need == 0 || need > POOL_UINTS || !pool_alloc(uint32_t(need), off)) {
+				skipped++;
+				continue;
+			}
+			PackedByteArray bytes;
+			bytes.resize(int64_t(need * 4));
+			uint8_t *dst = bytes.ptrw();
+			std::memcpy(dst, g.bits.data(), g.bits.size() * 8);  // little-endian: low uint first
+			dst += g.bits.size() * 8;
+			std::memcpy(dst, g.prefix.data(), g.prefix.size() * 4);
+			dst += g.prefix.size() * 4;
+			std::memcpy(dst, g.values.data(), g.values.size() * 4);
+			rd_->buffer_update(pool_buf_, off * 4u, uint32_t(need * 4), bytes);
+			it = obj_ranges_.emplace(o.id, PoolRange{ off, uint32_t(need) }).first;
+		}
+		const uint32_t off = it->second.off;
+		ObjectRow r{};
+		const double now[3] = { o.pose.pos[0] - c[0], o.pose.pos[1] - c[1], o.pose.pos[2] - c[2] };
+		const double prev[3] = { o.prev.pos[0] - c[0], o.prev.pos[1] - c[1], o.prev.pos[2] - c[2] };
+		quat_rows(o.pose.rot, now, r.rot);
+		quat_rows(o.prev.rot, prev, r.prev_rot);
+		r.dims[0] = uint32_t(g.dims[0]);
+		r.dims[1] = uint32_t(g.dims[1]);
+		r.dims[2] = uint32_t(g.dims[2]);
+		r.dims[3] = g.words_per_row;
+		r.offs[0] = off;
+		r.offs[1] = off + uint32_t(g.bits.size() * 2);
+		r.offs[2] = r.offs[1] + uint32_t(g.prefix.size());
+		r.offs[3] = o.id;
+		rows.push_back(r);
+	}
+	objects_skipped_ = skipped;
+	objects_drawn_ = uint32_t(rows.size());
+	if (rows.empty()) {
+		return 0;
+	}
+	PackedByteArray obytes;
+	obytes.resize(int64_t(rows.size() * sizeof(ObjectRow)));
+	std::memcpy(obytes.ptrw(), rows.data(), rows.size() * sizeof(ObjectRow));
+	rd_->buffer_update(objects_buf_, 0, uint32_t(obytes.size()), obytes);
+
+	// The ring march's push constants with the object count in cam.w.
+	PackedByteArray push = rings_push;
+	const int32_t count = int32_t(rows.size());
+	std::memcpy(push.ptrw() + 12, &count, 4);
+	TypedArray<Ref<RDUniform>> u;
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 2, img_depth_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 3, img_normal_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, objects_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
+	const RID set0 = UniformSetCacheRD::get_cache(objects_shader_, 0, u);
+	const int64_t cl = rd_->compute_list_begin();
+	rd_->compute_list_bind_compute_pipeline(cl, objects_pipeline_);
+	rd_->compute_list_bind_uniform_set(cl, set0, 0);
+	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
+	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
+	rd_->compute_list_end();
+	return uint32_t(rows.size());
 }
 
 } // namespace godot

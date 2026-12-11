@@ -29,10 +29,17 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_player_radius"), &VoxelPhysics::get_player_radius);
 	ClassDB::bind_method(D_METHOD("get_frame_stats"), &VoxelPhysics::get_frame_stats);
 	ClassDB::bind_method(D_METHOD("set_box_order", "order"), &VoxelPhysics::set_box_order);
+	ClassDB::bind_method(D_METHOD("step_bodies", "delta"), &VoxelPhysics::step_bodies);
+	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
+	ClassDB::bind_method(D_METHOD("get_write_back"), &VoxelPhysics::get_write_back);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "write_back"), "set_write_back", "get_write_back");
+	ClassDB::bind_method(D_METHOD("get_body_stats"), &VoxelPhysics::get_body_stats);
+	ClassDB::bind_method(D_METHOD("get_bodies"), &VoxelPhysics::get_bodies);
 }
 
 VoxelPhysics::~VoxelPhysics() {
 	// Order: what lives in the Jolt world goes before it.
+	bodies_.reset();
 	player_.reset();
 	terrain_.reset();
 	world_.reset();
@@ -42,6 +49,7 @@ VoxelPhysics::~VoxelPhysics() {
 }
 
 void VoxelPhysics::create(const Ref<VoxelRings> &rings) {
+	bodies_.reset();
 	player_.reset();
 	terrain_.reset();
 	world_.reset();
@@ -54,6 +62,7 @@ void VoxelPhysics::create(const Ref<VoxelRings> &rings) {
 	world_ = std::make_unique<vox::PhysicsWorld>();
 	terrain_ = std::make_unique<vox::TerrainCollision>(*world_, 2);
 	player_ = std::make_unique<vox::PlayerCharacter>(*world_);
+	bodies_ = std::make_unique<vox::BodySet>(*world_, 1);
 }
 
 void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
@@ -68,7 +77,17 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 			terrain_->invalidate(s);
 		}
 	}
+	if (rings_.is_valid() && bodies_) {
+		detached_.clear();
+		rings_->take_detached_raw(detached_);
+		for (auto &d : detached_) {
+			bodies_->add(std::move(d));
+		}
+	}
 	terrain_->clear_focus();
+	if (bodies_) {
+		bodies_->add_focus(*terrain_);
+	}
 	if (active) {
 		const double lo[3] = { feet.x - FOCUS_SIDE, feet.y - FOCUS_DOWN, feet.z - FOCUS_SIDE };
 		const double hi[3] = { feet.x + FOCUS_SIDE, feet.y + FOCUS_UP, feet.z + FOCUS_SIDE };
@@ -128,6 +147,57 @@ Vector3 VoxelPhysics::get_player_velocity() const {
 
 bool VoxelPhysics::is_player_on_ground() const {
 	return player_ && player_->on_ground();
+}
+
+void VoxelPhysics::step_bodies(float delta) {
+	if (bodies_ && terrain_) {
+		// Settled bodies go back into the world (IslandPlan step 5) while the rings take them.
+		Ref<VoxelRings> rings = rings_;
+		vox::BodySet::WriteBack write;
+		if (rings.is_valid() && write_back_) {
+			write = [rings](const std::vector<vox::EditOp> &ops) { return rings->add_ops_raw(ops); };
+		}
+		bodies_->update(*terrain_, delta, write);
+	}
+}
+
+Dictionary VoxelPhysics::get_body_stats() const {
+	Dictionary d;
+	if (!bodies_) {
+		return d;
+	}
+	const vox::BodySet::Stats s = bodies_->stats();
+	d["bodies"] = s.bodies;
+	d["live"] = s.live;
+	d["awake"] = s.awake;
+	d["added_total"] = int64_t(s.added_total);
+	d["dropped_total"] = int64_t(s.dropped_total);
+	d["boxes_last"] = s.boxes_last;
+	d["shape_ms_last"] = s.shape_ms_last;
+	d["step_ms_last"] = s.step_ms_last;
+	d["settled_total"] = int64_t(s.settled_total);
+	d["settled_voxels_last"] = int64_t(s.settled_voxels_last);
+	d["settle_ms_last"] = s.settle_ms_last;
+	return d;
+}
+
+Array VoxelPhysics::get_bodies() const {
+	Array out;
+	if (!bodies_) {
+		return out;
+	}
+	std::vector<vox::ObjectView> v;
+	bodies_->snapshot(v);
+	for (const vox::ObjectView &o : v) {
+		Dictionary e;
+		e["id"] = int64_t(o.id);
+		e["position"] = Vector3(real_t(o.pose.pos[0]), real_t(o.pose.pos[1]), real_t(o.pose.pos[2]));
+		e["rotation"] = Quaternion(o.pose.rot[0], o.pose.rot[1], o.pose.rot[2], o.pose.rot[3]);
+		e["size"] = Vector3i(o.grid->dims[0], o.grid->dims[1], o.grid->dims[2]);
+		e["voxels"] = int64_t(o.grid->voxels);
+		out.push_back(e);
+	}
+	return out;
 }
 
 void VoxelPhysics::set_box_order(int order) {

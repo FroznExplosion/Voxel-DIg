@@ -29,6 +29,7 @@ public:
 	static Dictionary player_course_test();
 	// Box decomposition of ring-0-like generated sectors: exact cover and box counts per order.
 	static Dictionary collision_box_test(int seed, int count);
+	static Dictionary island_test(int scene, Vector3i lo, Vector3i hi);
 };
 
 } // namespace godot

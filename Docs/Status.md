@@ -3,6 +3,73 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-11: Voxel islands (falling pieces) and the GPU sector pass A/B
+
+Plan: [IslandPlan.md](IslandPlan.md), steps 1-5 built. Scene: `scenes/rings.tscn`, setting
+**islands** (default On).
+
+### What runs
+
+- **Detection and removal** (steps 1-2): after every carve, a bounded bit-parallel flood fill
+  (`core/islands`) finds ring 0 pieces that no longer reach the ground; each leaves every ring as a
+  Mask carve op (box + one bit per voxel; CPU and GPU, save format v2).
+- **Bodies** (step 3, `core/bodies` BodySet): each piece becomes a Jolt dynamic body in our own world,
+  its shape the greedy boxes of 64^3 tiles built on a worker; it is added once the terrain collision
+  around it is rebuilt without it. At most 32; ones that fall 200 m are dropped. `ring_scene.gd`
+  steps them every frame (`VoxelPhysics.step_bodies`).
+- **Objects pass** (step 4, `shaders/voxel_objects.glsl`): after the ring march, per pixel, every
+  body's box is ray-tested in object space and its grid walked with a DDA; nearer hits replace
+  colour, depth, normal and velocity (motion from the last pose). Grids are uploaded once per body
+  into a 16 MB pool (first-fit ranges, freed when the body goes); rows of 128 bytes per frame. No
+  read-backs.
+- **Settling back** (step 5): a body asleep for 30 frames is voxelized on a worker (each world voxel
+  whose centre falls in one of its voxels, so no holes when turned) into Fill Mask ops, one per
+  value (at most 16), and leaves; the world is again the generator plus the op log.
+- **GPU sector pass:** both passes stay (`VoxelRenderer.gen_bricks`); the default is back to the
+  one-workgroup-per-sector pass (`gen_sectors.glsl`), which won the A/B below. fly_pass takes
+  `--gen-sectors` / `--gen-bricks`.
+
+### Probes
+
+`body_probe` 11 (a cut tower's 99,000-voxel top becomes one body, waits for fresh collision, falls
+0.51 m onto its stump, sleeps 0.8 s later, is written back: ring 0 gains exactly 99,000 voxels and
+ring 1 matches), `fall_pass` 5 (windowed: a red tower toppled off a narrow stump is drawn where
+physics has it, then written back), `island_probe` 6, `edit_probe` 13, `player_probe` 7,
+`jolt_probe` 3, `gpu_gen_probe` 8 (10 with ring-1 caves on), `gpu_ring_probe` 40 (both passes): all
+pass.
+
+### Measurements (2026-12-11 10:45-11:01, editor closed, no other Godot, peak 84.1 C, not held back)
+
+- Bodies: shape build 0.06 ms on a worker (2 boxes for the tower), step 0.03-0.05 ms mean with one
+  body; write-back voxelization 2.1 ms on a worker for 99,000 voxels (95,665 kept after an 88 degree
+  topple: the resample loses some at a slant).
+- Objects pass: 0.11 ms median, 0.23-0.49 ms max, one body, vsync clock.
+- **Sector pass A/B**, uncapped mountains flight (`--fly --no-vsync --mountains`, 60 s), back to back:
+
+  | | frames | p99 | max | GPU gen mean / p99 | sector pass per generating frame |
+  |---|---|---|---|---|---|
+  | gen_bricks | 10,285 | 7.67 ms | 12.8 ms | 0.30 / 2.40 ms | 0.89 ms (measure 0.38, alloc 0.13, write 0.38) |
+  | gen_sectors | 10,268 | 7.53 ms | 12.9 ms | 0.23 / 2.22 ms | 0.65 ms |
+
+- **Ring-1 caves, capped gate flight** (`--fly --mountains`, 60 s at 60 Hz = 3,600 frames): with
+  gen_bricks 3,546 frames (54 dropped), GPU generation p99 23.9 ms (measure 1.74 ms a generating
+  frame); the old pass dropped 35 in the 2026-12-10 try. Without ring-1 caves, gen_sectors: 3,604
+  frames, **0 dropped**, generation p99 3.45 ms. Ring-1 caves stay off (CavePlan.md decision 5).
+
+### Not done yet (known)
+
+- Ring-1 caves: neither pass carries them through the gate. Next idea: ring 1 carves only bricks
+  near the surface (where entrances show), not the whole 40 m band.
+- One windowed flight (gen_sectors, uncapped) crashed with signal 11 at quit, after its results;
+  not seen in 7 other windowed runs. Not yet traced.
+- Islands: specks (voxels left touching at an edge or corner) become bodies too; with the cap of
+  32 the oldest live bodies are dropped (their voxels are lost). Debris as particles (S2) later.
+- Bodies sleeping on terrain that is then dug away stay asleep in the air (Jolt does not wake them
+  when a static body is replaced); they are written back after 30 frames anyway.
+- Detection and the detach run on the main thread (2-5 ms for the tower); the GPU mask buffer
+  (2M uints) fills over a long session (log compaction later).
+- The objects pass tests every body per pixel (no screen tiles yet); fine for 32.
+
 ## 2026-12-10: Caves (ring 0)
 
 Plan: [CavePlan.md](CavePlan.md). Tunnels (which can open at the surface) and chambers, 0-40 m under

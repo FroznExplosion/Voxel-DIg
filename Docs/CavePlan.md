@@ -24,8 +24,11 @@ overhang bands, in both generators). The design authority stays SystemDesign.md.
 5. **Which rings.** For now **ring 0 only** (5 cm voxels, the 51 m around the player, CPU). Ring 1
    with caves triples its mixed bricks underground and the GPU sector pass, which walks a sector's
    bricks one at a time, then dropped 35 frames in the gate flight (generation p99 32 ms). Ring 1
-   caves come back after the sector pass is split per brick (GpuGenPlan, "After step 4"); the GPU
-   code is in place behind `TG_CAVE_MAX_LEVEL`.
+   caves were to come back after the sector pass was split per brick (GpuGenPlan, "After step 4").
+   **2026-12-11:** the per-brick pass did worse (54 dropped, generation p99 23.9 ms; Status.md), so
+   ring 1 stays without caves. Next idea: ring 1 carves only bricks near the surface, where entrances
+   show. The GPU code is in place behind `TG_CAVE_MAX_LEVEL`; `gpu_gen_probe` covers levels
+   0..`CAVE_LEVELS`-1.
 
 ## Not done
 

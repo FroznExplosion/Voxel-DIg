@@ -10,7 +10,7 @@ extends "res://tools/probes/probe.gd"
 ##     follow the camera and the content still matches;
 ##   - no page ran out (no magenta bricks), and how many pages the terrain takes;
 ##   - GPU ms of the generation passes per frame (indicative: a probe, not a timing run);
-##   - edit ops (carve, fill, paint; Docs/EditPlan.md step 2): GPU rings regenerate the sectors an op
+##   - edit ops (carve, fill, paint, and an island's Mask carve: IslandPlan step 2): GPU rings regenerate the sectors an op
 ##     touches and apply it, so every ring, around every op, holds the generator plus the ops;
 ##   - the terrain_gen setting switched while running (RingScene._switch_generation): a new ring set
 ##     given to the same renderer, all-CPU and then GPU again. The renderer reallocates its pools
@@ -108,6 +108,17 @@ func _edits(p: Vector3) -> void:
 	rings.edit_sphere(c4, 6.0, 1, rock)
 	rings.edit_box(c1 - Vector3(4, 3, 1), c1 + Vector3(4, 0.5, 1), 2, red)
 	ops.append([c1, 4.5])
+	# Islands: a tower cut 3 m up; its top leaves every ring as a Mask carve op (BUF_GEN_MASKS).
+	var t := c1 + Vector3(-10.0, 0.0, -8.0)
+	t.y = rings.terrain_height(t.x, t.z)
+	rings.islands_enabled = true
+	rings.edit_box(t + Vector3(-0.75, -2.0, -0.75), t + Vector3(0.75, 9.0, 0.75), 1, rock)
+	rings.edit_box(t + Vector3(-1.0, 3.0, -1.0), t + Vector3(1.0, 3.5, 1.0), 0, 0)
+	rings.islands_enabled = false
+	var det: Array = rings.take_detached()
+	check("edits: the cut tower's top comes loose (one island of 99,000 voxels)", det.size() == 1 and det[0].voxels == 99000,
+			"%d islands%s" % [det.size(), (", %d voxels" % det[0].voxels) if det.size() > 0 else ""])
+	ops.append([t + Vector3(0.0, 3.5, 0.0), 6.0])
 	if not check("edits: rings settle", await _settle(p, "edits")):
 		return
 	# Samples in and around each op, in every ring whose window holds them.

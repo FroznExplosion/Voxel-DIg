@@ -69,3 +69,10 @@ space, and nothing may be read back during play (D3).
   < 0.03 ms a generating frame at the vsync clock.
 - Next if it is still the long pole: more parallel sector work (a values-and-encode pass per brick
   column into staging, then a per-sector allocate-and-copy pass).
+- **Done 2026-12-11, and not kept as the default:** `gen_bricks.glsl` runs three dispatches per chunk
+  (measure a workgroup per brick, alloc a workgroup per sector, write a workgroup per stored brick).
+  Correct (`gpu_ring_probe` 40), but in the uncapped mountains flight it cost 0.89 ms a generating
+  frame against the sector pass's 0.65 (it computes each mixed brick twice), and it did not carry
+  ring-1 caves through the gate either (Status.md). `VoxelRenderer.gen_bricks` (default false) keeps
+  it for later tries: values stashed between measure and write, or uniform bricks skipped with a
+  compacted list and an indirect dispatch.

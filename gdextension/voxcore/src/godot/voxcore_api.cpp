@@ -1,6 +1,7 @@
 #include "godot/voxcore_api.h"
 
 #include "core/physics_smoke.h"
+#include "core/islands.h"
 #include "core/physics_world.h"
 #include "core/rings.h"
 #include "core/terrain_gen.h"
@@ -24,6 +25,7 @@ void VoxCore::_bind_methods() {
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_brick_dense", "seed", "level", "bx", "by", "bz"), &VoxCore::gen_brick_dense);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("player_course_test"), &VoxCore::player_course_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("collision_box_test", "seed", "count"), &VoxCore::collision_box_test);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("island_test", "scene", "lo", "hi"), &VoxCore::island_test);
 }
 
 Dictionary VoxCore::jolt_smoke_test(int steps, float drop_height) {
@@ -153,6 +155,39 @@ PackedInt32Array VoxCore::gen_brick_dense(int seed, int level, int bx, int by, i
 		out.fill(k == vox::NodeKind::Uniform ? int32_t(u) : 0);
 	}
 	return out;
+}
+
+Dictionary VoxCore::island_test(int scene, Vector3i lo, Vector3i hi) {
+	const int32_t l[3] = { lo.x, lo.y, lo.z }, h[3] = { hi.x, hi.y, hi.z };
+	const vox::IslandResult r = vox::island_scene_test(scene, l, h);
+	Dictionary d;
+	d["components"] = int64_t(r.components);
+	d["anchored"] = int64_t(r.anchored);
+	d["visited"] = int64_t(r.voxels_visited);
+	d["sectors_read"] = int64_t(r.sectors_read);
+	d["ms"] = r.ms;
+	d["fetch_ms"] = r.fetch_ms;
+	Array islands;
+	for (const vox::Island &is : r.islands) {
+		Dictionary e;
+		e["lo"] = Vector3i(is.lo[0], is.lo[1], is.lo[2]);
+		e["hi"] = Vector3i(is.hi[0], is.hi[1], is.hi[2]);
+		e["voxels"] = int64_t(is.voxels);
+		// Every voxel of the box: in the island exactly when the scene has it solid (an island's box
+		// holds nothing else that is solid in these scenes).
+		int64_t wrong = 0;
+		for (int z = is.lo[2]; z < is.hi[2]; ++z) {
+			for (int y = is.lo[1]; y < is.hi[1]; ++y) {
+				for (int x = is.lo[0]; x < is.hi[0]; ++x) {
+					wrong += is.test(x, y, z) != vox::island_scene_solid(scene, x, y, z) ? 1 : 0;
+				}
+			}
+		}
+		e["wrong"] = wrong;
+		islands.push_back(e);
+	}
+	d["islands"] = islands;
+	return d;
 }
 
 Dictionary VoxCore::player_course_test() {

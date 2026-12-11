@@ -45,6 +45,8 @@ layout(set = 0, binding = 1, std430) restrict readonly buffer GenJobs { ivec4 ge
 layout(set = 0, binding = 2, std430) restrict buffer GenScratch { int gen_scratch[]; };
 layout(set = 0, binding = 3, std430) restrict readonly buffer GenOps { ivec4 gen_ops[]; };
 layout(set = 0, binding = 4, std430) restrict readonly buffer GenOpList { uint gen_oplist[]; };
+layout(set = 0, binding = 5, std430) restrict buffer GenRecs { uint gen_recs[]; };
+layout(set = 0, binding = 6, std430) restrict readonly buffer GenMasks { uint gen_masks[]; };
 
 layout(set = 1, binding = 0, std430) restrict buffer Sectors { uvec4 sectors[]; };
 layout(set = 1, binding = 1, std430) restrict buffer Refs { uint refs[]; };
@@ -109,7 +111,11 @@ uint ring_slot(int ring, ivec3 s) {
 
 // Edit ops (Docs/EditPlan.md, core/edit_ops.cpp: the same integer maths). Op i is gen_ops[2i],
 // gen_ops[2i + 1]: {shape | mode << 8, value, a.x, a.y}, {a.z, sphere ? r : b.x, b.y, b.z}.
+// Mask ops (shape 2, islands): the box [a, b) and one bit per level-0 voxel in BUF_GEN_MASKS
+// (gpu_layout.h); a voxel is inside when the level-0 voxel holding its centre has its bit set.
 #define EOP_SPHERE 0
+#define EOP_MASK 2
+#define GEN_MAX_OPS 65536u
 #define EOP_CARVE 0
 #define EOP_FILL 1
 
@@ -147,7 +153,23 @@ bool eop_contains(uint i, int level, ivec3 v) {
 		return d.x * d.x + d.y * d.y + d.z * d.z <= rr * rr;
 	}
 	const i64vec3 lo = 2l * i64vec3(min(ivec3(p.z, p.w, q.x), q.yzw)), hi = 2l * i64vec3(max(ivec3(p.z, p.w, q.x), q.yzw));
-	return all(greaterThanEqual(c, lo)) && all(lessThan(c, hi));
+	if (!(all(greaterThanEqual(c, lo)) && all(lessThan(c, hi)))) {
+		return false;
+	}
+	if ((p.x & 255) != EOP_MASK) {
+		return true;
+	}
+	const uint head = gen_masks[i];
+	if (head == 0u) {
+		return false;
+	}
+	const ivec3 v0 = ivec3(c >> 1l);  // the level-0 voxel holding the centre
+	const ivec3 a = ivec3(p.z, p.w, q.x);
+	const uint dx = uint(v0.x - a.x);
+	const uint wpr = uint(q.y - a.x + 63) >> 6u;
+	const uint row = uint(v0.z - a.z) * uint(q.z - a.y) + uint(v0.y - a.y);
+	const uint w = GEN_MAX_OPS + head - 1u + 2u * (row * wpr + (dx >> 6u)) + ((dx >> 5u) & 1u);
+	return ((gen_masks[w] >> (dx & 31u)) & 1u) != 0u;
 }
 
 uint eop_apply(uint i, uint old) {

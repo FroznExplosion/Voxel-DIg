@@ -38,6 +38,11 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("edit_sphere", "centre", "radius", "mode", "value"), &VoxelRings::edit_sphere);
 	ClassDB::bind_method(D_METHOD("edit_box", "lo", "hi", "mode", "value"), &VoxelRings::edit_box);
 	ClassDB::bind_method(D_METHOD("get_edit_count"), &VoxelRings::get_edit_count);
+	ClassDB::bind_method(D_METHOD("set_islands_enabled", "on"), &VoxelRings::set_islands_enabled);
+	ClassDB::bind_method(D_METHOD("get_islands_enabled"), &VoxelRings::get_islands_enabled);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "islands_enabled"), "set_islands_enabled", "get_islands_enabled");
+	ClassDB::bind_method(D_METHOD("take_detached"), &VoxelRings::take_detached);
+	ClassDB::bind_method(D_METHOD("get_island_stats"), &VoxelRings::get_island_stats);
 	ClassDB::bind_static_method("VoxelRings", D_METHOD("make_value", "color", "material"), &VoxelRings::make_value);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);
 	ClassDB::bind_method(D_METHOD("expected_voxel", "ring", "p"), &VoxelRings::expected_voxel);
@@ -100,6 +105,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	std::lock_guard<std::mutex> lock(mutex_);
 	pending_.clear();
 	ops_uploaded_ = 0;
+	mask_uints_uploaded_ = 0;
 	generation_ = ++g_generation;
 	gpu_sectors_total_ = 0;
 	if (gpu_rings > 0) {
@@ -216,6 +222,37 @@ void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
 	}
 	batch.total_bytes += r.bytes.size();
 	batch.ranges.push_back(std::move(r));
+	// Mask ops: their words, then their heads (one range: the heads of [ops_uploaded_, n)).
+	vox::UploadRange heads;
+	heads.buffer = vox::BUF_GEN_MASKS;
+	heads.offset = uint32_t(ops_uploaded_ * 4);
+	heads.bytes.assign((n - ops_uploaded_) * 4, 0);
+	bool any_mask = false;
+	for (size_t i = ops_uploaded_; i < n; ++i) {
+		const vox::EditOp &op = (*ops)[i];
+		if (op.shape != vox::EditShape::Mask || !op.mask || op.mask->empty()) {
+			continue;
+		}
+		any_mask = true;
+		const size_t uints = op.mask->size() * 2;
+		if (mask_uints_uploaded_ + uints > vox::GEN_MASK_UINTS) {
+			continue;  // head 0: contains nothing (the CPU stops making islands before this)
+		}
+		vox::UploadRange words;
+		words.buffer = vox::BUF_GEN_MASKS;
+		words.offset = uint32_t((vox::GEN_MAX_OPS + mask_uints_uploaded_) * 4);
+		words.bytes.resize(uints * 4);
+		std::memcpy(words.bytes.data(), op.mask->data(), uints * 4);
+		const uint32_t head = uint32_t(mask_uints_uploaded_ + 1);
+		std::memcpy(heads.bytes.data() + (i - ops_uploaded_) * 4, &head, 4);
+		mask_uints_uploaded_ += uints;
+		batch.total_bytes += words.bytes.size();
+		batch.ranges.push_back(std::move(words));
+	}
+	if (any_mask) {
+		batch.total_bytes += heads.bytes.size();
+		batch.ranges.push_back(std::move(heads));
+	}
 	ops_uploaded_ = n;
 }
 
@@ -423,7 +460,9 @@ float VoxelRings::edit_sphere(Vector3 centre, float radius, int mode, int value)
 	op.a[1] = int32_t(std::lround(double(centre.y) / vs));
 	op.a[2] = int32_t(std::lround(double(centre.z) / vs));
 	op.r = std::max(1, int32_t(std::lround(double(radius) / vs)));
-	return float(set_->add_edit(op));
+	const double ms = set_->add_edit(op);
+	after_edit(op);
+	return float(ms);
 }
 
 float VoxelRings::edit_box(Vector3 lo, Vector3 hi, int mode, int value) {
@@ -440,7 +479,63 @@ float VoxelRings::edit_box(Vector3 lo, Vector3 hi, int mode, int value) {
 	op.b[0] = to_voxel(hi.x);
 	op.b[1] = to_voxel(hi.y);
 	op.b[2] = to_voxel(hi.z);
-	return float(set_->add_edit(op));
+	const double ms = set_->add_edit(op);
+	after_edit(op);
+	return float(ms);
+}
+
+void VoxelRings::after_edit(const vox::EditOp &op) {
+	if (!islands_enabled_ || op.mode != vox::EditMode::Carve) {
+		return;
+	}
+	island_ms_last_ = set_->detach_islands(op, detached_);
+}
+
+bool VoxelRings::add_ops_raw(const std::vector<vox::EditOp> &ops) {
+	if (!set_) {
+		return false;
+	}
+	uint64_t words = 0;
+	for (const vox::EditOp &op : ops) {
+		words += op.mask ? op.mask->size() : 0;
+	}
+	if (set_->edits().mask_words() + words > vox::GEN_MASK_UINTS / 2) {
+		return false;
+	}
+	for (const vox::EditOp &op : ops) {
+		set_->add_edit(op);
+	}
+	return true;
+}
+
+Array VoxelRings::take_detached() {
+	Array out;
+	for (const vox::RingSet::Detached &d : detached_) {
+		Dictionary e;
+		e["lo"] = Vector3i(d.shape.lo[0], d.shape.lo[1], d.shape.lo[2]);
+		e["hi"] = Vector3i(d.shape.hi[0], d.shape.hi[1], d.shape.hi[2]);
+		e["voxels"] = int64_t(d.shape.voxels);
+		out.push_back(e);
+	}
+	detached_.clear();
+	return out;
+}
+
+Dictionary VoxelRings::get_island_stats() const {
+	Dictionary d;
+	if (!set_) {
+		return d;
+	}
+	const vox::IslandResult r = set_->last_island_result();
+	d["components"] = int64_t(r.components);
+	d["anchored"] = int64_t(r.anchored);
+	d["visited"] = int64_t(r.voxels_visited);
+	d["sectors_read"] = int64_t(r.sectors_read);
+	d["fill_ms"] = r.ms;
+	d["fetch_ms"] = r.fetch_ms;
+	d["ms"] = island_ms_last_;  // the whole detach: fill, values, mask ops
+	d["mask_words"] = int64_t(set_->edits().mask_words());
+	return d;
 }
 
 int VoxelRings::get_edit_count() const {

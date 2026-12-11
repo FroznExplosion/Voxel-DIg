@@ -18,7 +18,12 @@ namespace vox {
 enum class EditShape : uint8_t {
 	Sphere = 0,  // a = centre (a level-0 voxel corner point), r = radius, in level-0 voxels
 	Box = 1,     // [a, b) in level-0 voxels
+	Mask = 2,    // [a, b) (a < b) and one bit per level-0 voxel (`mask`): an island (Docs/IslandPlan.md)
 };
+
+// A Mask op's bits: row (y, z) of the box at ((z - a.z) * (b.y - a.y) + (y - a.y)) * words_per_row,
+// bit x - a.x (as core/islands.h Island).
+using EditMask = std::vector<uint64_t>;
 
 enum class EditMode : uint8_t {
 	Carve = 0,  // set air
@@ -33,6 +38,10 @@ struct EditOp {
 	int32_t a[3] = { 0, 0, 0 };
 	int32_t b[3] = { 0, 0, 0 };  // box: hi corner
 	int32_t r = 0;               // sphere: radius
+	std::shared_ptr<const EditMask> mask;  // Mask only
+
+	uint32_t mask_words_per_row() const { return uint32_t((b[0] - a[0] + 63) / 64); }
+	bool mask_bit(int32_t x, int32_t y, int32_t z) const;  // level-0 voxel inside the box
 
 	// The op's bounds in level-0 voxels, [lo, hi).
 	void bounds(int32_t lo[3], int32_t hi[3]) const;
@@ -62,13 +71,19 @@ public:
 	size_t size() const { return ops_ ? ops_->size() : 0; }
 	std::shared_ptr<const EditList> snapshot() const { return ops_; }
 	void append(const EditOp &op);
-	void clear() { ops_.reset(); }
+	void clear() {
+		ops_.reset();
+		mask_words_ = 0;
+	}
+	// uint64 words of every Mask op so far (the GPU's mask buffer must hold them).
+	uint64_t mask_words() const { return mask_words_; }
 	// Serialised form (save files): a small header and the ops, little-endian.
 	std::vector<uint8_t> save() const;
 	bool load(const uint8_t *data, size_t size);
 
 private:
 	std::shared_ptr<const EditList> ops_;
+	uint64_t mask_words_ = 0;
 };
 
 // Apply ops [first, end) of `ops` that touch the brick to its dense values. The brick's voxels are

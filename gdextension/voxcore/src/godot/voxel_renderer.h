@@ -2,11 +2,13 @@
 #pragma once
 
 #include "core/gpu_packer.h"
+#include "godot/voxel_physics.h"
 #include "godot/voxel_rings.h"
 #include "godot/voxel_world.h"
 
 #include <godot_cpp/classes/compositor_effect.hpp>
 #include <godot_cpp/classes/render_data.hpp>
+#include <godot_cpp/classes/render_scene_data_rd.hpp>
 #include <godot_cpp/classes/rendering_device.hpp>
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
@@ -17,6 +19,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace godot {
@@ -25,6 +28,7 @@ namespace godot {
 //   1. applies the world's queued upload batches to its GPU pools (buffer_update, byte-capped by
 //      VoxelWorld.pack_uploads; no read-backs),
 //   2. dispatches the primary march (shaders/voxel_march.glsl) into its own storage images,
+//   2b. draws the voxel bodies of `physics` over it (shaders/voxel_objects.glsl, run_objects),
 //   3. draws a full-screen triangle into Godot's colour + velocity + depth framebuffer
 //      (shaders/voxel_composite.glsl) with gl_FragDepth and a GREATER_OR_EQUAL depth test, so
 //      Godot's meshes and voxels occlude each other, and FSR2/TAA get voxel motion vectors.
@@ -46,6 +50,10 @@ public:
 	// The Phase 1 LOD rings; when set, they are drawn instead of the world (shaders/voxel_rings_march.glsl).
 	void set_rings(const Ref<VoxelRings> &r);
 	Ref<VoxelRings> get_rings() const;
+	// Voxel bodies to draw (Docs/IslandPlan.md step 4): each frame the render thread takes
+	// physics.objects_snapshot(), uploads a body's grid once (by id) and frees it when the id is gone.
+	void set_physics(const Ref<VoxelPhysics> &p);
+	Ref<VoxelPhysics> get_physics() const;
 	void set_step_cap(int v) { step_cap_ = v; }
 	int get_step_cap() const { return step_cap_; }
 	void set_debug_view(int v) { debug_view_ = v; }
@@ -57,6 +65,11 @@ public:
 	int get_march_flags() const { return march_flags_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
 	float get_lod_distance() const { return lod_distance_; }
+	// The GPU sector pass: false (default) = one workgroup per sector (gen_sectors.glsl); true =
+	// per brick (gen_bricks.glsl: measure, alloc, write). The A/B of 2026-12-11 (Status.md) kept the
+	// sector pass: faster in the uncapped flight, and neither carries ring-1 caves through the gate.
+	void set_gen_bricks(bool v) { gen_bricks_ = v; }
+	bool get_gen_bricks() const { return gen_bricks_; }
 	void set_gather_stats(bool v) { gather_stats_ = v; }
 	bool get_gather_stats() const { return gather_stats_; }
 	void set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground);
@@ -100,10 +113,25 @@ private:
 	std::map<uint32_t, MarchVariant> variants_;
 	const MarchVariant *variant(uint32_t flags, int debug_view, bool stats);
 	RID comp_shader_, comp_pipeline_;
+	// The objects pass: an Object row per body (128 bytes) and a pool of uints holding the grids
+	// (bits as uint pairs, a prefix per row, values), first-fit ranges by body id.
+	Ref<VoxelPhysics> physics_;
+	RID objects_shader_, objects_pipeline_, objects_buf_, pool_buf_;
+	struct PoolRange {
+		uint32_t off = 0, len = 0;
+	};
+	std::unordered_map<uint32_t, PoolRange> obj_ranges_;
+	std::vector<PoolRange> pool_free_;
+	std::vector<vox::ObjectView> obj_views_;
+	uint32_t objects_drawn_ = 0, objects_skipped_ = 0, pool_used_ = 0;
+	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);
+	bool pool_alloc(uint32_t len, uint32_t &off);
+	void pool_free(PoolRange r);
 	int64_t comp_fb_format_ = -1;
 	RID bufs_[vox::BUF_ALL];
 	// GPU terrain generation (Docs/GpuGenPlan.md step 3).
-	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_;
+	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_, gen_bricks_shader_, gen_bricks_pipeline_;
+	bool gen_bricks_ = false;
 	RID gen_state_read_buf_;
 	bool gen_stats_in_flight_ = false;
 	uint32_t gen_seed_ = 0;
@@ -126,11 +154,11 @@ private:
 
 	// Results.
 	mutable std::mutex stats_mutex_;
-	double march_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
 	double gen_gpu_ms_ = 0.0;
 	double gen_cost_ms_ = 0.0;        // render thread: the last measured generation frame, for the rings' budget
 	uint32_t gen_cost_sectors_ = 0;
-	double gen_pass_ms_[6] = {};
+	double gen_pass_ms_[8] = {};
 	uint32_t gen_sectors_frame_ = 0, gen_chunks_frame_ = 0;
 	uint32_t gen_header_[16] = {};
 	uint64_t upload_bytes_ = 0, upload_ranges_ = 0, upload_total_ = 0;
