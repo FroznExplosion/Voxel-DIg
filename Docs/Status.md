@@ -3,6 +3,21 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-11: Ring-1 caves near the surface; water plan
+
+- Rings 1+ carve **tunnels only, in the top 5 m** (ring 0 keeps the whole 40 m band with chambers):
+  entrances now show past ring 0's 25 m without generating the band. CPU and GPU bit-exact:
+  `gpu_gen_probe` 8 (covers levels 0-1; ring 1's band starts at the surface, so its "mixed with
+  air" count is a note, not a check), `gpu_ring_probe` 40, `gen_probe` 16, `ring_probe` 16.
+- Gate flight 14:11-14:13 (capped, `--fly --mountains`, gen_sectors, no other Godot, peak 81.1 C,
+  not held back): **3,602 frames in 60 s (none dropped)**, 2 frames over 33 ms (35.0 ms at frame 25
+  during the start, 33.6 ms mid-flight; without ring-1 caves the worst was 28.4). GPU generation
+  mean 1.93 ms, p99 7.18 (3.45 without), the sector pass 1.93 ms a generating frame (1.55 without).
+  Not judged by eye yet.
+- [WaterPlan.md](WaterPlan.md): brickcity's mine-world water (infinite fed water + finite conserved
+  water, active set, 10 Hz worker) on 20 cm columns with 5 cm levels; a per-voxel copy at 5 cm is
+  412x brickcity's cells and not feasible.
+
 ## 2026-12-11: Voxel islands (falling pieces) and the GPU sector pass A/B
 
 Plan: [IslandPlan.md](IslandPlan.md), steps 1-5 built. Scene: `scenes/rings.tscn`, setting
@@ -58,8 +73,8 @@ pass.
 
 ### Not done yet (known)
 
-- Ring-1 caves: neither pass carries them through the gate. Next idea: ring 1 carves only bricks
-  near the surface (where entrances show), not the whole 40 m band.
+- Ring-1 caves of the whole band: neither pass carries them through the gate (now: shallow tunnels
+  only, entry above).
 - One windowed flight (gen_sectors, uncapped) crashed with signal 11 at quit, after its results;
   not seen in 7 other windowed runs. Not yet traced.
 - Islands: specks (voxels left touching at an edge or corner) become bodies too; with the cap of
