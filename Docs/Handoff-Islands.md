@@ -1,5 +1,8 @@
 # Handoff: per-brick GPU sector pass + voxel islands (2026-12-10)
 
+**Done 2026-12-11** (see Status.md): islands steps 3-5 finished and probed, the sector pass A/B run
+(the old per-sector pass stays the default), ring-1 caves tried and left off. Merged to main.
+
 Read CLAUDE.md first, then Docs/Handoff-Phase2.md (the priorities), then this file.
 
 ## Where the work is

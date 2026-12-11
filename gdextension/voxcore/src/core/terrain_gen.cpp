@@ -164,7 +164,7 @@ struct NoiseBlock {
 // Tunnels where two noises are both near their middle (the meeting of two zero-sets is a line);
 // they may break the surface (entrances). Chambers where a two-octave noise is high, from 4 m down.
 // Only rings up to CAVE_MAX_LEVEL carve them: farther rings stay solid, as thin things vanish.
-constexpr int CAVE_MAX_LEVEL = 0;  // ring 0 for now: ring 1 needs the parallel sector pass (CavePlan.md)
+constexpr int CAVE_MAX_LEVEL = 0;  // ring 0 for now: ring 1 fails the gate flight with either sector pass (CavePlan.md decision 5)
 constexpr int32_t CAVE_DEPTH_MAX = 800;      // 40 m under the surface
 constexpr int32_t CHAMBER_DEPTH_MIN = 80;    // 4 m
 constexpr int TUNNEL_LOG2 = 8;               // 12.8 m lattice

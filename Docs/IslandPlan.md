@@ -9,6 +9,11 @@ objects pass. No Godot nodes or meshes per piece: pieces are rows in C++ arrays.
 
 ## Steps
 
+**State 2026-12-11:** steps 1-5 built and probed (Status.md). Differences from the plan below: the
+body is stepped by `VoxelPhysics.step_bodies` (not `PhysicsWorld::step` itself); the objects pass
+walks each body's own bit grid (bits, a prefix per row, values), not a dense palette grid; and over
+the cap the oldest live bodies are dropped (sleeping ones are written back after 30 frames anyway).
+
 1. **Detection** (`core/islands`, CPU, a worker job). After a carve or paint-free edit in ring 0,
    seed from the solid voxels just outside the op's bounds and flood fill each seed's component,
    **bounded**: a component that grows past a voxel budget or a box limit (or reaches the edge of

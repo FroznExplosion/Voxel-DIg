@@ -6,12 +6,13 @@ extends Node
 ## frame time, primary-march GPU ms, the rings' main-thread update ms and how far behind the rings
 ## fall (jobs pending). Settings defaults, never saved. Timing: editor closed, nothing else running,
 ## heat after (CLAUDE.md). `--no-vsync` for pass costs (MarchExperiments.md round 4).
-##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync] [--cpu-gen | --gpu-gen] [--gen-sectors] [--mountains]
+##     godot --path . res://scenes/rings.tscn -- --fly [--no-vsync] [--cpu-gen | --gpu-gen] [--gen-sectors | --gen-bricks] [--mountains]
 ## (worktree with override.cfg). Terrain generation follows the setting (GPU by default);
 ## `--cpu-gen` / `--gpu-gen` choose it for the run (Docs/GpuGenPlan.md). With GPU generation the pass
 ## also reports the generation passes' GPU ms, sectors per frame and the most pages in use (for
 ## sizing the GPU part of the pools). Both ways report CPU worker ms of generation.
-## `--gen-sectors`: run the old one-workgroup-per-sector pass instead of the per-brick pass (A/B).
+## `--gen-sectors` / `--gen-bricks`: the GPU sector pass for the run, one workgroup per sector (the
+## default) or per brick (VoxelRenderer.gen_bricks; A/B).
 ## `--mountains`: start over the highest ground found within 40 km and fly 60 s (3 km) instead.
 
 const SPEED := 50.0
@@ -45,6 +46,8 @@ func _run() -> void:
 	scene.renderer.set_gather_stats(true)
 	if "--gen-sectors" in OS.get_cmdline_user_args():
 		scene.renderer.gen_bricks = false
+	elif "--gen-bricks" in OS.get_cmdline_user_args():
+		scene.renderer.gen_bricks = true
 	print("[fly] GPU sector pass: %s" % ("gen_bricks" if scene.renderer.gen_bricks else "gen_sectors"))
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)

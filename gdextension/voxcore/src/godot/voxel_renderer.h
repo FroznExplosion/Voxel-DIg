@@ -65,8 +65,9 @@ public:
 	int get_march_flags() const { return march_flags_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
 	float get_lod_distance() const { return lod_distance_; }
-	// The GPU sector pass: true = per-brick (gen_bricks.glsl), false = one workgroup per sector
-	// (gen_sectors.glsl, the old pass, kept for A/B timing).
+	// The GPU sector pass: false (default) = one workgroup per sector (gen_sectors.glsl); true =
+	// per brick (gen_bricks.glsl: measure, alloc, write). The A/B of 2026-12-11 (Status.md) kept the
+	// sector pass: faster in the uncapped flight, and neither carries ring-1 caves through the gate.
 	void set_gen_bricks(bool v) { gen_bricks_ = v; }
 	bool get_gen_bricks() const { return gen_bricks_; }
 	void set_gather_stats(bool v) { gather_stats_ = v; }
@@ -130,7 +131,7 @@ private:
 	RID bufs_[vox::BUF_ALL];
 	// GPU terrain generation (Docs/GpuGenPlan.md step 3).
 	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_, gen_bricks_shader_, gen_bricks_pipeline_;
-	bool gen_bricks_ = true;
+	bool gen_bricks_ = false;
 	RID gen_state_read_buf_;
 	bool gen_stats_in_flight_ = false;
 	uint32_t gen_seed_ = 0;
