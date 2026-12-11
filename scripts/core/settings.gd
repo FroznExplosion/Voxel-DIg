@@ -28,6 +28,8 @@ const DEFS := [
 		"doc": "The voxel renderer's output: shaded, step-count heat map, normals, linear depth, albedo."},
 	{"id": &"terrain_gen", "default": 1, "options": ["CPU", "GPU"],
 		"doc": "Who generates LOD rings 1+ (ring 0, which physics reads, is always generated on the CPU): CPU workers with uploads, or compute passes on the GPU within a per-frame budget (Docs/GpuGenPlan.md). Switching rebuilds the rings (about a second)."},
+	{"id": &"islands", "default": 1, "options": ["Off", "On"],
+		"doc": "Pieces cut loose by digging fall as physics bodies (Docs/IslandPlan.md). Off: they stay floating where they were cut."},
 ]
 
 var _values := {}
