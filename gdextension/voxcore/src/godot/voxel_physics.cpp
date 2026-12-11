@@ -30,6 +30,9 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_frame_stats"), &VoxelPhysics::get_frame_stats);
 	ClassDB::bind_method(D_METHOD("set_box_order", "order"), &VoxelPhysics::set_box_order);
 	ClassDB::bind_method(D_METHOD("step_bodies", "delta"), &VoxelPhysics::step_bodies);
+	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
+	ClassDB::bind_method(D_METHOD("get_write_back"), &VoxelPhysics::get_write_back);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "write_back"), "set_write_back", "get_write_back");
 	ClassDB::bind_method(D_METHOD("get_body_stats"), &VoxelPhysics::get_body_stats);
 	ClassDB::bind_method(D_METHOD("get_bodies"), &VoxelPhysics::get_bodies);
 }
@@ -148,7 +151,13 @@ bool VoxelPhysics::is_player_on_ground() const {
 
 void VoxelPhysics::step_bodies(float delta) {
 	if (bodies_ && terrain_) {
-		bodies_->update(*terrain_, delta);
+		// Settled bodies go back into the world (IslandPlan step 5) while the rings take them.
+		Ref<VoxelRings> rings = rings_;
+		vox::BodySet::WriteBack write;
+		if (rings.is_valid() && write_back_) {
+			write = [rings](const std::vector<vox::EditOp> &ops) { return rings->add_ops_raw(ops); };
+		}
+		bodies_->update(*terrain_, delta, write);
 	}
 }
 
@@ -166,6 +175,9 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["boxes_last"] = s.boxes_last;
 	d["shape_ms_last"] = s.shape_ms_last;
 	d["step_ms_last"] = s.step_ms_last;
+	d["settled_total"] = int64_t(s.settled_total);
+	d["settled_voxels_last"] = int64_t(s.settled_voxels_last);
+	d["settle_ms_last"] = s.settle_ms_last;
 	return d;
 }
 

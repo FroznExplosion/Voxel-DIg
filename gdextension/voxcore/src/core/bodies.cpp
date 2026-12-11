@@ -14,6 +14,9 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstring>
 
 namespace vox {
 
@@ -22,6 +25,8 @@ constexpr float BODY_DENSITY = 2000.0f;    // kg/m^3: rock and earth
 constexpr float BODY_CONVEX_RADIUS = 0.01f;
 constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a body
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
+constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
+constexpr size_t SETTLE_MAX_VALUES = 16;   // Fill ops per body; rarer values take the commonest's
 using Clock = std::chrono::steady_clock;
 } // namespace
 
@@ -31,6 +36,142 @@ struct BodySet::Shape {
 	int boxes = 0;
 	double ms = 0;
 };
+
+struct BodySet::Settle {
+	uint32_t id = 0;
+	BodyPose pose;
+	std::vector<EditOp> ops;
+	uint32_t voxels = 0;
+	double ms = 0;
+};
+
+namespace {
+
+// Voxelize a grid at `pose` into Fill Mask ops, one per distinct value (at most SETTLE_MAX_VALUES).
+// A level-0 world voxel is set when its centre, taken into the grid's frame, lands in a set voxel.
+void voxelize(const BodyGrid &g, const BodyPose &pose, std::vector<EditOp> &ops, uint32_t &count) {
+	const double vs = double(VOXEL_SIZE_M);
+	const double x = pose.rot[0], y = pose.rot[1], z = pose.rot[2], w = pose.rot[3];
+	const double R[3][3] = {
+		{ 1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w) },
+		{ 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w) },
+		{ 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y) },
+	};
+	// World bounds of the grid's box, in level-0 voxels.
+	int32_t lo[3], hi[3];
+	for (int k = 0; k < 3; ++k) {
+		double mn = 1e300, mx = -1e300;
+		for (int c = 0; c < 8; ++c) {
+			const double l[3] = { (c & 1) ? g.dims[0] * vs : 0.0, (c & 2) ? g.dims[1] * vs : 0.0, (c & 4) ? g.dims[2] * vs : 0.0 };
+			const double v = pose.pos[k] + R[k][0] * l[0] + R[k][1] * l[1] + R[k][2] * l[2];
+			mn = std::min(mn, v);
+			mx = std::max(mx, v);
+		}
+		lo[k] = int32_t(std::floor(mn / vs));
+		hi[k] = int32_t(std::floor(mx / vs)) + 1;
+	}
+	// Each world voxel: the grid value it lands in (0: none), then grouped by value.
+	const int32_t n[3] = { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] };
+	const uint32_t wpr = uint32_t((n[0] + 63) / 64);
+	struct Group {
+		EditMask bits;
+		uint32_t count = 0;
+		int32_t lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+	};
+	std::unordered_map<Value, Group> groups;
+	count = 0;
+	for (int32_t wz = 0; wz < n[2]; ++wz) {
+		for (int32_t wy = 0; wy < n[1]; ++wy) {
+			for (int32_t wx = 0; wx < n[0]; ++wx) {
+				// The centre, relative to the grid corner, into the grid frame (R^T), in voxels.
+				const double d[3] = { (lo[0] + wx + 0.5) * vs - pose.pos[0], (lo[1] + wy + 0.5) * vs - pose.pos[1], (lo[2] + wz + 0.5) * vs - pose.pos[2] };
+				const double l[3] = {
+					(R[0][0] * d[0] + R[1][0] * d[1] + R[2][0] * d[2]) / vs,
+					(R[0][1] * d[0] + R[1][1] * d[1] + R[2][1] * d[2]) / vs,
+					(R[0][2] * d[0] + R[1][2] * d[1] + R[2][2] * d[2]) / vs,
+				};
+				const int32_t gx = int32_t(std::floor(l[0])), gy = int32_t(std::floor(l[1])), gz = int32_t(std::floor(l[2]));
+				if (gx < 0 || gy < 0 || gz < 0 || gx >= g.dims[0] || gy >= g.dims[1] || gz >= g.dims[2]) {
+					continue;
+				}
+				const size_t row = size_t(gz) * size_t(g.dims[1]) + size_t(gy);
+				const size_t word = row * g.words_per_row + size_t(gx >> 6);
+				const uint64_t bitsw = g.bits[word];
+				if (!((bitsw >> (gx & 63)) & 1u)) {
+					continue;
+				}
+				uint32_t idx = g.prefix[row];
+				for (size_t k = row * g.words_per_row; k < word; ++k) {
+					idx += uint32_t(std::popcount(g.bits[k]));
+				}
+				idx += uint32_t(std::popcount(bitsw & ((uint64_t(1) << (gx & 63)) - 1)));
+				const Value v = g.values[idx];
+				Group &gr = groups[v];
+				if (gr.bits.empty()) {
+					gr.bits.assign(size_t(n[1]) * size_t(n[2]) * wpr, 0);
+				}
+				gr.bits[(size_t(wz) * size_t(n[1]) + size_t(wy)) * wpr + size_t(wx >> 6)] |= uint64_t(1) << (wx & 63);
+				gr.count++;
+				const int32_t c[3] = { wx, wy, wz };
+				for (int k = 0; k < 3; ++k) {
+					gr.lo[k] = std::min(gr.lo[k], c[k]);
+					gr.hi[k] = std::max(gr.hi[k], c[k] + 1);
+				}
+				count++;
+			}
+		}
+	}
+	// Too many values: the rarest join the commonest.
+	std::vector<std::pair<Value, Group *>> order;
+	for (auto &[v, gr] : groups) {
+		order.push_back({ v, &gr });
+	}
+	std::sort(order.begin(), order.end(), [](const auto &a, const auto &b) { return a.second->count > b.second->count; });
+	for (size_t i = SETTLE_MAX_VALUES; i < order.size(); ++i) {
+		Group &dst = *order[0].second;
+		Group &src = *order[i].second;
+		for (size_t k = 0; k < dst.bits.size(); ++k) {
+			dst.bits[k] |= src.bits[k];
+		}
+		for (int a = 0; a < 3; ++a) {
+			dst.lo[a] = std::min(dst.lo[a], src.lo[a]);
+			dst.hi[a] = std::max(dst.hi[a], src.hi[a]);
+		}
+		dst.count += src.count;
+	}
+	order.resize(std::min(order.size(), SETTLE_MAX_VALUES));
+	// One Fill Mask op per group, its box cut to the group's bounds (rows re-packed from there).
+	for (const auto &[v, gp] : order) {
+		const Group &gr = *gp;
+		EditOp op;
+		op.shape = EditShape::Mask;
+		op.mode = EditMode::Fill;
+		op.value = v;
+		for (int k = 0; k < 3; ++k) {
+			op.a[k] = lo[k] + gr.lo[k];
+			op.b[k] = lo[k] + gr.hi[k];
+		}
+		const int32_t m[3] = { gr.hi[0] - gr.lo[0], gr.hi[1] - gr.lo[1], gr.hi[2] - gr.lo[2] };
+		const uint32_t owpr = uint32_t((m[0] + 63) / 64);
+		auto mask = std::make_shared<EditMask>(size_t(m[1]) * size_t(m[2]) * owpr, 0);
+		for (int32_t z = 0; z < m[2]; ++z) {
+			for (int32_t yy = 0; yy < m[1]; ++yy) {
+				const uint64_t *src = &gr.bits[(size_t(z + gr.lo[2]) * size_t(n[1]) + size_t(yy + gr.lo[1])) * wpr];
+				uint64_t *dst = &(*mask)[(size_t(z) * size_t(m[1]) + size_t(yy)) * owpr];
+				for (int32_t xx = 0; xx < m[0]; ++xx) {
+					const int32_t sx = xx + gr.lo[0];
+					if ((src[sx >> 6] >> (sx & 63)) & 1u) {
+						dst[xx >> 6] |= uint64_t(1) << (xx & 63);
+					}
+				}
+			}
+		}
+		op.mask = mask;
+		ops.push_back(std::move(op));
+	}
+}
+
+} // namespace
 
 BodySet::BodySet(PhysicsWorld &world, int threads) :
 		world_(world) {
@@ -163,7 +304,7 @@ void BodySet::remove(Entry &e) {
 	}
 }
 
-void BodySet::update(const TerrainCollision &tc, float dt) {
+void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &write) {
 	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
 	// Shapes built since the last frame.
 	std::vector<std::unique_ptr<Shape>> done;
@@ -235,11 +376,61 @@ void BodySet::update(const TerrainCollision &tc, float dt) {
 		live++;
 		awake += bi.IsActive(id) ? 1 : 0;
 	}
-	// Over the cap: the oldest go (later: written back into the world, IslandPlan step 5).
+	// Write-back (IslandPlan step 5): bodies asleep for SETTLE_FRAMES are voxelized on a worker; a
+	// finished one still asleep at the same pose becomes Fill ops and leaves.
+	std::vector<std::unique_ptr<Settle>> settled;
+	{
+		std::lock_guard<std::mutex> lock(shapes_mutex_);
+		settled.swap(settles_);
+	}
 	std::vector<size_t> drop;
+	for (auto &st : settled) {
+		for (size_t i = 0; i < entries_.size(); ++i) {
+			Entry &e = entries_[i];
+			if (e.id != st->id) {
+				continue;
+			}
+			e.settling = false;
+			const bool same = e.state == Entry::LIVE && e.asleep > 0 && std::memcmp(&e.pose, &st->pose, sizeof(BodyPose)) == 0;
+			if (same && write && write(st->ops)) {
+				stats_.settled_total++;
+				stats_.settled_voxels_last = st->voxels;
+				stats_.settle_ms_last = st->ms;
+				drop.push_back(i);
+			} else if (same) {
+				e.asleep = -SETTLE_FRAMES * 10;  // could not write it: try again much later
+			}
+		}
+	}
+	for (Entry &e : entries_) {
+		if (!write || e.state != Entry::LIVE) {
+			continue;
+		}
+		e.asleep = bi.IsActive(JPH::BodyID(e.body)) ? std::min(e.asleep, 0) : e.asleep + 1;
+		if (e.asleep >= SETTLE_FRAMES && !e.settling) {
+			e.settling = true;
+			const uint32_t id = e.id;
+			const BodyPose pose = e.pose;
+			std::shared_ptr<const BodyGrid> grid = e.grid;
+			pool_->push(0, [this, id, pose, grid]() {
+				const auto t0 = Clock::now();
+				auto s = std::make_unique<Settle>();
+				s->id = id;
+				s->pose = pose;
+				voxelize(*grid, pose, s->ops, s->voxels);
+				s->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+				std::lock_guard<std::mutex> lock(shapes_mutex_);
+				settles_.push_back(std::move(s));
+			});
+		}
+	}
+	const size_t settled_drops = drop.size();
+	// Over the cap: the oldest go.
 	for (size_t i = 0; i < entries_.size(); ++i) {
 		if (entries_[i].state == Entry::LIVE && entries_[i].pose.pos[1] < entries_[i].spawn_y - DROP_BELOW) {
-			drop.push_back(i);
+			if (std::find(drop.begin(), drop.end(), i) == drop.end()) {
+				drop.push_back(i);
+			}
 		}
 	}
 	if (int(entries_.size()) - int(drop.size()) > max_bodies_) {
@@ -259,11 +450,12 @@ void BodySet::update(const TerrainCollision &tc, float dt) {
 			}
 		}
 	}
+	stats_.dropped_total += drop.size() - settled_drops;
 	std::sort(drop.begin(), drop.end());
 	for (auto it = drop.rbegin(); it != drop.rend(); ++it) {
 		remove(entries_[*it]);
+		waiting_shapes_.erase(entries_[*it].id);
 		entries_.erase(entries_.begin() + std::ptrdiff_t(*it));
-		stats_.dropped_total++;
 	}
 	stats_.bodies = int(entries_.size());
 	stats_.live = live;

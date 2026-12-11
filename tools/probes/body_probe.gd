@@ -5,6 +5,9 @@ extends "res://tools/probes/probe.gd"
 ##   - the body waits until the terrain collision around it is rebuilt without it, then falls: it
 ##     ends lower than it was cut, comes to rest (asleep) and never sinks into the ground (its
 ##     lowest corner stays near or above the generator's ground and the stump);
+##   - asleep for a moment, it is written back into the world (IslandPlan step 5): the body leaves,
+##     and ring 0 around where it lay gains as many tower voxels as the body had (within 2%: the
+##     voxelization resamples a body that turned), and ring 1 holds them too;
 ##   - the main-thread step and the worker's shape build are timed.
 ##     godot --headless --path . --script res://tools/probes/body_probe.gd
 
@@ -46,6 +49,17 @@ func _lowest(b: Dictionary, vs: float) -> float:
 	return low
 
 
+## Voxels of `value` in ring 0 within the box (level-0 voxels).
+func _count(lo: Vector3i, hi: Vector3i, value: int) -> int:
+	var n := 0
+	for z in range(lo.z, hi.z):
+		for y in range(lo.y, hi.y):
+			for x in range(lo.x, hi.x):
+				if rings.debug_voxel(0, Vector3i(x, y, z)) == value:
+					n += 1
+	return n
+
+
 func _run() -> void:
 	rings = VoxelRings.new()
 	rings.gpu_from_ring = 0
@@ -59,6 +73,7 @@ func _run() -> void:
 		return
 	phys = VoxelPhysics.new()
 	phys.create(rings)
+	phys.write_back = false  # first the fall; the write-back below
 	rings.islands_enabled = true
 
 	# The tower, then the cut. Let the collision around the tower build first.
@@ -121,4 +136,31 @@ func _run() -> void:
 	check("the body comes to rest", rest_at >= 0, "awake %d after %d frames" % [st.awake, MAX_FRAMES])
 	check("the body does not sink into the ground", low > minf(ground, t.y) - 0.3, "lowest %.2f, ground %.2f" % [low, ground])
 	check("the body is not dropped", st.dropped_total == 0, "%d dropped" % st.dropped_total)
+
+	# Write-back: the region the body lies in, counted before and after.
+	var lo := Vector3i((b.position / vs).floor()) - Vector3i(40, 40, 40)
+	var hi := Vector3i((b.position / vs).floor()) + Vector3i(size.x + 40, size.y + 40, size.z + 40)
+	# The body is upright (or nearly) on the stump: its box is the region; a margin for a tilt.
+	var q: Quaternion = b.rotation
+	note("rest rotation %.1f deg" % rad_to_deg(q.get_angle()))
+	var before := _count(lo, hi, rock)
+	phys.write_back = true
+	var settled_at := -1
+	for f in 600:
+		_frame(cam)
+		if phys.get_body_stats().settled_total > 0:
+			settled_at = f
+			break
+		await process_frame
+	st = phys.get_body_stats()
+	check("the resting body is written back into the world", settled_at >= 0 and phys.get_bodies().is_empty(),
+			"settled after %d frames, %d bodies left; voxelized %d voxels in %.2f ms on a worker" % [settled_at, phys.get_bodies().size(), st.settled_voxels_last, st.settle_ms_last])
+	var after := _count(lo, hi, rock)
+	var gained := after - before
+	check("ring 0 gains the body's voxels where it lay", absi(gained - voxels) <= voxels / 50,
+			"gained %d, body had %d" % [gained, voxels])
+	var c: Vector3 = b.position + q * (Vector3(size) * vs * 0.5)
+	var c1 := Vector3i((c / (vs * 2.0)).floor())
+	check("ring 1 holds it too", rings.debug_voxel(1, c1) != 0 and rings.expected_voxel(1, c1) == rings.debug_voxel(1, c1),
+			"ring 1 at %s: %x (expected %x)" % [c1, rings.debug_voxel(1, c1), rings.expected_voxel(1, c1)])
 	rings.islands_enabled = false

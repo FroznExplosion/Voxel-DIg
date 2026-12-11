@@ -8,7 +8,9 @@ extends Node
 ##   - the cut leaves one body and the renderer draws it (objects_drawn);
 ##   - at rest, the pixel at the body's centre is the tower's red (the body is drawn where physics
 ##     has it, in front of the terrain);
-##   - the body moved (it fell and toppled).
+##   - the body moved (it fell and toppled);
+##   - asleep for a moment, it is written back into the world (IslandPlan step 5): no body is left and
+##     the same pixel is still red, now drawn by the ring march.
 ## Prints the objects pass GPU ms. Pictures in shots/fall_*.png. Settings defaults, never saved.
 ##     godot --path . res://scenes/rings.tscn -- --fall [--no-vsync]   (worktree with override.cfg)
 
@@ -40,6 +42,10 @@ func _shot(name: String) -> Image:
 	var img := get_viewport().get_texture().get_image()
 	img.save_png("res://shots/fall_%s.png" % name)
 	return img
+
+
+func _red(col: Color) -> bool:
+	return col.r > 2.0 * col.g and col.r > 2.0 * col.b and col.r > 0.15
 
 
 func _body_centre(b: Dictionary, vs: float) -> Vector3:
@@ -114,8 +120,18 @@ func _run() -> void:
 		var sx := float(img.get_width()) / get_viewport().get_visible_rect().size.x
 		var p := Vector2i(px * sx)
 		var col := img.get_pixelv(p.clamp(Vector2i.ZERO, Vector2i(img.get_width() - 1, img.get_height() - 1)))
-		_check("the body is drawn where physics has it (red at its centre)", col.r > 2.0 * col.g and col.r > 2.0 * col.b and col.r > 0.15,
-				"pixel %s = %s" % [p, col])
+		_check("the body is drawn where physics has it (red at its centre)", _red(col), "pixel %s = %s" % [p, col])
+		var t1 := Time.get_ticks_msec()
+		while scene.physics.get_body_stats().settled_total == 0 and Time.get_ticks_msec() - t1 < 5000:
+			await _frame()
+		for i in 10:
+			await _frame()
+		var st: Dictionary = scene.physics.get_body_stats()
+		img = _shot("settled")
+		col = img.get_pixelv(p.clamp(Vector2i.ZERO, Vector2i(img.get_width() - 1, img.get_height() - 1)))
+		_check("written back into the world: no body left, still red there", st.settled_total == 1 and scene.physics.get_bodies().is_empty()
+				and int(scene.renderer.get_stats().get("objects_drawn", 0)) == 0 and _red(col),
+				"settled %d (%d voxels, %.2f ms on a worker), pixel %s" % [st.settled_total, st.settled_voxels_last, st.settle_ms_last, col])
 	obj_ms.sort()
 	if obj_ms.size() > 0:
 		print("[fall] objects pass GPU: median %.3f ms, max %.3f ms over %d frames" % [obj_ms[obj_ms.size() / 2], obj_ms[-1], obj_ms.size()])

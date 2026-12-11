@@ -52,6 +52,9 @@ public:
 	// become dynamic bodies. update() takes them and keeps terrain collision around them; step_bodies()
 	// adds the ready ones, steps the Jolt world and reads the poses. Main thread, once a frame each.
 	void step_bodies(float delta);
+	// Bodies asleep for a moment are written back into the world as voxels and leave (default on).
+	void set_write_back(bool on) { write_back_ = on; }
+	bool get_write_back() const { return write_back_; }
 	Dictionary get_body_stats() const;
 	// Bodies as {id, position (grid corner, m), rotation (Quaternion), size (voxels), voxels}.
 	Array get_bodies() const;
@@ -82,6 +85,7 @@ private:
 	std::vector<vox::IVec3s> committed_;
 	double last_update_ms_ = 0.0;
 	bool last_step_ran_ = false;
+	bool write_back_ = true;
 };
 
 } // namespace godot

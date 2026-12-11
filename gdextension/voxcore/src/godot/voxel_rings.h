@@ -83,6 +83,9 @@ public:
 		}
 		detached_.clear();
 	}
+	// C++ (VoxelPhysics): settled bodies written back as Fill Mask ops (IslandPlan step 5). All or
+	// none: false when the GPU's mask buffer cannot take them.
+	bool add_ops_raw(const std::vector<vox::EditOp> &ops);
 	Dictionary get_island_stats() const;
 	// A voxel value: colour (RGB565) and material id.
 	static int make_value(Color color, int material);

@@ -491,6 +491,23 @@ void VoxelRings::after_edit(const vox::EditOp &op) {
 	island_ms_last_ = set_->detach_islands(op, detached_);
 }
 
+bool VoxelRings::add_ops_raw(const std::vector<vox::EditOp> &ops) {
+	if (!set_) {
+		return false;
+	}
+	uint64_t words = 0;
+	for (const vox::EditOp &op : ops) {
+		words += op.mask ? op.mask->size() : 0;
+	}
+	if (set_->edits().mask_words() + words > vox::GEN_MASK_UINTS / 2) {
+		return false;
+	}
+	for (const vox::EditOp &op : ops) {
+		set_->add_edit(op);
+	}
+	return true;
+}
+
 Array VoxelRings::take_detached() {
 	Array out;
 	for (const vox::RingSet::Detached &d : detached_) {
