@@ -170,9 +170,9 @@ constexpr int32_t CAVE_DEPTH_MAX = 800;      // 40 m under the surface (ring 0)
 constexpr int32_t CAVE_DEPTH_SHALLOW = 100;  // 5 m (rings 1+: tunnels only)
 inline int32_t cave_depth_max(int level) { return level == 0 ? CAVE_DEPTH_MAX : CAVE_DEPTH_SHALLOW; }
 constexpr int32_t CHAMBER_DEPTH_MIN = 80;    // 4 m
-constexpr int TUNNEL_LOG2 = 8;               // 12.8 m lattice
-constexpr int32_t TUNNEL_WIDTH = 1100;       // |noise - 32768| under this on both noises
-constexpr int CHAMBER_LOG2_A = 7, CHAMBER_LOG2_B = 5;
+constexpr int TUNNEL_LOG2 = 9;               // 25.6 m lattice
+constexpr int32_t TUNNEL_WIDTH = 1800;       // |noise - 32768| under this on both noises
+constexpr int CHAMBER_LOG2_A = 8, CHAMBER_LOG2_B = 6;  // 12.8 m and 3.2 m
 constexpr int32_t CHAMBER_THRESHOLD = 50000;
 
 // One brick's cave noises (corners hashed once) and which kinds of cave it may hold: a false flag

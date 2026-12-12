@@ -141,10 +141,10 @@ int tg_cave_depth_max(int level) {
 	return level == 0 ? TG_CAVE_DEPTH_MAX : TG_CAVE_DEPTH_SHALLOW;
 }
 #define TG_CHAMBER_DEPTH_MIN 80
-#define TG_TUNNEL_LOG2 8
-#define TG_TUNNEL_WIDTH 1100
-#define TG_CHAMBER_LOG2_A 7
-#define TG_CHAMBER_LOG2_B 5
+#define TG_TUNNEL_LOG2 9
+#define TG_TUNNEL_WIDTH 1800
+#define TG_CHAMBER_LOG2_A 8
+#define TG_CHAMBER_LOG2_B 6
 #define TG_CHAMBER_THRESHOLD 50000
 
 uint tg_hash5(uint seed, int x, int y, int z, uint salt) {
