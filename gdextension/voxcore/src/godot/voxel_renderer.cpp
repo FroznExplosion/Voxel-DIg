@@ -19,6 +19,7 @@
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/uniform_set_cache_rd.hpp>
 #include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/core/object.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
@@ -117,6 +118,28 @@ void quat_rows(const float q[4], const double corner[3], float out[12]) {
 		out[r * 4 + 1] = m[r][1];
 		out[r * 4 + 2] = m[r][2];
 		out[r * 4 + 3] = float(corner[r]);
+	}
+}
+
+// Async read-back callbacks (buffer_get_data_async) may arrive after the renderer is freed (at quit:
+// a callable_mp on `this` then calls into a dead object). They carry the renderer's instance id and
+// find it again, or drop the data.
+VoxelRenderer *renderer_of(int64_t id) {
+	return Object::cast_to<VoxelRenderer>(ObjectDB::get_instance(uint64_t(id)));
+}
+void async_stats(const PackedByteArray &data, int64_t id) {
+	if (VoxelRenderer *r = renderer_of(id)) {
+		r->on_stats(data);
+	}
+}
+void async_gen_stats(const PackedByteArray &data, int64_t id) {
+	if (VoxelRenderer *r = renderer_of(id)) {
+		r->on_gen_stats(data);
+	}
+}
+void async_samples(const PackedByteArray &data, int64_t id) {
+	if (VoxelRenderer *r = renderer_of(id)) {
+		r->on_samples(data);
 	}
 }
 
@@ -740,7 +763,7 @@ void VoxelRenderer::run_samples() {
 	rd_->compute_list_dispatch(cl, (count + 63) / 64, 1, 1);
 	rd_->compute_list_end();
 	sample_in_flight_ = true;
-	rd_->buffer_get_data_async(sample_values_, callable_mp(this, &VoxelRenderer::on_samples), 0, count * 4);
+	rd_->buffer_get_data_async(sample_values_, callable_mp_static(&async_samples).bind(int64_t(get_instance_id())), 0, count * 4);
 }
 
 void VoxelRenderer::on_samples(const PackedByteArray &data) {
@@ -850,7 +873,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	if (gather_stats_ && cap_.gen.first_ring && !gen_stats_in_flight_ && bufs_[vox::BUF_GEN_STATE].is_valid()) {
 		gen_stats_in_flight_ = true;
 		rd_->buffer_copy(bufs_[vox::BUF_GEN_STATE], gen_state_read_buf_, 0, 0, 64);
-		rd_->buffer_get_data_async(gen_state_read_buf_, callable_mp(this, &VoxelRenderer::on_gen_stats), 0, 64);
+		rd_->buffer_get_data_async(gen_state_read_buf_, callable_mp_static(&async_gen_stats).bind(int64_t(get_instance_id())), 0, 64);
 	}
 	ensure_images(size);
 
@@ -979,7 +1002,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	rd_->capture_timestamp("VoxelMarch end");
 	if (stats && !stats_in_flight_) {
 		stats_in_flight_ = true;
-		rd_->buffer_get_data_async(stats_buf_, callable_mp(this, &VoxelRenderer::on_stats), 0, 32);
+		rd_->buffer_get_data_async(stats_buf_, callable_mp_static(&async_stats).bind(int64_t(get_instance_id())), 0, 32);
 	}
 
 	// Voxel bodies over the march's output (rings mode only).

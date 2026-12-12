@@ -92,6 +92,14 @@ func _ready() -> void:
 		_start_pass("res://tools/shots/fall_pass.gd")
 
 
+## Leaving: the renderer (a resource that may outlive the scene) lets go of the physics, so the Jolt
+## world goes with the scene, not whenever the renderer is freed at quit.
+func _exit_tree() -> void:
+	if renderer != null:
+		renderer.set_physics(null)
+		renderer.set_rings(null)
+
+
 ## A new ring set (and the collision reading its ring 0). The old ones go when their last reference
 ## does: their workers finish the job in hand first.
 func _create_world(gpu: bool, edits_in: Variant = null) -> void:

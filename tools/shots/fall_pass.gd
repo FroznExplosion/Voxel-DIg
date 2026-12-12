@@ -12,7 +12,8 @@ extends Node
 ##   - asleep for a moment, it is written back into the world (IslandPlan step 5): no body is left and
 ##     the same pixel is still red, now drawn by the ring march.
 ## Prints the objects pass GPU ms. Pictures in shots/fall_*.png. Settings defaults, never saved.
-##     godot --path . res://scenes/rings.tscn -- --fall [--no-vsync]   (worktree with override.cfg)
+##     godot --path . res://scenes/rings.tscn -- --fall [--no-vsync] [--gen-bricks] [--no-write-back]
+## (worktree with override.cfg).
 
 const REST_TIMEOUT_S := 20.0
 
@@ -57,6 +58,10 @@ func _run() -> void:
 	scene.measuring = true
 	scene.camera.scripted = true
 	scene.renderer.set_gather_stats(true)
+	if "--no-write-back" in OS.get_cmdline_user_args():
+		scene.physics.write_back = false
+	if "--gen-bricks" in OS.get_cmdline_user_args():
+		scene.renderer.gen_bricks = true
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	while scene.loading:
