@@ -4,8 +4,8 @@ extends CanvasLayer
 ## The F1 overlay (Handoff-Phase0.md 4.5): fps, GPU frame ms, primary-march ms, average and max
 ## steps per ray, voxel memory. While it is shown the renderer gathers step statistics (a small
 ## async copy, never a wait). F2 cycles the debug view, F3 the upscaler, F4 the step cap, F5 the far
-## LOD, F6 the fog, F7 terrain generation (CPU / GPU; the ring scene rebuilds its rings): in memory
-## only, never saved.
+## LOD, F6 the fog, F7 terrain generation (CPU / GPU; the ring scene rebuilds its rings), F10 ring-1
+## caves (off / near the surface; rebuilds): in memory only, never saved.
 
 var scene: Node  ## the VoxelScene
 var _label: Label
@@ -42,6 +42,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_cycle(&"fog")
 		KEY_F7:
 			_cycle(&"terrain_gen")
+		KEY_F10:
+			_cycle(&"ring1_caves")
 		KEY_F4:
 			var caps := [64, 128, 256, 512, 1024]
 			var i := caps.find(Settings.get_value(&"step_cap"))
@@ -96,6 +98,7 @@ func text() -> String:
 					r.gen_leaf_pages_free, r.gen_payload_pages_free, r.gen_overflow_bricks + r.gen_overflow_sectors])
 		else:
 			lines.append("terrain generation: CPU (all rings)   [F7]")
+		lines.append("ring-1 caves: %s   [F10]" % ("near the surface" if scene.world.ring1_caves else "off"))
 	if "edit_tool" in scene and scene.edit_tool != null:
 		lines.append(scene.edit_tool.status())
 	if "player" in scene and scene.player != null:

@@ -163,17 +163,16 @@ struct NoiseBlock {
 // Caves (PerfAndVisuals D11: 3D noise only in a band under the surface; Docs/CavePlan.md).
 // Tunnels where two noises are both near their middle (the meeting of two zero-sets is a line);
 // they may break the surface (entrances). Chambers where a two-octave noise is high, from 4 m down.
-// Only rings up to CAVE_MAX_LEVEL carve them: farther rings stay solid, as thin things vanish.
+// Only levels up to TerrainGen::cave_max_level() (default 1) carve them: farther rings stay solid.
 // Ring 0 carves the whole band; rings 1+ only tunnels in the top CAVE_DEPTH_SHALLOW, so entrances
 // show from afar without generating the 40 m band (CavePlan.md decision 5).
-constexpr int CAVE_MAX_LEVEL = 1;
 constexpr int32_t CAVE_DEPTH_MAX = 800;      // 40 m under the surface (ring 0)
 constexpr int32_t CAVE_DEPTH_SHALLOW = 100;  // 5 m (rings 1+: tunnels only)
 inline int32_t cave_depth_max(int level) { return level == 0 ? CAVE_DEPTH_MAX : CAVE_DEPTH_SHALLOW; }
 constexpr int32_t CHAMBER_DEPTH_MIN = 80;    // 4 m
-constexpr int TUNNEL_LOG2 = 8;               // 12.8 m lattice
-constexpr int32_t TUNNEL_WIDTH = 1100;       // |noise - 32768| under this on both noises
-constexpr int CHAMBER_LOG2_A = 7, CHAMBER_LOG2_B = 5;
+constexpr int TUNNEL_LOG2 = 9;               // 25.6 m lattice
+constexpr int32_t TUNNEL_WIDTH = 1800;       // |noise - 32768| under this on both noises
+constexpr int CHAMBER_LOG2_A = 8, CHAMBER_LOG2_B = 6;  // 12.8 m and 3.2 m
 constexpr int32_t CHAMBER_THRESHOLD = 50000;
 
 // One brick's cave noises (corners hashed once) and which kinds of cave it may hold: a false flag
@@ -184,9 +183,9 @@ struct CaveBlocks {
 	bool tunnels = false, chambers = false;
 };
 
-bool cave_blocks(uint32_t seed, int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, CaveBlocks &out) {
+bool cave_blocks(uint32_t seed, int max_level, int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, CaveBlocks &out) {
 	out.tunnels = out.chambers = false;
-	if (level > CAVE_MAX_LEVEL) {
+	if (level > max_level) {
 		return false;
 	}
 	const int32_t s = 1 << level, half = s >> 1;
@@ -247,7 +246,7 @@ inline int32_t solid_threshold(int32_t s) {
 } // namespace
 
 bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const {
-	if (level > CAVE_MAX_LEVEL || depth < 0 || depth > cave_depth_max(level)) {
+	if (level > cave_max_level_ || depth < 0 || depth > cave_depth_max(level)) {
 		return false;
 	}
 	const int32_t t1 = value_noise3(seed_, px, py, pz, TUNNEL_LOG2, 210) - 32768;
@@ -266,7 +265,7 @@ bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t 
 
 bool TerrainGen::cave_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const {
 	CaveBlocks cb;
-	return cave_blocks(seed_, level, bx, by, bz, hmin, hmax, cb);
+	return cave_blocks(seed_, cave_max_level_, level, bx, by, bz, hmin, hmax, cb);
 }
 
 int32_t TerrainGen::height(int32_t x, int32_t z, int level) const {
@@ -348,7 +347,7 @@ NodeKind TerrainGen::classify_brick(const BrickColumn &col, int32_t by, Value &u
 void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) const {
 	const int32_t s = 1 << col.level, th = solid_threshold(s), half = s >> 1;
 	CaveBlocks cv;
-	const bool caves = cave_blocks(seed_, col.level, col.bx, by, col.bz, col.hmin, col.hmax, cv);
+	const bool caves = cave_blocks(seed_, cave_max_level_, col.level, col.bx, by, col.bz, col.hmin, col.hmax, cv);
 	// Where the cave noises carve (before the depth band), row by row along x: one blend per voxel
 	// and noise. Bit 0: a tunnel; bit 1: a chamber. As cave_at.
 	uint8_t hit[BRICK_VOXELS];

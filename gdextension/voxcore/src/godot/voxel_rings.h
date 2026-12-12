@@ -33,6 +33,11 @@ public:
 	// Before create(): rings >= this are generated on the GPU (Docs/GpuGenPlan.md step 3); 0 = all
 	// on the CPU. Ring 0 always stays on the CPU (physics and edits read it).
 	void set_gpu_from_ring(int r) { gpu_from_ring_ = r; }
+	// Ring 1 caves (tunnels in the top 5 m): true by default. Before create(); the renderer compiles
+	// its generation passes to match.
+	void set_ring1_caves(bool on) { ring1_caves_ = on; }
+	bool get_ring1_caves() const { return ring1_caves_; }
+	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 1 : 0); }
 	int get_gpu_from_ring() const { return gpu_from_ring_; }
 	// GPU generation budget in ms of GPU time a frame (0: none, send gpu_sectors_per_frame). The
 	// sectors sent follow the measured frames (the renderer's timestamps, report_gen_cost): scaled by
@@ -92,6 +97,9 @@ public:
 	// The first solid voxel of ring 0 along a ray (metres), at most `max_dist` m: {hit: Vector3i,
 	// before: Vector3i (level-0 voxels), position: Vector3 (the hit voxel's centre, metres)}, or empty.
 	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist) const;
+	// PROBES: level-0 voxels of `sector` that differ between ring 0 and the sector worked out from the
+	// generator and the log (core/far_terrain); -1 when ring 0 does not hold it.
+	int debug_far_mismatch(Vector3i sector) const;
 	// Probe helper: what ring `ring` should hold at absolute ring-level voxel p: the generator and
 	// every edit op in order, evaluated directly.
 	int expected_voxel(int ring, Vector3i p) const;
@@ -113,6 +121,7 @@ private:
 	vox::GpuCapacity cap_;
 	int seed_ = 0;
 	int gpu_from_ring_ = 0;
+	bool ring1_caves_ = true;
 	int gpu_sectors_per_frame_ = 256;
 	std::atomic<float> gpu_gen_ms_{ 0.0f };
 	double gpu_budget_sectors_ = 128.0;  // under mutex_

@@ -28,6 +28,11 @@ public:
 	explicit TerrainGen(uint32_t seed = 1) :
 			seed_(seed) {}
 	uint32_t seed() const { return seed_; }
+	// The coarsest level that carves caves: 0 = ring 0 only, 1 = ring 1 too (tunnels in the top 5 m;
+	// the default). Set before generating; the GPU passes are compiled to match
+	// (TG_CAVE_MAX_LEVEL, VoxelRenderer).
+	void set_cave_max_level(int level) { cave_max_level_ = level < 0 ? 0 : (level > 1 ? 1 : level); }
+	int cave_max_level() const { return cave_max_level_; }
 
 	// Surface height at level-0 column (x, z), in level-0 voxels: voxels with y < height are ground.
 	// `level` drops octaves finer than twice that level's voxel (filtering by omission), so far rings
@@ -60,6 +65,7 @@ public:
 
 private:
 	uint32_t seed_;
+	int cave_max_level_ = 1;
 	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
 };
 

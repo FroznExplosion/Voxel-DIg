@@ -86,6 +86,12 @@ public:
 	void request_samples(const PackedInt32Array &points);
 	PackedInt32Array get_samples();
 
+	// Async read-back results (render thread), reached through the renderer's instance id so a
+	// late callback after the renderer is freed is dropped (voxel_renderer.cpp, async_*).
+	void on_stats(const PackedByteArray &data);
+	void on_gen_stats(const PackedByteArray &data);
+	void on_samples(const PackedByteArray &data);
+
 private:
 	Ref<VoxelWorld> world_;
 	Ref<VoxelRings> rings_;
@@ -132,17 +138,18 @@ private:
 	// GPU terrain generation (Docs/GpuGenPlan.md step 3).
 	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_, gen_bricks_shader_, gen_bricks_pipeline_;
 	bool gen_bricks_ = false;
+	// The same two passes compiled with TG_CAVE_MAX_LEVEL 0 (no ring-1 caves), made when first needed.
+	RID gen_sectors0_shader_, gen_sectors0_pipeline_, gen_bricks0_shader_, gen_bricks0_pipeline_;
+	int gen_cave_level_ = 1;  // the rings' TerrainGen::cave_max_level, read in sync_world
 	RID gen_state_read_buf_;
 	bool gen_stats_in_flight_ = false;
 	uint32_t gen_seed_ = 0;
 	void run_gen_chunk(const vox::GenChunk &c);
-	void on_gen_stats(const PackedByteArray &data);
 	// Probe sampling.
 	RID sample_shader_, sample_pipeline_, sample_points_, sample_values_;
 	PackedInt32Array sample_request_, sample_result_;
 	bool sample_in_flight_ = false;
 	void run_samples();
-	void on_samples(const PackedByteArray &data);
 	vox::GpuCapacity cap_;
 	uint64_t world_generation_ = 0;
 	RID img_color_, img_depth_, img_normal_, img_velocity_;
@@ -174,7 +181,6 @@ private:
 	void free_buffers();
 	void free_images();
 	void read_timestamps();
-	void on_stats(const PackedByteArray &data);
 	RID compile(const String &path, const String &name, const String &defines = String());
 };
 

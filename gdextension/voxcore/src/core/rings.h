@@ -75,6 +75,9 @@ public:
 	// Rings >= gpu_from_ring are generated on the GPU: their Worlds stay empty and their sectors go
 	// to a queue (take_gpu_jobs) instead of the workers. gpu_from_ring >= rings: all on the CPU.
 	RingSet(int rings, uint32_t seed, int threads, int gpu_from_ring = MAX_RINGS);
+	// Caves in ring 1 (TerrainGen::set_cave_max_level). Before the first set_camera only.
+	void set_cave_max_level(int level) { gen_.set_cave_max_level(level); }
+	int cave_max_level() const { return gen_.cave_max_level(); }
 	~RingSet();
 
 	int ring_count() const { return int(rings_.size()); }

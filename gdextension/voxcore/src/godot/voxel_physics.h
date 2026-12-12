@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/bodies.h"
+#include "core/far_terrain.h"
 #include "core/physics_world.h"
 #include "godot/voxel_rings.h"
 
@@ -68,13 +69,21 @@ public:
 	void set_box_order(int order);
 
 private:
-	// Ring 0 (5 cm voxels) as the collision's voxel source.
+	// Ring 0 (5 cm voxels) as the collision's voxel source; past ring 0, sectors worked out again from
+	// the generator and the edit log on a worker (FarSectors: "waking" them), so bodies that fall out
+	// there land.
 	struct RingSource final : vox::OccupancySource {
 		vox::RingSet *set = nullptr;
+		vox::FarSectors *far = nullptr;
 		bool occupancy(const vox::IVec3s &sector, vox::SectorOccupancy &out) const override {
-			return set != nullptr && set->sector_occupancy(0, sector, out);
+			if (set == nullptr) {
+				return false;
+			}
+			return set->sector_occupancy(0, sector, out) || (far != nullptr && far->get(sector, out));
 		}
 	};
+	std::unique_ptr<vox::FarSectors> far_;
+	std::vector<vox::IVec3s> far_changed_;
 	Ref<VoxelRings> rings_;
 	std::unique_ptr<vox::PhysicsWorld> world_;
 	std::unique_ptr<vox::TerrainCollision> terrain_;

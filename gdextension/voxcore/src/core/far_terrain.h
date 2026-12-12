@@ -1,0 +1,84 @@
+// Engine-agnostic. NO Godot headers here.
+//
+// Full-resolution terrain where ring 0 does not reach (Status.md 2026-12-12): the world is the generator
+// plus the edit log everywhere, so any level-0 sector can be worked out again on the CPU.
+//
+//   - FarSectors: level-0 occupancy of sectors outside ring 0, generated on a worker when first
+//     asked ("waking" a sector) and cached (LRU, at most `max_sectors`). Collision reads it where ring
+//     0 has nothing, so a falling piece lands on far terrain instead of falling through it. New ops in
+//     the log drop the cached sectors they touch and report them, so their collision is rebuilt.
+//   - far_raycast: the first solid level-0 voxel along a ray at any distance, from the generator and
+//     the ops (a coarse walk over the height field and the Fill ops' boxes, then a voxel walk where
+//     the ray may be in the ground). For aiming edits past ring 0.
+#pragma once
+
+#include "core/edit_ops.h"
+#include "core/occupancy.h"
+#include "core/rings.h"
+#include "core/terrain_gen.h"
+
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace vox {
+
+// Level-0 occupancy of one sector: generator + every op in `ops` touching it. Any thread.
+void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const IVec3s &sector, SectorOccupancy &out);
+
+// A level-0 voxel: generator + ops (in order). Any thread.
+Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t y, int32_t z);
+
+// The first solid level-0 voxel along the ray (level-0 voxel units: origin, unit-length direction or
+// not, at most `max_dist` voxels). `hit` is that voxel, `before` the open one the ray came from.
+bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin[3], const double dir[3], double max_dist,
+		int32_t hit[3], int32_t before[3]);
+
+class FarSectors {
+public:
+	FarSectors(const TerrainGen &gen, int threads = 1, size_t max_sectors = 256);
+	~FarSectors();
+
+	// The sector's occupancy if it has been generated against the current log; otherwise false, and
+	// its generation is queued (once). Main thread (thread-safe).
+	bool get(const IVec3s &sector, SectorOccupancy &out);
+	// Main thread, once a frame: drop cached sectors that ops added since the last call touch, and
+	// append them to `changed` (their collision must be rebuilt). `ops` is the log's snapshot.
+	void update(const std::shared_ptr<const EditList> &ops, std::vector<IVec3s> &changed);
+
+	struct Stats {
+		size_t cached = 0, queued = 0;
+		uint64_t generated_total = 0;
+		double gen_ms_last = 0;
+	};
+	Stats stats() const;
+
+private:
+	struct Key {
+		size_t operator()(const IVec3s &s) const {
+			return size_t(uint32_t(s[0]) * 73856093u ^ uint32_t(s[1]) * 19349663u ^ uint32_t(s[2]) * 83492791u);
+		}
+	};
+	struct Entry {
+		std::unique_ptr<SectorOccupancy> occ;
+		uint64_t epoch = 0;  // the log epoch it was made against
+		std::list<IVec3s>::iterator lru;
+	};
+	const TerrainGen &gen_;
+	std::unique_ptr<JobPool> pool_;
+	mutable std::mutex mutex_;
+	std::unordered_map<IVec3s, Entry, Key> cache_;
+	std::list<IVec3s> lru_;  // front: most recently used
+	std::unordered_set<IVec3s, Key> queued_;
+	std::shared_ptr<const EditList> ops_;
+	size_t ops_seen_ = 0;
+	uint64_t epoch_ = 0;     // bumped when an op drops sectors (a job made before it is stale)
+	size_t max_sectors_;
+	Stats stats_;
+};
+
+} // namespace vox

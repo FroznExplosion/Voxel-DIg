@@ -16,7 +16,7 @@ extends "res://tools/probes/probe.gd"
 ##     given to the same renderer, all-CPU and then GPU again. The renderer reallocates its pools
 ##     for the new layout, every ring matches the generator again, and collision is rebuilt from
 ##     the new ring 0.
-##     godot --path . --script res://tools/probes/gpu_ring_probe.gd   (from a worktree with override.cfg)
+##     godot --path . --script res://tools/probes/gpu_ring_probe.gd [-- --no-ring1-caves]   (from a worktree with override.cfg)
 
 const RINGS := 8
 const SEED := 7
@@ -34,6 +34,8 @@ func _run() -> void:
 	root.add_child(holder)
 	rings = VoxelRings.new()
 	rings.gpu_from_ring = 1
+	rings.ring1_caves = not ("--no-ring1-caves" in OS.get_cmdline_user_args())
+	note("ring-1 caves %s" % ("on" if rings.ring1_caves else "off (-- --no-ring1-caves)"))
 	rings.gpu_sectors_per_frame = 2048
 	rings.create(RINGS, SEED, 0)
 	renderer = VoxelRenderer.new()
@@ -172,6 +174,7 @@ func _switch(p: Vector3) -> void:
 		var label := "switched to %s" % ("GPU" if gpu else "CPU")
 		rings = VoxelRings.new()
 		rings.gpu_from_ring = 1 if gpu else 0
+		rings.ring1_caves = not ("--no-ring1-caves" in OS.get_cmdline_user_args())
 		rings.gpu_sectors_per_frame = 2048
 		rings.create(RINGS, SEED, 0)
 		renderer.set_rings(rings)

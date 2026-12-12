@@ -43,6 +43,7 @@ VoxelPhysics::~VoxelPhysics() {
 	player_.reset();
 	terrain_.reset();
 	world_.reset();
+	far_.reset();
 	if (rings_.is_valid() && rings_->ring_set() != nullptr) {
 		rings_->ring_set()->set_commit_tracking(false);
 	}
@@ -56,6 +57,11 @@ void VoxelPhysics::create(const Ref<VoxelRings> &rings) {
 	rings_ = rings;
 	source_ = std::make_unique<RingSource>();
 	source_->set = rings.is_valid() ? rings->ring_set() : nullptr;
+	far_.reset();
+	if (source_->set != nullptr) {
+		far_ = std::make_unique<vox::FarSectors>(source_->set->generator(), 1);
+		source_->far = far_.get();
+	}
 	if (source_->set != nullptr) {
 		source_->set->set_commit_tracking(true);
 	}
@@ -75,6 +81,14 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 		source_->set->take_committed(committed_);
 		for (const vox::IVec3s &s : committed_) {
 			terrain_->invalidate(s);
+		}
+		// Far sectors new ops touched: worked out again, and their collision rebuilt.
+		if (far_) {
+			far_changed_.clear();
+			far_->update(source_->set->edits().snapshot(), far_changed_);
+			for (const vox::IVec3s &s : far_changed_) {
+				terrain_->invalidate(s);
+			}
 		}
 	}
 	if (rings_.is_valid() && bodies_) {
@@ -225,6 +239,13 @@ Dictionary VoxelPhysics::get_frame_stats() const {
 	d["player_step_ms"] = player_ ? player_->last_step_ms() : 0.0;
 	d["player_step_ran"] = last_step_ran_;
 	d["penetration"] = player_ ? player_->penetration() : 0.0f;
+	if (far_) {
+		const vox::FarSectors::Stats f = far_->stats();
+		d["far_cached"] = int64_t(f.cached);
+		d["far_queued"] = int64_t(f.queued);
+		d["far_generated_total"] = int64_t(f.generated_total);
+		d["far_gen_ms_last"] = f.gen_ms_last;
+	}
 	return d;
 }
 

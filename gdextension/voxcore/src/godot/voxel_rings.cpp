@@ -1,8 +1,11 @@
 #include "godot/voxel_rings.h"
 
+#include "core/far_terrain.h"
+
 #include <godot_cpp/core/class_db.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -31,6 +34,9 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_settled"), &VoxelRings::is_settled);
 	ClassDB::bind_method(D_METHOD("set_gpu_from_ring", "ring"), &VoxelRings::set_gpu_from_ring);
 	ClassDB::bind_method(D_METHOD("get_gpu_from_ring"), &VoxelRings::get_gpu_from_ring);
+	ClassDB::bind_method(D_METHOD("set_ring1_caves", "on"), &VoxelRings::set_ring1_caves);
+	ClassDB::bind_method(D_METHOD("get_ring1_caves"), &VoxelRings::get_ring1_caves);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ring1_caves"), "set_ring1_caves", "get_ring1_caves");
 	ClassDB::bind_method(D_METHOD("set_gpu_sectors_per_frame", "sectors"), &VoxelRings::set_gpu_sectors_per_frame);
 	ClassDB::bind_method(D_METHOD("get_gpu_sectors_per_frame"), &VoxelRings::get_gpu_sectors_per_frame);
 	ClassDB::bind_method(D_METHOD("set_gpu_gen_ms", "ms"), &VoxelRings::set_gpu_gen_ms);
@@ -46,6 +52,7 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_static_method("VoxelRings", D_METHOD("make_value", "color", "material"), &VoxelRings::make_value);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);
 	ClassDB::bind_method(D_METHOD("expected_voxel", "ring", "p"), &VoxelRings::expected_voxel);
+	ClassDB::bind_method(D_METHOD("debug_far_mismatch", "sector"), &VoxelRings::debug_far_mismatch);
 	ClassDB::bind_method(D_METHOD("save_edits"), &VoxelRings::save_edits);
 	ClassDB::bind_method(D_METHOD("load_edits", "data"), &VoxelRings::load_edits);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_from_ring"), "set_gpu_from_ring", "get_gpu_from_ring");
@@ -62,6 +69,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	set_.reset();
 	const int gpu_from = gpu_from_ring_ > 0 && gpu_from_ring_ < std::clamp(rings, 1, vox::MAX_RINGS) ? gpu_from_ring_ : vox::MAX_RINGS;
 	set_ = std::make_unique<vox::RingSet>(rings, uint32_t(seed), threads, gpu_from);
+	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
 	cap_ = vox::GpuCapacity();
@@ -555,13 +563,41 @@ Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 	const double o[3] = { double(origin.x) / vs, double(origin.y) / vs, double(origin.z) / vs };
 	const double v[3] = { double(dir.x), double(dir.y), double(dir.z) };
 	int32_t hit[3], before[3];
+	bool far = false;
+	const auto t0 = std::chrono::steady_clock::now();
 	if (!set_->raycast(o, v, double(max_dist) / vs, hit, before)) {
-		return d;
+		// Past ring 0 (or nothing in it): the generator and the edit log (core/far_terrain).
+		const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+		if (!vox::far_raycast(set_->generator(), ops.get(), o, v, double(max_dist) / vs, hit, before)) {
+			return d;
+		}
+		far = true;
 	}
+	d["far"] = far;
+	d["ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	d["hit"] = Vector3i(hit[0], hit[1], hit[2]);
 	d["before"] = Vector3i(before[0], before[1], before[2]);
 	d["position"] = Vector3(float((hit[0] + 0.5) * vs), float((hit[1] + 0.5) * vs), float((hit[2] + 0.5) * vs));
 	return d;
+}
+
+int VoxelRings::debug_far_mismatch(Vector3i sector) const {
+	if (!set_) {
+		return -1;
+	}
+	const vox::IVec3s s = { sector.x, sector.y, sector.z };
+	auto a = std::make_unique<vox::SectorOccupancy>();
+	auto b = std::make_unique<vox::SectorOccupancy>();
+	if (!set_->sector_occupancy(0, s, *a)) {
+		return -1;
+	}
+	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+	vox::generate_sector_occupancy(set_->generator(), ops.get(), s, *b);
+	int n = 0;
+	for (int i = 0; i < vox::OCC_ROWS; ++i) {
+		n += std::popcount(a->rows[i] ^ b->rows[i]);
+	}
+	return n;
 }
 
 int VoxelRings::expected_voxel(int ring, Vector3i p) const {
