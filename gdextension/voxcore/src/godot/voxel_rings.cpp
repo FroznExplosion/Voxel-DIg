@@ -162,6 +162,9 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	const auto t0 = std::chrono::steady_clock::now();
 	const double vs = vox::VOXEL_SIZE_M;
 	set_->set_camera(double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs);
+	// Sector edits left over from big ops (Docs/BackendPlan.md B1), then the islands they cut.
+	edit_apply_ms_last_ = set_->edits_queued() > 0 ? set_->apply_pending(EDIT_FRAME_MS) : 0.0;
+	run_detach();
 	last_committed_ = set_->poll(commit_ms);
 	const auto t1 = std::chrono::steady_clock::now();
 
@@ -390,6 +393,8 @@ Dictionary VoxelRings::get_frame_stats() const {
 	d["last_update_ms"] = last_update_ms_;
 	d["last_commit_ms"] = last_commit_ms_;
 	d["last_pack_ms"] = last_pack_ms_;
+	d["edits_queued"] = int64_t(set_->edits_queued());
+	d["edit_apply_ms"] = edit_apply_ms_last_;
 	d["last_committed"] = last_committed_;
 	d["last_gpu_sectors"] = last_gpu_sectors_;
 	d["gpu_sector_budget"] = last_gpu_budget_;
@@ -496,7 +501,19 @@ void VoxelRings::after_edit(const vox::EditOp &op) {
 	if (!islands_enabled_ || op.mode != vox::EditMode::Carve) {
 		return;
 	}
-	island_ms_last_ = set_->detach_islands(op, detached_);
+	detach_waiting_.emplace_back(set_->edits().size(), op);
+	run_detach();
+}
+
+void VoxelRings::run_detach() {
+	// In log order, each once ring 0 has its op (and every op before it).
+	while (!detach_waiting_.empty() && detach_waiting_.front().first <= set_->ring0_applied()) {
+		const vox::EditOp op = detach_waiting_.front().second;
+		detach_waiting_.pop_front();
+		if (islands_enabled_) {
+			island_ms_last_ = set_->detach_islands(op, detached_);
+		}
+	}
 }
 
 bool VoxelRings::add_ops_raw(const std::vector<vox::EditOp> &ops) {
@@ -668,7 +685,8 @@ bool VoxelRings::is_settled() const {
 	for (int r = 0; r < s.rings; ++r) {
 		dirty += set_->world(r).dirty_slot_count();
 	}
-	return s.jobs_pending == 0 && s.builds_waiting == 0 && dirty == 0 && s.rings_ready == s.rings;
+	return s.jobs_pending == 0 && s.builds_waiting == 0 && dirty == 0 && s.rings_ready == s.rings && set_->edits_queued() == 0 &&
+			detach_waiting_.empty();
 }
 
 void VoxelRings::take_batches(std::vector<vox::UploadBatch> &out, uint64_t &generation, vox::GpuCapacity &cap) {

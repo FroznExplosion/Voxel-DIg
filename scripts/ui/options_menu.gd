@@ -17,7 +17,7 @@ const KEYS := [
 	["Shift, Alt", "fast, slow"],
 	["V", "walk / fly (no-clip)"],
 	["Left / right / middle button", "dig / place / paint (mouse captured); hold to repeat"],
-	["Mouse wheel", "edit radius (up to 4 m near you, 16 m far away)"],
+	["Mouse wheel", "edit radius (0.25 - 16 m; big ones take a few frames)"],
 	["1 - 4", "material: dirt, rock, sand, snow"],
 	["F8, F9", "save, load the edits"],
 	["F1", "stats overlay"],

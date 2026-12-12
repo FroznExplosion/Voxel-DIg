@@ -378,6 +378,9 @@ int RingSet::poll(double budget_ms) {
 					apply_edits_in_place(r, b.sector, *ops, which);
 				}
 			}
+			if (size_t(b.ring) < apply_queue_.size() && !apply_queue_[b.ring].empty()) {
+				rebuilt_[b.ring][sector_key(b.sector)] = uint32_t(edits_.size());
+			}
 			if (track_commits_ && b.ring == 0) {
 				committed_ring0_.push_back(b.sector);
 			}
@@ -418,13 +421,16 @@ int RingSet::apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList 
 	return changed;
 }
 
-double RingSet::add_edit(const EditOp &op) {
+double RingSet::add_edit(const EditOp &op, double budget_ms) {
 	const auto t0 = std::chrono::steady_clock::now();
 	edits_.append(op);
-	const std::shared_ptr<const EditList> ops = edits_.snapshot();
-	const std::vector<uint32_t> which = { uint32_t(ops->size() - 1) };
-	for (auto &rp : rings_) {
-		Ring &r = *rp;
+	const uint32_t index = uint32_t(edits_.size() - 1);
+	if (apply_queue_.size() < rings_.size()) {
+		apply_queue_.resize(rings_.size());
+		rebuilt_.resize(rings_.size());
+	}
+	for (size_t ri = 0; ri < rings_.size(); ++ri) {
+		Ring &r = *rings_[ri];
 		if (!r.started) {
 			continue;
 		}
@@ -440,37 +446,86 @@ double RingSet::add_edit(const EditOp &op) {
 		if (empty) {
 			continue;
 		}
-		if (r.level >= gpu_from_) {
-			// GPU rings regenerate the sectors it touches, with every op so far (EditPlan step 2).
-			// A sector of a slab still queued gets it anyway: its op list is made when it is sent.
-			for (int32_t z = slo[2]; z < shi[2]; ++z) {
-				for (int32_t y = slo[1]; y < shi[1]; ++y) {
-					for (int32_t x = slo[0]; x < shi[0]; ++x) {
-						const GpuSectorJob j{ r.level, x, y, z, r.storage_lo[1], true };
-						// Already queued for an earlier op: that job will carry this op too.
-						if (gpu_edit_pending_.insert(gpu_sector_key(j)).second) {
-							gpu_queue_.push_back(j);
-						}
-					}
-				}
-			}
-			continue;
-		}
+		const bool gpu = r.level >= gpu_from_;
 		for (int32_t z = slo[2]; z < shi[2]; ++z) {
 			for (int32_t y = slo[1]; y < shi[1]; ++y) {
 				for (int32_t x = slo[0]; x < shi[0]; ++x) {
+					if (gpu) {
+						// GPU rings regenerate the sectors it touches, with every op so far (EditPlan
+						// step 2). A sector of a slab still queued gets it anyway: its op list is made
+						// when it is sent. Already queued for an earlier op: that job carries this too.
+						const GpuSectorJob j{ r.level, x, y, z, r.storage_lo[1], true };
+						if (gpu_edit_pending_.insert(gpu_sector_key(j)).second) {
+							gpu_queue_.push_back(j);
+						}
+						continue;
+					}
 					IVec3s s;
 					s[0] = x;
 					s[1] = y;
 					s[2] = z;
-					if (apply_edits_in_place(r, s, *ops, which) > 0 && track_commits_ && r.level == 0) {
-						committed_ring0_.push_back(s);
-					}
+					apply_queue_[ri].push_back({ s, index });
 				}
 			}
 		}
 	}
+	const double spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return spent + apply_pending(std::max(0.0, budget_ms - spent));
+}
+
+double RingSet::apply_pending(double budget_ms) {
+	const auto t0 = std::chrono::steady_clock::now();
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	bool first = true;
+	std::vector<uint32_t> which(1);
+	for (size_t ri = 0; ri < apply_queue_.size(); ++ri) {
+		std::deque<PendingApply> &q = apply_queue_[ri];
+		Ring &r = *rings_[ri];
+		while (!q.empty()) {
+			if (!first && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budget_ms) {
+				return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			}
+			first = false;
+			const PendingApply p = q.front();
+			q.pop_front();
+			bool stored = true;
+			for (int a = 0; a < 3; ++a) {
+				stored = stored && p.sector[a] >= r.storage_lo[a] && p.sector[a] < r.storage_lo[a] + RING_SECTORS;
+			}
+			// A sector the ring has moved past since: its slot holds another sector now (which, when
+			// built, applies the log itself). A sector rebuilt since the op was queued has it already.
+			if (!stored) {
+				continue;
+			}
+			if (!rebuilt_[ri].empty()) {
+				const auto it = rebuilt_[ri].find(sector_key(p.sector));
+				if (it != rebuilt_[ri].end() && it->second > p.op) {
+					continue;
+				}
+			}
+			which[0] = p.op;
+			if (apply_edits_in_place(r, p.sector, *ops, which) > 0 && track_commits_ && r.level == 0) {
+				committed_ring0_.push_back(p.sector);
+			}
+		}
+		rebuilt_[ri].clear();
+	}
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+size_t RingSet::ring0_applied() const {
+	if (apply_queue_.empty() || apply_queue_[0].empty()) {
+		return edits_.size();
+	}
+	return apply_queue_[0].front().op;
+}
+
+size_t RingSet::edits_queued() const {
+	size_t n = 0;
+	for (const auto &q : apply_queue_) {
+		n += q.size();
+	}
+	return n;
 }
 
 bool RingSet::raycast(const double origin[3], const double dir[3], double max_dist, int32_t hit[3], int32_t before[3]) const {

@@ -78,6 +78,22 @@ func _check_ops(r: VoxelRings, label: String) -> void:
 ## The top comes loose as one island (a solid box: exactly the tower above the cut) and leaves the
 ## world on every ring as a Mask carve op (checked with the other ops); the stump stays. Carving
 ## plain ground detaches nothing but specks (voxels left touching only at an edge or corner).
+var _cam := Vector3.ZERO  ## where _drain updates the rings from
+
+
+## Update until no sector edit is queued (no camera move): frames taken, the most and the total ms
+## spent applying them.
+func _drain(r: VoxelRings) -> Dictionary:
+	var out := {"frames": 0, "max_ms": 0.0, "total_ms": 0.0}
+	while int(r.get_frame_stats().edits_queued) > 0 and out.frames < 1000:
+		r.update(_cam, 0.0, 1)
+		var ms: float = r.get_frame_stats().edit_apply_ms
+		out.frames += 1
+		out.max_ms = maxf(out.max_ms, ms)
+		out.total_ms += ms
+	return out
+
+
 func _island(rock: int, t: Vector3) -> void:
 	rings.islands_enabled = true
 	var vs := rings.get_voxel_size()
@@ -89,6 +105,12 @@ func _island(rock: int, t: Vector3) -> void:
 	var cut_lo := t + Vector3(-1.0, 3.0, -1.0)
 	var cut_hi := t + Vector3(1.0, 3.5, 1.0)
 	var ms := rings.edit_box(cut_lo, cut_hi, 0, 0)
+	# Ops are applied to ring 0 within a budget per frame (BackendPlan B1); the islands are looked for
+	# once ring 0 has the cut: after the 12 m crater queued before it.
+	var spread := _drain(rings)
+	note("queued edits drained in %d frames, at most %.2f ms a frame, %.1f ms in all" % [spread.frames, spread.max_ms, spread.total_ms])
+	check("a big op is spread over frames (no frame over 5 ms applying edits)", spread.max_ms < 5.0 and spread.frames > 1,
+			"%d frames, max %.2f ms" % [spread.frames, spread.max_ms])
 	var det: Array = rings.take_detached()
 	var st: Dictionary = rings.get_island_stats()
 	note("tower cut: edit %.2f ms; islands: %d components, %d anchored, %d visited, %d sectors, fill %.3f ms (fetch %.3f), detach %.3f ms" % [
@@ -106,6 +128,7 @@ func _island(rock: int, t: Vector3) -> void:
 	c.y = rings.terrain_height(c.x, c.z)
 	rings.edit_sphere(c, 1.0, 0, 0)
 	ops.append([c, 1.0, "sphere"])
+	_drain(rings)
 	# Voxels the sphere leaves touching the rest only at an edge or a corner come loose too (the fill
 	# joins faces): specks, debris later. Nothing bigger may.
 	det = rings.take_detached()
@@ -122,6 +145,7 @@ func _run() -> void:
 	var cam := Vector3(40.0, 0.0, -25.0)
 	var g := rings.terrain_height(cam.x, cam.z)
 	cam.y = g + 15.0
+	_cam = cam
 	if not check("rings settle", await _settle(rings, cam, "start")):
 		return
 
@@ -191,9 +215,14 @@ func _run() -> void:
 	for i in 10:
 		rings.update(away.lerp(cam, (i + 1) / 10.0), 8.0, 64 << 20)
 		await process_frame
+	# A big op (queued over frames) while the slabs of the way back are still being rebuilt: a queued
+	# sector edit must not be applied again over a sector rebuilt since with later ops.
 	var c5 := c1 + Vector3(-6.0, 0.0, 0.0)
-	ops.append([c5, 1.0, "sphere"])
-	rings.edit_sphere(c5, 1.0, 1, rock)
+	ops.append([c5, 5.0, "sphere"])
+	rings.edit_sphere(c5, 5.0, 1, rock)
+	var c5b := c5 + Vector3(0.0, 2.0, 0.0)
+	ops.append([c5b, 2.0, "sphere"])
+	rings.edit_sphere(c5b, 2.0, 0, 0)
 	if not check("rings settle back", await _settle(rings, cam, "back")):
 		return
 	_check_ops(rings, "after moving away and back")
@@ -209,9 +238,9 @@ func _run() -> void:
 	# Cost of a 100k-voxel op (r 29 voxels = 1.45 m) on the main thread.
 	var c6 := c1 + Vector3(10.0, 0.0, -10.0)
 	c6.y = rings.terrain_height(c6.x, c6.z)
-	var ms_all := rings.edit_sphere(c6, 1.45, 0, 0)
+	var ms_all: float = rings.edit_sphere(c6, 1.45, 0, 0) + _drain(rings).total_ms
 	var ring0 := _make(1)
 	if await _settle(ring0, cam, "ring 0 only"):
-		var ms_0 := ring0.edit_sphere(c6, 1.45, 0, 0)
+		var ms_0: float = ring0.edit_sphere(c6, 1.45, 0, 0) + _drain(ring0).total_ms
 		note("100k-voxel carve: %.2f ms with every ring on the CPU, %.2f ms ring 0 alone (GPU generation)" % [ms_all, ms_0])
 		check("100k-voxel op under 8 ms on the main thread (ring 0)", ms_0 < 8.0, "%.2f ms" % ms_0)

@@ -126,10 +126,18 @@ public:
 	IVec3s render_lo(int r) const { return rings_[r]->render_lo; }
 	IVec3s render_hi(int r) const { return rings_[r]->render_hi; }
 
-	// Terrain edits (Docs/EditPlan.md). Main thread. The op joins the log; the CPU rings apply it in
-	// place now (ring 0 sectors it changes are reported to the collision like regenerated ones);
-	// sectors generated later apply it while they are built. Returns the main-thread ms it took.
-	double add_edit(const EditOp &op);
+	// Terrain edits (Docs/EditPlan.md). Main thread. The op joins the log; every stored sector of a
+	// CPU ring it touches is queued (ring by ring, in log order) and applied in place within
+	// `budget_ms` now, the rest by apply_pending in later frames (Docs/BackendPlan.md B1: a big op
+	// is spread over frames). Ring 0 sectors it changes are reported to the collision like
+	// regenerated ones; sectors generated later apply it while they are built. Returns the ms spent.
+	double add_edit(const EditOp &op, double budget_ms = 2.0);
+	// Apply queued sector edits for up to `budget_ms` (ring 0 first; at least one). Returns the ms.
+	double apply_pending(double budget_ms);
+	// Every op before this log index is applied to ring 0 (island detection waits for it).
+	size_t ring0_applied() const;
+	// Sector edits still queued (all CPU rings).
+	size_t edits_queued() const;
 	const EditLog &edits() const { return edits_; }
 	// Replace the log with a saved one. Only before the rings start (the first set_camera): sectors
 	// already built keep what they had.
@@ -206,6 +214,17 @@ private:
 	IVec3s camera_sector(const Ring &r) const;
 	EditLog edits_;
 	IslandResult last_islands_;
+	struct PendingApply {
+		IVec3s sector;  // absolute
+		uint32_t op;    // index into the log
+	};
+	std::vector<std::deque<PendingApply>> apply_queue_;  // per ring, log order
+	// Per ring, while its queue is not empty: sectors committed from a build since, and the log size
+	// then (the build has every op before it: queued entries of older ops are skipped).
+	std::vector<std::unordered_map<uint64_t, uint32_t>> rebuilt_;
+	static uint64_t sector_key(const IVec3s &s) {
+		return (uint64_t(uint32_t(s[0]) & 0x1FFFFFu) << 42) | (uint64_t(uint32_t(s[1]) & 0x1FFFFFu) << 21) | uint64_t(uint32_t(s[2]) & 0x1FFFFFu);
+	}
 	// Apply ops (indices into `ops`) to the stored sector `sector` (absolute) of ring r in place.
 	// Returns the bricks changed.
 	int apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList &ops, const std::vector<uint32_t> &which);
