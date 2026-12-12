@@ -32,6 +32,9 @@ void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const
 
 // A level-0 voxel: generator + ops (in order). Any thread.
 Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t y, int32_t z);
+// Level-0 brick (bx, by, bz) from the generator and the log: 16^3 values (dense_index order). Much
+// cheaper per voxel than world_voxel (one height column per brick).
+void generate_brick_values(const TerrainGen &gen, const EditList *ops, int32_t bx, int32_t by, int32_t bz, Value *dense);
 
 // The first solid level-0 voxel along the ray (level-0 voxel units: origin, unit-length direction or
 // not, at most `max_dist` voxels). `hit` is that voxel, `before` the open one the ray came from.

@@ -87,6 +87,27 @@ Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t
 	return v;
 }
 
+void generate_brick_values(const TerrainGen &gen, const EditList *ops, int32_t bx, int32_t by, int32_t bz, Value *dense) {
+	TerrainGen::BrickColumn col;
+	gen.brick_column(0, bx, bz, col);
+	Value u = 0;
+	const NodeKind k = gen.classify_brick(col, by, u);
+	if (k == NodeKind::Mixed) {
+		gen.fill_brick(col, by, dense);
+	} else {
+		std::fill(dense, dense + BRICK_VOXELS, k == NodeKind::Uniform ? u : Value(0));
+	}
+	if (ops) {
+		const int32_t origin[3] = { bx * BRICK_VOX, by * BRICK_VOX, bz * BRICK_VOX };
+		const int32_t hi[3] = { origin[0] + BRICK_VOX, origin[1] + BRICK_VOX, origin[2] + BRICK_VOX };
+		std::vector<uint32_t> which;
+		ops->touching(0, 0, origin, hi, which);
+		if (!which.empty()) {
+			apply_ops_brick(*ops, which, 0, origin, dense);
+		}
+	}
+}
+
 bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin[3], const double dir[3], double max_dist,
 		int32_t hit[3], int32_t before[3]) {
 	const double len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);

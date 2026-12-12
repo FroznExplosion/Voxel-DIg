@@ -3,6 +3,25 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-12: Back end: big edits over frames, the log's index, pieces loose past ring 0
+
+Plan for the rest: [BackendPlan.md](BackendPlan.md) (B4 log compaction next).
+
+- **B1 Big edits over frames.** Sector edits are queued per ring and applied ~2 ms at once, 3 ms a
+  frame after; islands wait for ring 0 to have the op. The edit tool now allows 16 m near the
+  player; held buttons wait for the queue. `edit_probe` 14: 12 m crater (every ring on the CPU) over
+  56 frames, max 4.2 ms a frame (was ~156 ms in one). Windowed `--edit` 0 dropped frames
+  (08:11, peak 95.1 C, not held back).
+- **B2 The log without copies, with an index.** Snapshots share 256-op chunks (appending no longer
+  copies the log); block and chunk boxes skip ops that cannot touch. `edit_index_probe` 4: exact on
+  20k ops, 2.1 vs 141 us a lookup.
+- **B3 Pieces loose past ring 0.** Carves past ring 0 are flood-filled on a worker from the generator
+  and the log; pieces leave as Mask ops and become bodies. `far_probe` 10: a tower cut 600 m away
+  falls as one 99,000-voxel body 22 ms later and lands on its stump.
+- Windowed `--faredit` check 3 (pixels around a far crater vs a control patch, TAA noise) failed
+  once in three runs (19% vs 10%); it passed the other two. A flaky picture check, not the edit.
+- Esc options menu: the mouse-wheel line now says 0.25 - 16 m.
+
 ## 2026-12-12: Options menu (Esc)
 
 - **Esc opens the options** (`scripts/ui/options_menu.gd`), in both scenes: every setting the scene

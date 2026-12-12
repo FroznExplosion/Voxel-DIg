@@ -156,6 +156,15 @@ public:
 		std::vector<Value> values;
 	};
 	double detach_islands(const EditOp &op, std::vector<Detached> &out, const IslandLimits &limits = IslandLimits());
+	// Does ring 0 hold the op's region (its bounds and one sector around, in the render window)?
+	bool op_in_ring0(const EditOp &op) const;
+	// Islands of an op past ring 0 (Docs/BackendPlan.md B3): found on a worker from the generator and
+	// the log (core/far_terrain), as FarSectors wakes sectors for collision. Main thread.
+	void detach_islands_far(const EditOp &op, const IslandLimits &limits = IslandLimits());
+	// Finished far detections: each piece leaves the world (a Mask carve op) and is appended to `out`.
+	// A detection whose pieces a later op touches is run again. Main thread.
+	void take_far_islands(std::vector<Detached> &out);
+	int far_islands_pending() const { return far_pending_.load(); }
 	IslandResult last_island_result() const { return last_islands_; }
 
 private:
@@ -219,6 +228,15 @@ private:
 		uint32_t op;    // index into the log
 	};
 	std::vector<std::deque<PendingApply>> apply_queue_;  // per ring, log order
+	struct FarDetect {
+		EditOp op;
+		IslandLimits limits;
+		size_t ops_seen = 0;  // the log's size the detection read
+		std::vector<Detached> found;
+		IslandResult result;
+	};
+	std::vector<std::unique_ptr<FarDetect>> far_done_;  // under results_mutex_
+	std::atomic<int> far_pending_{ 0 };
 	// Per ring, while its queue is not empty: sectors committed from a build since, and the log size
 	// then (the build has every op before it: queued entries of older ops are skipped).
 	std::vector<std::unordered_map<uint64_t, uint32_t>> rebuilt_;

@@ -1,6 +1,8 @@
 // Engine-agnostic. NO Godot headers here.
 #include "core/rings.h"
 
+#include "core/far_terrain.h"
+
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -719,6 +721,120 @@ double RingSet::detach_islands(const EditOp &op, std::vector<Detached> &out, con
 	res.islands.clear();
 	last_islands_ = std::move(res);
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+bool RingSet::op_in_ring0(const EditOp &op) const {
+	if (rings_.empty() || !rings_[0]->started) {
+		return false;
+	}
+	const Ring &r = *rings_[0];
+	int32_t lo[3], hi[3];
+	op.bounds(lo, hi);
+	for (int a = 0; a < 3; ++a) {
+		if ((lo[a] >> 6) - 1 < r.render_lo[a] || ((hi[a] - 1) >> 6) + 1 >= r.render_hi[a]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void RingSet::detach_islands_far(const EditOp &op, const IslandLimits &limits) {
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	far_pending_++;
+	pool_->push(1, [this, op, limits, ops]() {  // after ring 0's builds
+		auto d = std::make_unique<FarDetect>();
+		d->op = op;
+		d->limits = limits;
+		d->ops_seen = ops ? ops->size() : 0;
+		int32_t lo[3], hi[3];
+		op.bounds(lo, hi);
+		for (int k = 0; k < 3; ++k) {
+			lo[k] -= 1;
+			hi[k] += 1;
+		}
+		const OccupancyFetch fetch = [this, &ops](const IVec3s &s, SectorOccupancy &o) {
+			generate_sector_occupancy(gen_, ops.get(), s, o);
+			return true;
+		};
+		d->result = find_islands(fetch, lo, hi, limits);
+		// Values brick by brick (a height column per brick, not per voxel).
+		std::unordered_map<uint64_t, std::vector<Value>> bricks;
+		auto value_at = [&](int32_t x, int32_t y, int32_t z) {
+			IVec3s b;
+			b[0] = x >> 4;
+			b[1] = y >> 4;
+			b[2] = z >> 4;
+			std::vector<Value> &v = bricks[sector_key(b)];
+			if (v.empty()) {
+				v.resize(BRICK_VOXELS);
+				generate_brick_values(gen_, ops.get(), b[0], b[1], b[2], v.data());
+			}
+			return v[dense_index(x & 15, y & 15, z & 15)];
+		};
+		for (Island &is : d->result.islands) {
+			Detached det;
+			det.values.reserve(is.voxels);
+			const int32_t ny = is.hi[1] - is.lo[1];
+			for (int32_t z = is.lo[2]; z < is.hi[2]; ++z) {
+				for (int32_t y = is.lo[1]; y < is.hi[1]; ++y) {
+					const size_t row = size_t(z - is.lo[2]) * size_t(ny) + size_t(y - is.lo[1]);
+					for (uint32_t k = 0; k < is.words_per_row; ++k) {
+						uint64_t m = is.bits[row * is.words_per_row + k];
+						while (m) {
+							const int b = std::countr_zero(m);
+							m &= m - 1;
+							det.values.push_back(value_at(is.lo[0] + int32_t(k * 64) + b, y, z));
+						}
+					}
+				}
+			}
+			det.shape = std::move(is);
+			d->found.push_back(std::move(det));
+		}
+		d->result.islands.clear();
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		far_done_.push_back(std::move(d));
+	});
+}
+
+void RingSet::take_far_islands(std::vector<Detached> &out) {
+	std::vector<std::unique_ptr<FarDetect>> done;
+	{
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		done.swap(far_done_);
+	}
+	for (auto &d : done) {
+		far_pending_--;
+		const std::shared_ptr<const EditList> ops = edits_.snapshot();
+		bool stale = false;
+		std::vector<uint32_t> later;
+		for (const Detached &det : d->found) {
+			if (ops && ops->size() > d->ops_seen) {
+				ops->touching(d->ops_seen, 0, det.shape.lo, det.shape.hi, later);
+			}
+			stale = stale || !later.empty();
+		}
+		if (stale) {
+			detach_islands_far(d->op, d->limits);  // the world changed under it: look again
+			continue;
+		}
+		last_islands_ = d->result;
+		for (Detached &det : d->found) {
+			if (edits_.mask_words() + det.shape.bits.size() > GEN_MASK_UINTS / 2) {
+				break;  // the GPU's mask buffer is full: the piece stays in the world
+			}
+			EditOp m;
+			m.shape = EditShape::Mask;
+			m.mode = EditMode::Carve;
+			for (int k = 0; k < 3; ++k) {
+				m.a[k] = det.shape.lo[k];
+				m.b[k] = det.shape.hi[k];
+			}
+			m.mask = std::make_shared<EditMask>(det.shape.bits);
+			add_edit(m);
+			out.push_back(std::move(det));
+		}
+	}
 }
 
 } // namespace vox

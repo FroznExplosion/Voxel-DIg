@@ -165,6 +165,9 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	// Sector edits left over from big ops (Docs/BackendPlan.md B1), then the islands they cut.
 	edit_apply_ms_last_ = set_->edits_queued() > 0 ? set_->apply_pending(EDIT_FRAME_MS) : 0.0;
 	run_detach();
+	if (set_->far_islands_pending() > 0) {
+		set_->take_far_islands(detached_);
+	}
 	last_committed_ = set_->poll(commit_ms);
 	const auto t1 = std::chrono::steady_clock::now();
 
@@ -394,6 +397,7 @@ Dictionary VoxelRings::get_frame_stats() const {
 	d["last_commit_ms"] = last_commit_ms_;
 	d["last_pack_ms"] = last_pack_ms_;
 	d["edits_queued"] = int64_t(set_->edits_queued());
+	d["far_islands_pending"] = set_->far_islands_pending();
 	d["edit_apply_ms"] = edit_apply_ms_last_;
 	d["last_committed"] = last_committed_;
 	d["last_gpu_sectors"] = last_gpu_sectors_;
@@ -510,8 +514,13 @@ void VoxelRings::run_detach() {
 	while (!detach_waiting_.empty() && detach_waiting_.front().first <= set_->ring0_applied()) {
 		const vox::EditOp op = detach_waiting_.front().second;
 		detach_waiting_.pop_front();
-		if (islands_enabled_) {
+		if (!islands_enabled_) {
+			continue;
+		}
+		if (set_->op_in_ring0(op)) {
 			island_ms_last_ = set_->detach_islands(op, detached_);
+		} else {
+			set_->detach_islands_far(op);  // past ring 0: on a worker, from the generator and the log
 		}
 	}
 }
@@ -687,7 +696,7 @@ bool VoxelRings::is_settled() const {
 		dirty += set_->world(r).dirty_slot_count();
 	}
 	return s.jobs_pending == 0 && s.builds_waiting == 0 && dirty == 0 && s.rings_ready == s.rings && set_->edits_queued() == 0 &&
-			detach_waiting_.empty();
+			detach_waiting_.empty() && set_->far_islands_pending() == 0;
 }
 
 void VoxelRings::take_batches(std::vector<vox::UploadBatch> &out, uint64_t &generation, vox::GpuCapacity &cap) {
