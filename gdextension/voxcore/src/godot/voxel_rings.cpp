@@ -31,6 +31,9 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_settled"), &VoxelRings::is_settled);
 	ClassDB::bind_method(D_METHOD("set_gpu_from_ring", "ring"), &VoxelRings::set_gpu_from_ring);
 	ClassDB::bind_method(D_METHOD("get_gpu_from_ring"), &VoxelRings::get_gpu_from_ring);
+	ClassDB::bind_method(D_METHOD("set_ring1_caves", "on"), &VoxelRings::set_ring1_caves);
+	ClassDB::bind_method(D_METHOD("get_ring1_caves"), &VoxelRings::get_ring1_caves);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ring1_caves"), "set_ring1_caves", "get_ring1_caves");
 	ClassDB::bind_method(D_METHOD("set_gpu_sectors_per_frame", "sectors"), &VoxelRings::set_gpu_sectors_per_frame);
 	ClassDB::bind_method(D_METHOD("get_gpu_sectors_per_frame"), &VoxelRings::get_gpu_sectors_per_frame);
 	ClassDB::bind_method(D_METHOD("set_gpu_gen_ms", "ms"), &VoxelRings::set_gpu_gen_ms);
@@ -62,6 +65,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	set_.reset();
 	const int gpu_from = gpu_from_ring_ > 0 && gpu_from_ring_ < std::clamp(rings, 1, vox::MAX_RINGS) ? gpu_from_ring_ : vox::MAX_RINGS;
 	set_ = std::make_unique<vox::RingSet>(rings, uint32_t(seed), threads, gpu_from);
+	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
 	cap_ = vox::GpuCapacity();

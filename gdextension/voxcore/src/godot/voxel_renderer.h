@@ -132,6 +132,9 @@ private:
 	// GPU terrain generation (Docs/GpuGenPlan.md step 3).
 	RID gen_passes_shader_, gen_passes_pipeline_, gen_sectors_shader_, gen_sectors_pipeline_, gen_bricks_shader_, gen_bricks_pipeline_;
 	bool gen_bricks_ = false;
+	// The same two passes compiled with TG_CAVE_MAX_LEVEL 0 (no ring-1 caves), made when first needed.
+	RID gen_sectors0_shader_, gen_sectors0_pipeline_, gen_bricks0_shader_, gen_bricks0_pipeline_;
+	int gen_cave_level_ = 1;  // the rings' TerrainGen::cave_max_level, read in sync_world
 	RID gen_state_read_buf_;
 	bool gen_stats_in_flight_ = false;
 	uint32_t gen_seed_ = 0;

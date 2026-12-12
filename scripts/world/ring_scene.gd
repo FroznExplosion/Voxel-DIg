@@ -98,6 +98,7 @@ func _create_world(gpu: bool, edits_in: Variant = null) -> void:
 	var edits: PackedByteArray = edits_in if edits_in != null else (world.save_edits() if world != null else PackedByteArray())
 	world = VoxelRings.new()
 	world.gpu_from_ring = 1 if gpu else 0
+	world.ring1_caves = int(Settings.get_value(&"ring1_caves")) == 1
 	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING
 	world.gpu_gen_ms = 0.0
 	world.create(RINGS, SEED, 0)
@@ -139,6 +140,19 @@ func _switch_generation(gpu: bool) -> void:
 	print("[rings] terrain generation switched to %s: rebuilding the rings" % ("GPU" if gpu else "CPU"))
 
 
+## The ring1_caves setting changed: rebuild the rings (generation differs), keep the player's place.
+func _rebuild_for_caves(on: bool) -> void:
+	if world == null or world.ring1_caves == on:
+		return
+	var feet: Vector3 = physics.get_player_position() if player.walking else camera.global_position - Vector3(0, physics.get_player_eye_height(), 0)
+	_t0 = Time.get_ticks_msec()
+	_create_world(world.gpu_from_ring > 0)
+	player.setup(camera, physics)
+	if player.walking:
+		player.spawn(feet)
+	print("[rings] ring-1 caves %s: rebuilding the rings" % ("on" if on else "off"))
+
+
 func _start_pass(path: String) -> void:
 	var script := load(path) as GDScript
 	if script == null or not script.can_instantiate():
@@ -162,6 +176,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			renderer.set_debug_view(int(value))
 		&"terrain_gen":
 			_switch_generation(_gen_is_gpu(value))
+		&"ring1_caves":
+			_rebuild_for_caves(int(value) == 1)
 		&"islands":
 			world.islands_enabled = int(value) == 1
 		&"fog":

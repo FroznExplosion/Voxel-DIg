@@ -191,7 +191,8 @@ void VoxelRenderer::_notification(int p_what) {
 	Array rids;
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
-				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_ }) {
+				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_,
+				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
@@ -478,6 +479,7 @@ void VoxelRenderer::sync_world() {
 	vox::GpuCapacity cap;
 	if (rg.is_valid()) {
 		gen_seed_ = uint32_t(rg->get_seed());
+		gen_cave_level_ = rg->get_cave_max_level();
 		if (gen_cost_sectors_ > 0) {
 			rg->report_gen_cost(gen_cost_ms_, gen_cost_sectors_);
 			gen_cost_sectors_ = 0;
@@ -611,8 +613,28 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		set1 = UniformSetCacheRD::get_cache(shader, 1, u1);
 	};
 	RID pa0, pa1, se0, se1;
+	// The sector passes as compiled for the rings' cave level (the 0 variant on first use).
+	RID sec_shader = gen_sectors_shader_, sec_pipeline = gen_sectors_pipeline_;
+	RID bri_shader = gen_bricks_shader_, bri_pipeline = gen_bricks_pipeline_;
+	if (gen_cave_level_ == 0) {
+		const String def = "#define TG_CAVE_MAX_LEVEL 0\n";
+		if (!gen_sectors0_shader_.is_valid()) {
+			gen_sectors0_shader_ = compile("res://shaders/gen_sectors.glsl", "VoxelGenSectors0", def);
+			gen_bricks0_shader_ = compile("res://shaders/gen_bricks.glsl", "VoxelGenBricks0", def);
+			if (gen_sectors0_shader_.is_valid() && gen_bricks0_shader_.is_valid()) {
+				gen_sectors0_pipeline_ = rd_->compute_pipeline_create(gen_sectors0_shader_);
+				gen_bricks0_pipeline_ = rd_->compute_pipeline_create(gen_bricks0_shader_);
+			}
+		}
+		if (gen_sectors0_pipeline_.is_valid() && gen_bricks0_pipeline_.is_valid()) {
+			sec_shader = gen_sectors0_shader_;
+			sec_pipeline = gen_sectors0_pipeline_;
+			bri_shader = gen_bricks0_shader_;
+			bri_pipeline = gen_bricks0_pipeline_;
+		}
+	}
 	sets(gen_passes_shader_, pa0, pa1);
-	sets(gen_bricks_ ? gen_bricks_shader_ : gen_sectors_shader_, se0, se1);
+	sets(gen_bricks_ ? bri_shader : sec_shader, se0, se1);
 	// One compute list per pass: the render graph orders them by the buffers they share.
 	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups, int pass) {
 		if (groups == 0) {
@@ -641,11 +663,11 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	// Per-brick sector pass (shaders/gen_bricks.glsl): measure every brick, allocate per sector,
 	// write every stored brick. One workgroup per brick instead of a sector walking its 64.
 	if (gen_bricks_) {
-		dispatch(gen_bricks_pipeline_, se0, se1, 0, c.n_sec * 64, 2);  // measure
-		dispatch(gen_bricks_pipeline_, se0, se1, 2, c.n_sec, 6);       // allocate
-		dispatch(gen_bricks_pipeline_, se0, se1, 1, c.n_sec * 64, 7);  // write
+		dispatch(bri_pipeline, se0, se1, 0, c.n_sec * 64, 2);  // measure
+		dispatch(bri_pipeline, se0, se1, 2, c.n_sec, 6);       // allocate
+		dispatch(bri_pipeline, se0, se1, 1, c.n_sec * 64, 7);  // write
 	} else {
-		dispatch(gen_sectors_pipeline_, se0, se1, 0, c.n_sec, 2);      // generate + encode, per sector
+		dispatch(sec_pipeline, se0, se1, 0, c.n_sec, 2);      // generate + encode, per sector
 	}
 	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1, 3);                       // settle the stacks
 	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids

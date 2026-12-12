@@ -132,7 +132,9 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 
 // ---- Caves (as TerrainGen::cave_at / cave_possible / fill_brick; Docs/CavePlan.md) ----
 
+#ifndef TG_CAVE_MAX_LEVEL  // VoxelRenderer compiles a 0 variant when ring 1 has no caves (VoxelRings.ring1_caves)
 #define TG_CAVE_MAX_LEVEL 1
+#endif
 #define TG_CAVE_DEPTH_MAX 800
 #define TG_CAVE_DEPTH_SHALLOW 100  // rings 1+: tunnels only, in the top 5 m (as terrain_gen.cpp)
 int tg_cave_depth_max(int level) {
