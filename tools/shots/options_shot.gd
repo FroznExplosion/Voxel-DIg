@@ -25,6 +25,9 @@ func _run() -> void:
 		await get_tree().process_frame
 	scene.options.open()
 	await _shot("options_settings")
+	var scroll: ScrollContainer = scene.options.find_children("Settings", "ScrollContainer", true, false)[0]
+	scroll.scroll_vertical = 100000
+	await _shot("options_settings_end")
 	var tabs: TabContainer = scene.options.find_children("*", "TabContainer", true, false)[0]
 	tabs.current_tab = 1
 	await _shot("options_keys")

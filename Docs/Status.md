@@ -3,6 +3,18 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-12: Settings: LOD rings, ring edge, fly speed
+
+- **lod_rings** (Esc menu, rebuilds): 4-8 rings (~400 m - 6.5 km). Fly gate, capped, 1000 m in 20 s
+  (12:46, peak 76.1 C, not held back), 5 rings vs 8: 0 vs 0 dropped frames; GPU sectors generated
+  95,552 vs 98,886 (streaming is the near rings'); march 4.50 vs 5.96 ms mean; GPU pools 168 vs
+  250 MB. Default stays 8. Passes take `--rings=N`.
+- **ring_edge**: Hard (new default) or Dithered (R17's per-pixel switch, blended by TAA; looked
+  fuzzy). Push-constant flag bit 0 in voxel_rings_march.glsl.
+- **fly_max_speed** (slider 50-1000 m/s, default 300): holding Shift ramps from 48 m/s to it over 3 s
+  (exponential). Past ~100 m/s ring 0 cannot keep up.
+- Fixed the options menu's INCOMPATIBLE_TERNARY warning.
+
 ## 2026-12-12: Back end: big edits over frames, the log's index, pieces loose past ring 0
 
 Plan for the rest: [BackendPlan.md](BackendPlan.md) (B4 log compaction next).

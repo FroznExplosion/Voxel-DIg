@@ -23,7 +23,7 @@ const UPLOAD_CAP_PLAY := 2 << 20
 @onready var test_cube: MeshInstance3D = $TestCube
 
 ## The settings _on_setting applies here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"far_lod"]
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"far_lod", &"fly_max_speed"]
 
 var world: VoxelWorld
 var renderer: VoxelRenderer

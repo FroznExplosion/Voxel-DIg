@@ -14,7 +14,7 @@ const KEYS := [
 	["Right button held", "look without capturing"],
 	["W A S D", "move"],
 	["Space / E, Ctrl / Q", "up, down (flying); Space jumps when walking"],
-	["Shift, Alt", "fast, slow"],
+	["Shift, Alt", "fast (held: ramps up to the fly max speed), slow"],
 	["V", "walk / fly (no-clip)"],
 	["Left / right / middle button", "dig / place / paint (mouse captured); hold to repeat"],
 	["Mouse wheel", "edit radius (0.25 - 16 m; big ones take a few frames)"],
@@ -137,13 +137,35 @@ func _control_for(def: Dictionary) -> Control:
 		ob.selected = int(value)
 		ob.item_selected.connect(func(i: int) -> void: _apply(id, i))
 		return ob
+	if def.get("slider", false):
+		var box := HBoxContainer.new()
+		var sl := HSlider.new()
+		sl.min_value = def["min"]
+		sl.max_value = def["max"]
+		sl.step = def.get("step", 1.0)
+		sl.value = value
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var shown := Label.new()
+		shown.custom_minimum_size.x = 56
+		shown.text = "%d" % int(value)
+		sl.value_changed.connect(func(v: float) -> void:
+			shown.text = "%d" % int(v)
+			_apply(id, v))
+		box.add_child(sl)
+		box.add_child(shown)
+		box.set_meta(&"slider", sl)
+		return box
 	var sb := SpinBox.new()
 	sb.min_value = def["min"]
 	sb.max_value = def["max"]
 	var is_float := typeof(def["default"]) == TYPE_FLOAT
 	sb.step = 0.01 if is_float else 1.0
 	sb.value = value
-	sb.value_changed.connect(func(v: float) -> void: _apply(id, v if is_float else int(v)))
+	if is_float:
+		sb.value_changed.connect(func(v: float) -> void: _apply(id, v))
+	else:
+		sb.value_changed.connect(func(v: float) -> void: _apply(id, int(v)))
 	return sb
 
 
@@ -182,6 +204,8 @@ func _on_changed(id: StringName, value: Variant) -> void:
 		(ctl as OptionButton).selected = int(value)
 	elif ctl is SpinBox:
 		(ctl as SpinBox).value = value
+	elif ctl.has_meta(&"slider"):
+		(ctl.get_meta(&"slider") as HSlider).value = value
 	_quiet = false
 
 

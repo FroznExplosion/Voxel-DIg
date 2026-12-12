@@ -30,6 +30,12 @@ const DEFS := [
 		"doc": "Who generates LOD rings 1+ (ring 0, which physics reads, is always generated on the CPU): CPU workers with uploads, or compute passes on the GPU within a per-frame budget (Docs/GpuGenPlan.md). Switching rebuilds the rings (about a second)."},
 	{"id": &"ring1_caves", "default": 1, "options": ["Off", "Near the surface"],
 		"doc": "Caves in LOD ring 1 (25-50 m away): tunnels in the top 5 m, so entrances show from afar. Ring 0 always has every cave. Switching rebuilds the rings."},
+	{"id": &"lod_rings", "default": 4, "options": ["4 rings (~400 m)", "5 rings (~800 m)", "6 rings (~1.6 km)", "7 rings (~3.3 km)", "8 rings (~6.5 km)"],
+		"doc": "How far the terrain reaches: each LOD ring doubles the distance. Fewer rings: less GPU memory (5 rings 168 MB vs 250 MB) and shorter rays (march 4.5 vs 6.0 ms); streaming barely changes (the near rings do most of it). Switching rebuilds the rings."},
+	{"id": &"ring_edge", "default": 0, "options": ["Hard", "Dithered"],
+		"doc": "Where one LOD ring meets the next: a hard edge, or pixels switching a sector early or late (blended by TAA; softer, a little fuzzy)."},
+	{"id": &"fly_max_speed", "default": 300.0, "min": 50.0, "max": 1000.0, "step": 10.0, "slider": true,
+		"doc": "Flying (no-clip): holding Shift ramps the speed up from 48 m/s to this over 3 s (m/s). Past ~100 m/s the near rings cannot keep up: the ground near you shows coarse until they catch up."},
 	{"id": &"islands", "default": 1, "options": ["Off", "On"],
 		"doc": "Pieces cut loose by digging fall as physics bodies (Docs/IslandPlan.md). Off: they stay floating where they were cut."},
 ]
