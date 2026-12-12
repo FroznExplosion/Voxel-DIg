@@ -36,6 +36,13 @@ func is_captured() -> bool:
 	return _captured
 
 
+## Capture or free the mouse (the options menu). Never captures in a test window.
+func set_captured(on: bool) -> void:
+	_looking = false
+	_captured = on and not TestWindow.hands_off
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if _captured else Input.MOUSE_MODE_VISIBLE
+
+
 func _sync_angles() -> void:
 	var e := global_transform.basis.get_euler()
 	_pitch = e.x

@@ -3,6 +3,18 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-12: Options menu (Esc)
+
+- **Esc opens the options** (`scripts/ui/options_menu.gd`), in both scenes: every setting the scene
+  applies (its `USED_SETTINGS`), each with a drop-down or number box and its description, a Keys tab
+  listing every control, Reset to defaults and Resume. Opening frees the mouse and holds the camera,
+  the walking player and the edit tool (`camera.scripted`); closing captures the mouse again if it
+  was captured. Choices made here are saved to user://settings.cfg (F-key switches stay in memory).
+  Test windows never open it (no Esc taken) and still run on the defaults.
+- `options_probe` 6 (run as a scene: `godot --headless --path . res://tools/probes/options_probe.tscn`,
+  the menu needs the autoloads); `--options` (tools/shots/options_shot.gd) takes
+  shots/options_settings.png and options_keys.png.
+
 ## 2026-12-12: Editing and landing past ring 0, bigger caves, settings for caves, the quit crash
 
 - **Bodies land past ring 0.** Collision reads ring 0, and where ring 0 has nothing it now "wakes"

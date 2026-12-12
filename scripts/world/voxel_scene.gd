@@ -22,9 +22,13 @@ const UPLOAD_CAP_PLAY := 2 << 20
 @onready var sun: DirectionalLight3D = $Sun
 @onready var test_cube: MeshInstance3D = $TestCube
 
+## The settings _on_setting applies here: the options menu (Esc) shows these.
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"far_lod"]
+
 var world: VoxelWorld
 var renderer: VoxelRenderer
 var overlay: DebugOverlay
+var options: OptionsMenu
 var info: Dictionary
 var loading := true
 var measuring := false
@@ -60,6 +64,9 @@ func _ready() -> void:
 	overlay = DebugOverlay.new()
 	overlay.scene = self
 	add_child(overlay)
+	options = OptionsMenu.new()
+	options.scene = self
+	add_child(options)
 
 	Settings.changed.connect(_on_setting)
 	for def in Settings.all_defs():
