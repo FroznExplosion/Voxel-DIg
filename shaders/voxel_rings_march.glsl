@@ -42,7 +42,7 @@ layout(push_constant, std430) uniform Params {
 	vec4 ground_color;   // ambient from below; w = ring boundary jitter (sectors, R17)
 	ivec2 size;
 	uint frame;
-	uint flags;
+	uint flags;          // bit 0: ring edge dither (R17)
 } pc;
 
 #define DEBUG_SHADED 0
@@ -348,8 +348,9 @@ void main() {
 		float vs = pc.cam_frac.w;
 		vec3 o = pc.cam_frac.xyz + (inv_rot * vn) / vs;  // the near-plane point, level-0 voxels
 
-		// R17: each pixel switches rings a little early or late (0 or 1 sector), resolved by TAA.
-		int jitter = int((hash3(ivec3(px, int(pc.frame & 7u))) & 1u));
+		// R17 (setting ring_edge, flags bit 0): each pixel switches rings a little early or late (0 or
+		// 1 sector), resolved by TAA. Off: a hard edge.
+		int jitter = (pc.flags & 1u) != 0u ? int((hash3(ivec3(px, int(pc.frame & 7u))) & 1u)) : 0;
 		Hit h = march(o, rd, step_cap, jitter);
 		steps = h.steps;
 		hit = h.hit;

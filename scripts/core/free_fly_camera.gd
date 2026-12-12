@@ -12,12 +12,15 @@ extends Camera3D
 @export var slow_factor := 0.2
 @export var mouse_sensitivity := 0.0025
 
+const BOOST_RAMP_S := 3.0       ## Shift held: speed * fast_factor rises to Settings fly_max_speed over this
+
 var scripted := false             ## a pass moves the camera; input is ignored
 var move_enabled := true          ## false: something else (the walking player) moves it; look stays
 var _yaw := 0.0
 var _pitch := 0.0
 var _looking := false
 var _captured := false
+var _boost := 0.0                 ## seconds Shift has been held
 
 
 func _ready() -> void:
@@ -85,11 +88,15 @@ func _process(delta: float) -> void:
 		dir += Vector3.UP
 	if Input.is_key_pressed(KEY_Q) or Input.is_key_pressed(KEY_CTRL):
 		dir -= Vector3.UP
+	_boost = _boost + delta if Input.is_key_pressed(KEY_SHIFT) else 0.0
 	if dir == Vector3.ZERO:
 		return
 	var s := speed
-	if Input.is_key_pressed(KEY_SHIFT):
-		s *= fast_factor
+	if _boost > 0.0:
+		# From speed * fast_factor up to the max, exponentially (the same feel at 50 and 500 m/s).
+		var lo := speed * fast_factor
+		var hi := maxf(lo, float(Settings.get_value(&"fly_max_speed")))
+		s = lo * pow(hi / lo, clampf(_boost / BOOST_RAMP_S, 0.0, 1.0))
 	if Input.is_key_pressed(KEY_ALT):
 		s *= slow_factor
 	global_position += dir.normalized() * s * delta
