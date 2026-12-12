@@ -55,6 +55,8 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_far_mismatch", "sector"), &VoxelRings::debug_far_mismatch);
 	ClassDB::bind_method(D_METHOD("save_edits"), &VoxelRings::save_edits);
 	ClassDB::bind_method(D_METHOD("load_edits", "data"), &VoxelRings::load_edits);
+	ClassDB::bind_method(D_METHOD("compact_now"), &VoxelRings::compact_now);
+	ClassDB::bind_method(D_METHOD("get_compaction_stats"), &VoxelRings::get_compaction_stats);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_from_ring"), "set_gpu_from_ring", "get_gpu_from_ring");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_sectors_per_frame"), "set_gpu_sectors_per_frame", "get_gpu_sectors_per_frame");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "gpu_gen_ms"), "set_gpu_gen_ms", "get_gpu_gen_ms");
@@ -114,6 +116,11 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	pending_.clear();
 	ops_uploaded_ = 0;
 	mask_uints_uploaded_ = 0;
+	gpu_base_ = 0;
+	delta_half_ = 0;
+	delta_sending_.reset();
+	delta_on_gpu_.reset();
+	delta_sent_ = 0;
 	generation_ = ++g_generation;
 	gpu_sectors_total_ = 0;
 	if (gpu_rings > 0) {
@@ -172,6 +179,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	const auto t1 = std::chrono::steady_clock::now();
 
 	vox::UploadBatch batch;
+	step_compaction(batch);  // B4: may move the base (then every op is sent again, below)
 	emit_gpu_ops(batch);  // before any chunk that may list them
 	std::vector<vox::RingSet::WindowChange> changes;
 	auto emit_changes = [&]() {
@@ -219,13 +227,15 @@ void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
 		return;
 	}
 	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
-	const size_t n = ops ? std::min(ops->size(), size_t(vox::GEN_MAX_OPS)) : 0;
+	// GPU op g is log op gpu_base_ + g (B4: compaction moves the base).
+	const size_t n = ops ? std::min(ops->size(), gpu_base_ + size_t(vox::GEN_MAX_OPS)) : 0;
 	if (ops_uploaded_ >= n) {
 		return;
 	}
+	const size_t g0 = ops_uploaded_ - gpu_base_;
 	vox::UploadRange r;
 	r.buffer = vox::BUF_GEN_OPS;
-	r.offset = uint32_t(ops_uploaded_ * 2 * vox::GPU_ELEM_BYTES[vox::BUF_GEN_OPS]);
+	r.offset = uint32_t(g0 * 2 * vox::GPU_ELEM_BYTES[vox::BUF_GEN_OPS]);
 	r.bytes.resize((n - ops_uploaded_) * 32);
 	for (size_t i = ops_uploaded_; i < n; ++i) {
 		const vox::EditOp &op = (*ops)[i];
@@ -236,38 +246,106 @@ void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
 	}
 	batch.total_bytes += r.bytes.size();
 	batch.ranges.push_back(std::move(r));
-	// Mask ops: their words, then their heads (one range: the heads of [ops_uploaded_, n)).
+	// Heads of [ops_uploaded_, n) in one range; Mask ops' words after them; a Delta's head points at
+	// its half of the delta area (uploaded before the switch).
 	vox::UploadRange heads;
 	heads.buffer = vox::BUF_GEN_MASKS;
-	heads.offset = uint32_t(ops_uploaded_ * 4);
+	heads.offset = uint32_t(g0 * 4);
 	heads.bytes.assign((n - ops_uploaded_) * 4, 0);
-	bool any_mask = false;
 	for (size_t i = ops_uploaded_; i < n; ++i) {
 		const vox::EditOp &op = (*ops)[i];
-		if (op.shape != vox::EditShape::Mask || !op.mask || op.mask->empty()) {
-			continue;
+		uint32_t head = 0;
+		if (op.shape == vox::EditShape::Delta) {
+			head = 1u + vox::GEN_MASK_UINTS + uint32_t(delta_half_) * vox::GEN_DELTA_UINTS;
+		} else if (op.shape == vox::EditShape::Mask && op.mask && !op.mask->empty()) {
+			const size_t uints = op.mask->size() * 2;
+			if (mask_uints_uploaded_ + uints > vox::GEN_MASK_UINTS) {
+				continue;  // head 0: contains nothing (the CPU stops making islands before this)
+			}
+			vox::UploadRange words;
+			words.buffer = vox::BUF_GEN_MASKS;
+			words.offset = uint32_t((vox::GEN_MAX_OPS + mask_uints_uploaded_) * 4);
+			words.bytes.resize(uints * 4);
+			std::memcpy(words.bytes.data(), op.mask->data(), uints * 4);
+			head = uint32_t(mask_uints_uploaded_ + 1);
+			mask_uints_uploaded_ += uints;
+			batch.total_bytes += words.bytes.size();
+			batch.ranges.push_back(std::move(words));
 		}
-		any_mask = true;
-		const size_t uints = op.mask->size() * 2;
-		if (mask_uints_uploaded_ + uints > vox::GEN_MASK_UINTS) {
-			continue;  // head 0: contains nothing (the CPU stops making islands before this)
-		}
-		vox::UploadRange words;
-		words.buffer = vox::BUF_GEN_MASKS;
-		words.offset = uint32_t((vox::GEN_MAX_OPS + mask_uints_uploaded_) * 4);
-		words.bytes.resize(uints * 4);
-		std::memcpy(words.bytes.data(), op.mask->data(), uints * 4);
-		const uint32_t head = uint32_t(mask_uints_uploaded_ + 1);
 		std::memcpy(heads.bytes.data() + (i - ops_uploaded_) * 4, &head, 4);
-		mask_uints_uploaded_ += uints;
-		batch.total_bytes += words.bytes.size();
-		batch.ranges.push_back(std::move(words));
 	}
-	if (any_mask) {
-		batch.total_bytes += heads.bytes.size();
-		batch.ranges.push_back(std::move(heads));
-	}
+	batch.total_bytes += heads.bytes.size();
+	batch.ranges.push_back(std::move(heads));
 	ops_uploaded_ = n;
+}
+
+void VoxelRings::step_compaction(vox::UploadBatch &batch) {
+	const bool gpu = cap_.gen.first_ring != 0;
+	if (gpu) {
+		// A Delta the GPU does not have (a loaded log starts with one): all of it now, before any op.
+		const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+		const size_t b = set_->edits().base();
+		if (ops && b < ops->size() && (*ops)[b].shape == vox::EditShape::Delta && (*ops)[b].delta != delta_on_gpu_ &&
+				b == gpu_base_ && (*ops)[b].delta->gpu.size() <= vox::GEN_DELTA_UINTS) {
+			const auto &d = (*ops)[b].delta;
+			vox::UploadRange r;
+			r.buffer = vox::BUF_GEN_MASKS;
+			r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_MASK_UINTS + size_t(delta_half_) * vox::GEN_DELTA_UINTS) * 4);
+			r.bytes.resize(d->gpu.size() * 4);
+			std::memcpy(r.bytes.data(), d->gpu.data(), r.bytes.size());
+			batch.total_bytes += r.bytes.size();
+			batch.ranges.push_back(std::move(r));
+			delta_on_gpu_ = d;
+		}
+	}
+	if (!set_->compacting()) {
+		const vox::EditLog &log = set_->edits();
+		const bool want = force_compact_ || log.size() - log.base() >= COMPACT_OPS || log.mask_words() > vox::GEN_MASK_UINTS / 4 ||
+				(gpu && log.size() - gpu_base_ > size_t(vox::GEN_MAX_OPS) * 3 / 4);
+		if (want) {
+			set_->start_compaction(gpu ? vox::GEN_DELTA_UINTS : size_t(1) << 30);
+		}
+		force_compact_ = false;
+		return;
+	}
+	if (!gpu) {
+		set_->land_compaction();
+		return;
+	}
+	const std::shared_ptr<const vox::EditDelta> d = set_->compaction_delta();
+	if (d && d != delta_sending_) {
+		delta_sending_ = d;
+		delta_sent_ = 0;
+	}
+	if (delta_sending_ && delta_sent_ < delta_sending_->gpu.size()) {
+		// Into the half not in use, a few MB a frame.
+		const size_t left = delta_sending_->gpu.size() - delta_sent_;
+		const size_t now = std::min(left, DELTA_BYTES_PER_FRAME / 4);
+		vox::UploadRange r;
+		r.buffer = vox::BUF_GEN_MASKS;
+		r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_MASK_UINTS + size_t(1 - delta_half_) * vox::GEN_DELTA_UINTS + delta_sent_) * 4);
+		r.bytes.resize(now * 4);
+		std::memcpy(r.bytes.data(), delta_sending_->gpu.data() + delta_sent_, now * 4);
+		batch.total_bytes += r.bytes.size();
+		batch.ranges.push_back(std::move(r));
+		delta_sent_ += now;
+		return;  // land next frame at the earliest: these bytes go first
+	}
+	const bool built = d != nullptr;
+	if (!set_->land_compaction()) {
+		return;
+	}
+	if (built) {
+		delta_on_gpu_ = delta_sending_;
+		// The log switched: every GPU op from the new base again (the Delta reads the new half), and
+		// the masks of the Mask ops still live.
+		delta_half_ = 1 - delta_half_;
+		gpu_base_ = set_->edits().base();
+		ops_uploaded_ = gpu_base_;
+		mask_uints_uploaded_ = 0;
+	}
+	delta_sending_.reset();
+	delta_sent_ = 0;
 }
 
 void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
@@ -323,9 +401,12 @@ void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
 				const int32_t lo[3] = { j.sx * vox::SECTOR_VOX, j.sy * vox::SECTOR_VOX, j.sz * vox::SECTOR_VOX };
 				const int32_t hi[3] = { lo[0] + vox::SECTOR_VOX, lo[1] + vox::SECTOR_VOX, lo[2] + vox::SECTOR_VOX };
 				which.clear();
-				vox::ops_touching(*ops, 0, j.ring, lo, hi, which);
+				vox::ops_touching(*ops, gpu_base_, j.ring, lo, hi, which);
 				while (!which.empty() && which.back() >= ops_uploaded_) {
 					which.pop_back();  // not on the GPU yet (past GEN_MAX_OPS)
+				}
+				for (uint32_t &w : which) {
+					w -= uint32_t(gpu_base_);  // GPU op indices
 				}
 				if (which.empty() || lists.size() + 1 + which.size() > vox::GEN_OPLIST_MAX / 2) {
 					continue;
@@ -341,10 +422,11 @@ void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
 				const int32_t lo[3] = { cols[k] * vox::SECTOR_VOX, cols[k + 3] * vox::SECTOR_VOX, cols[k + 1] * vox::SECTOR_VOX };
 				const int32_t hi[3] = { lo[0] + vox::SECTOR_VOX, lo[1] + vox::RING_SECTORS * vox::SECTOR_VOX, lo[2] + vox::SECTOR_VOX };
 				which.clear();
-				vox::ops_touching(*ops, 0, cols[k + 2], lo, hi, which);
+				vox::ops_touching(*ops, gpu_base_, cols[k + 2], lo, hi, which);
 				for (uint32_t i : which) {
-					if (i < ops_uploaded_ && (*ops)[i].mode == vox::EditMode::Fill && std::find(fills.begin(), fills.end(), i) == fills.end()) {
-						fills.push_back(i);
+					const uint32_t g = i - uint32_t(gpu_base_);
+					if (i < ops_uploaded_ && (*ops)[i].mode == vox::EditMode::Fill && std::find(fills.begin(), fills.end(), g) == fills.end()) {
+						fills.push_back(g);
 					}
 				}
 			}
@@ -636,7 +718,7 @@ int VoxelRings::expected_voxel(int ring, Vector3i p) const {
 		// Every op, no index: the probes' reference.
 		for (size_t i = 0; i < ops->size(); ++i) {
 			if ((*ops)[i].contains(ring, p.x, p.y, p.z)) {
-				v = (*ops)[i].apply(v);
+				v = (*ops)[i].apply_at(ring, p.x, p.y, p.z, v);
 			}
 		}
 	}
@@ -707,6 +789,26 @@ void VoxelRings::take_batches(std::vector<vox::UploadBatch> &out, uint64_t &gene
 		out.push_back(std::move(pending_.front()));
 		pending_.pop_front();
 	}
+}
+
+Dictionary VoxelRings::get_compaction_stats() const {
+	Dictionary d;
+	if (!set_) {
+		return d;
+	}
+	const vox::RingSet::CompactionStats st = set_->compaction_stats();
+	d["done"] = int64_t(st.done);
+	d["failed"] = int64_t(st.failed);
+	d["ms_last"] = st.ms_last;
+	d["bricks_last"] = int64_t(st.bricks_last);
+	d["base"] = int64_t(st.base);
+	d["running"] = set_->compacting();
+	d["ops"] = int64_t(set_->edits().size());
+	d["live_ops"] = int64_t(set_->edits().size() - st.base);
+	d["gpu_base"] = int64_t(gpu_base_);
+	d["delta_uints"] = int64_t(delta_on_gpu_ ? delta_on_gpu_->gpu.size() : 0);
+	d["mask_words"] = int64_t(set_->edits().mask_words());
+	return d;
 }
 
 } // namespace godot

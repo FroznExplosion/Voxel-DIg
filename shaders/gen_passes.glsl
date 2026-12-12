@@ -70,8 +70,8 @@ void heights_pass() {
 			const uint nf = gen_oplist[0];
 			for (uint k = 0u; k < nf; k++) {
 				ivec3 ol, oh;
-				eop_bounds_at(gen_oplist[1u + k], level, ol, oh);
-				if (ol.x < bx * 16 + 16 && oh.x > bx * 16 && ol.z < bz * 16 + 16 && oh.z > bz * 16) {
+				eop_fill_bounds_at(gen_oplist[1u + k], level, ol, oh);
+				if (ol.x < oh.x && ol.x < bx * 16 + 16 && oh.x > bx * 16 && ol.z < bz * 16 + 16 && oh.z > bz * 16) {
 					top_e = max(top_e, oh.y);
 				}
 			}

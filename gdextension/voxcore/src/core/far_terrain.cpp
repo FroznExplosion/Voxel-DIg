@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <bit>
 #include <cmath>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace vox {
 
@@ -80,7 +83,7 @@ Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t
 		ops->touching(0, 0, lo, hi, which);
 		for (uint32_t i : which) {
 			if ((*ops)[i].contains(0, x, y, z)) {
-				v = (*ops)[i].apply(v);
+				v = (*ops)[i].apply_at(0, x, y, z, v);
 			}
 		}
 	}
@@ -108,6 +111,187 @@ void generate_brick_values(const TerrainGen &gen, const EditList *ops, int32_t b
 	}
 }
 
+bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t max_uints, DeltaBuild &out) {
+	const auto t0 = std::chrono::steady_clock::now();
+	n = std::min(n, ops.size());
+	// The level-0 bricks any op may change.
+	std::unordered_set<uint64_t> seen;
+	for (size_t i = 0; i < n; ++i) {
+		const EditOp &op = ops[i];
+		if (op.shape == EditShape::Delta) {
+			if (op.delta) {
+				for (uint32_t k = 0; k < op.delta->bricks(); ++k) {
+					seen.insert(uint64_t(op.delta->gpu[8 + 2 * k]) | (uint64_t(op.delta->gpu[9 + 2 * k]) << 32));
+				}
+			}
+			continue;
+		}
+		int32_t lo[3], hi[3];
+		op.bounds(lo, hi);
+		if (hi[0] <= lo[0] || hi[1] <= lo[1] || hi[2] <= lo[2]) {
+			continue;  // an empty op
+		}
+		for (int32_t z = lo[2] >> 4; z <= (hi[2] - 1) >> 4; ++z) {
+			for (int32_t y = lo[1] >> 4; y <= (hi[1] - 1) >> 4; ++y) {
+				for (int32_t x = lo[0] >> 4; x <= (hi[0] - 1) >> 4; ++x) {
+					seen.insert(EditDelta::key(x, y, z));
+				}
+			}
+		}
+	}
+	std::vector<uint64_t> keys(seen.begin(), seen.end());
+	std::sort(keys.begin(), keys.end());
+	out.bricks_seen = uint32_t(keys.size());
+	struct Kept {
+		uint64_t key;
+		uint32_t kind, value;
+		std::vector<uint32_t> words, values;
+	};
+	std::vector<Kept> kept;
+	std::unordered_map<uint64_t, TerrainGen::BrickColumn> cols;
+	Value g[BRICK_VOXELS], f[BRICK_VOXELS];
+	std::vector<uint32_t> which;
+	int32_t solid_lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, solid_hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+	int32_t all_lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, all_hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+	size_t uints = 8;
+	for (uint64_t k : keys) {
+		const int32_t b[3] = { int32_t((k >> 42) & 0x1FFFFFu) - (1 << 20), int32_t((k >> 21) & 0x1FFFFFu) - (1 << 20), int32_t(k & 0x1FFFFFu) - (1 << 20) };
+		const uint64_t ck = EditDelta::key(b[0], 0, b[2]);
+		auto it = cols.find(ck);
+		if (it == cols.end()) {
+			if (cols.size() > 4096) {
+				cols.clear();
+			}
+			it = cols.emplace(ck, TerrainGen::BrickColumn()).first;
+			gen.brick_column(0, b[0], b[2], it->second);
+		}
+		Value u = 0;
+		const NodeKind kind = gen.classify_brick(it->second, b[1], u);
+		if (kind == NodeKind::Mixed) {
+			gen.fill_brick(it->second, b[1], g);
+		} else {
+			std::fill(g, g + BRICK_VOXELS, kind == NodeKind::Uniform ? u : Value(0));
+		}
+		std::copy(g, g + BRICK_VOXELS, f);
+		const int32_t origin[3] = { b[0] * BRICK_VOX, b[1] * BRICK_VOX, b[2] * BRICK_VOX };
+		const int32_t ohi[3] = { origin[0] + BRICK_VOX, origin[1] + BRICK_VOX, origin[2] + BRICK_VOX };
+		which.clear();
+		ops.touching(0, 0, origin, ohi, which);
+		while (!which.empty() && which.back() >= n) {
+			which.pop_back();
+		}
+		apply_ops_brick(ops, which, 0, origin, f);
+		Kept kb;
+		kb.key = k;
+		kb.words.assign(BRICK_VOXELS / 32, 0u);
+		uint32_t diff = 0;
+		bool same = true, carve_only = true, solid = false;
+		for (int i = 0; i < BRICK_VOXELS; ++i) {
+			if (f[i] != g[i]) {
+				kb.words[i >> 5] |= 1u << (i & 31);
+				diff++;
+				carve_only = carve_only && f[i] == 0;
+				solid = solid || f[i] != 0;
+			}
+			same = same && f[i] == f[0];
+		}
+		if (diff == 0) {
+			continue;
+		}
+		for (int a = 0; a < 3; ++a) {
+			all_lo[a] = std::min(all_lo[a], origin[a]);
+			all_hi[a] = std::max(all_hi[a], ohi[a]);
+			if (solid) {
+				solid_lo[a] = std::min(solid_lo[a], origin[a]);
+				solid_hi[a] = std::max(solid_hi[a], ohi[a]);
+			}
+		}
+		if (diff == uint32_t(BRICK_VOXELS) && same) {
+			kb.kind = 0;
+			kb.value = f[0];
+			kb.words.clear();
+		} else if (carve_only) {
+			kb.kind = 2;
+		} else {
+			kb.kind = 1;
+			for (int i = 0; i < BRICK_VOXELS; ++i) {
+				if ((kb.words[i >> 5] >> (i & 31)) & 1u) {
+					kb.values.push_back(f[i]);
+				}
+			}
+			// Few distinct values (a fill, paint, carving): a palette and 4-bit indices (kind 3).
+			std::vector<uint32_t> pal;
+			for (uint32_t v : kb.values) {
+				if (std::find(pal.begin(), pal.end(), v) == pal.end()) {
+					pal.push_back(v);
+					if (pal.size() > 16) {
+						break;
+					}
+				}
+			}
+			if (pal.size() <= 16) {
+				kb.kind = 3;
+				std::vector<uint32_t> packed(1 + 16 + (kb.values.size() + 7) / 8, 0u);
+				packed[0] = uint32_t(pal.size());
+				std::copy(pal.begin(), pal.end(), packed.begin() + 1);
+				for (size_t k = 0; k < kb.values.size(); ++k) {
+					const uint32_t ix = uint32_t(std::find(pal.begin(), pal.end(), kb.values[k]) - pal.begin());
+					packed[17 + k / 8] |= ix << ((k & 7) * 4);
+				}
+				kb.values = std::move(packed);
+			}
+		}
+		uints += 6 + kb.words.size() + (kb.kind == 1 || kb.kind == 3 ? BRICK_VOXELS / 32 + kb.values.size() : 0);
+		if (uints > max_uints) {
+			return false;
+		}
+		kept.push_back(std::move(kb));
+	}
+	auto d = std::make_shared<EditDelta>();
+	const uint32_t nb = uint32_t(kept.size());
+	d->gpu.assign(8 + 6 * size_t(nb), 0u);
+	d->gpu[0] = nb;
+	for (int a = 0; a < 3; ++a) {
+		d->gpu[1 + a] = uint32_t(solid_lo[a]);
+		d->gpu[4 + a] = uint32_t(solid_hi[a]);
+	}
+	for (uint32_t i = 0; i < nb; ++i) {
+		const Kept &kb = kept[i];
+		d->gpu[8 + 2 * i] = uint32_t(kb.key);
+		d->gpu[9 + 2 * i] = uint32_t(kb.key >> 32);
+		const size_t rec = 8 + 2 * size_t(nb) + 4 * size_t(i);
+		d->gpu[rec] = kb.kind;
+		if (kb.kind == 0) {
+			d->gpu[rec + 1] = kb.value;
+			continue;
+		}
+		d->gpu[rec + 2] = uint32_t(d->gpu.size());
+		d->gpu.insert(d->gpu.end(), kb.words.begin(), kb.words.end());
+		if (kb.kind == 1 || kb.kind == 3) {
+			d->gpu[rec + 3] = uint32_t(d->gpu.size());
+			uint32_t at = 0;
+			for (uint32_t w : kb.words) {
+				d->gpu.push_back(at);
+				at += uint32_t(std::popcount(w));
+			}
+			d->gpu[rec + 1] = uint32_t(d->gpu.size());
+			d->gpu.insert(d->gpu.end(), kb.values.begin(), kb.values.end());
+		}
+	}
+	d->build_sectors();
+	out.bricks_kept = nb;
+	out.op = EditOp();
+	out.op.shape = EditShape::Delta;
+	out.op.mode = EditMode::Fill;
+	for (int a = 0; a < 3; ++a) {
+		out.op.a[a] = nb ? all_lo[a] : 0;
+		out.op.b[a] = nb ? all_hi[a] : 0;
+	}
+	out.op.delta = std::move(d);
+	out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return true;
+}
+
 bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin[3], const double dir[3], double max_dist,
 		int32_t hit[3], int32_t before[3]) {
 	const double len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
@@ -125,6 +309,15 @@ bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin
 			}
 			int32_t lo[3], hi[3];
 			op.bounds(lo, hi);
+			if (op.shape == EditShape::Delta) {
+				if (!op.delta || int32_t(op.delta->gpu[1]) > int32_t(op.delta->gpu[4])) {
+					continue;  // places nothing solid
+				}
+				for (int a = 0; a < 3; ++a) {
+					lo[a] = int32_t(op.delta->gpu[1 + a]);
+					hi[a] = int32_t(op.delta->gpu[4 + a]);
+				}
+			}
 			double t0 = 0.0, t1 = max_dist;
 			for (int a = 0; a < 3 && t0 <= t1; ++a) {
 				if (std::abs(d[a]) < 1e-12) {

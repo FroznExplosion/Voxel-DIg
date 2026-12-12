@@ -123,6 +123,33 @@ func _edits(p: Vector3) -> void:
 	ops.append([t + Vector3(0.0, 3.5, 0.0), 6.0])
 	if not check("edits: rings settle", await _settle(p, "edits")):
 		return
+	await _edit_samples(p, ops, "edits")
+	# B4: the log compacted into a Delta (uploaded to the other half of the delta area, then the GPU
+	# ops switch); the GPU rings regenerate what the ops reached. Then more ops on top of it.
+	var before: int = int(rings.get_compaction_stats().done)
+	rings.compact_now()
+	for i in 600:
+		await _frames(p, 1)
+		if int(rings.get_compaction_stats().done) > before:
+			break
+	var cst: Dictionary = rings.get_compaction_stats()
+	note("compaction: %s" % [cst])
+	check("compaction lands (Delta on the GPU)", int(cst.done) > before and int(cst.delta_uints) > 0 and int(cst.gpu_base) == int(cst.base), str(cst))
+	if not check("compacted: rings settle", await _settle(p, "compacted")):
+		return
+	await _edit_samples(p, ops, "compacted")
+	var c5 := c1 + Vector3(3.0, 0.0, -3.0)
+	rings.edit_sphere(c5, 1.5, 0, 0)
+	rings.edit_sphere(c5 + Vector3(0.0, 2.0, 0.0), 1.0, 1, red)
+	ops.append([c5, 2.5])
+	if not check("after compaction + new ops: rings settle", await _settle(p, "after")):
+		return
+	await _edit_samples(p, ops, "compacted + new ops")
+	_pages(renderer.get_stats())
+
+## Samples in and around each op, in every ring whose window holds them: the GPU's voxels (read
+## back, a probe) against generator + ops.
+func _edit_samples(p: Vector3, ops: Array, label: String) -> void:
 	# Samples in and around each op, in every ring whose window holds them.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 17
@@ -150,7 +177,7 @@ func _edits(p: Vector3) -> void:
 		got = renderer.get_samples()
 		if got.size() > 0:
 			break
-	if not check("edits: samples read back", got.size() == want.size(), "%d of %d" % [got.size(), want.size()]):
+	if not check("%s: samples read back" % label, got.size() == want.size(), "%d of %d" % [got.size(), want.size()]):
 		return
 	var bad := [0, 0]
 	var edited := 0
@@ -164,10 +191,10 @@ func _edits(p: Vector3) -> void:
 			if shown < 6:
 				shown += 1
 				note("ring %d at (%d, %d, %d): GPU %x, expected %x" % [ring, pts[4 * i], pts[4 * i + 1], pts[4 * i + 2], got[i], want[i]])
-	note("edits: %d samples, %d edited" % [want.size(), edited])
-	check("edits: ring 0 (CPU) holds generator + ops", bad[0] == 0, "%d differ" % bad[0])
-	check("edits: rings 1-%d (GPU) hold generator + ops" % (RINGS - 1), bad[1] == 0 and edited > 0, "%d differ, %d edited" % [bad[1], edited])
-	_pages(renderer.get_stats())
+	note("%s: %d samples, %d edited" % [label, want.size(), edited])
+	check("%s: ring 0 (CPU) holds generator + ops" % label, bad[0] == 0, "%d differ" % bad[0])
+	check("%s: rings 1-%d (GPU) hold generator + ops" % [label, RINGS - 1], bad[1] == 0 and edited > 0, "%d differ, %d edited" % [bad[1], edited])
+
 
 func _switch(p: Vector3) -> void:
 	for gpu in [false, true]:

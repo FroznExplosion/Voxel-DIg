@@ -59,12 +59,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k == null or not k.pressed or k.echo or scene.camera.scripted:
 		return
 	if k.keycode == KEY_F8:
-		var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+		# Compressed: a compacted log's Delta (BackendPlan B4) is megabytes of bitmasks.
+		var f := FileAccess.open_compressed(SAVE_PATH, FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
 		if f != null:
 			f.store_buffer(scene.world.save_edits())
 			last_action = "saved %d ops" % scene.world.get_edit_count()
 	elif k.keycode == KEY_F9 and FileAccess.file_exists(SAVE_PATH):
-		var data := FileAccess.get_file_as_bytes(SAVE_PATH)
+		var data := PackedByteArray()
+		var f := FileAccess.open_compressed(SAVE_PATH, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
+		if f != null:
+			data = f.get_buffer(f.get_length())
+		else:
+			data = FileAccess.get_file_as_bytes(SAVE_PATH)  # an older, uncompressed save
 		scene.load_edits(data)
 		last_action = "loaded %d ops" % scene.world.get_edit_count()
 

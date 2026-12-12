@@ -69,7 +69,10 @@ public:
 	// the ring's render window), and that window ([lo, hi) in absolute sector coords).
 	int debug_voxel(int ring, Vector3i p) const;
 	Dictionary debug_window(int ring) const;
-	bool is_settled() const;  // no jobs, no waiting builds, nothing dirty, every ring's window full
+	bool is_settled() const;
+	// Compact the edit log now (B4; normally when COMPACT_OPS live ops pile up). For probes.
+	void compact_now() { force_compact_ = true; }
+	Dictionary get_compaction_stats() const;  // no jobs, no waiting builds, nothing dirty, every ring's window full
 
 	// Terrain edits (Docs/EditPlan.md). Positions in metres; `mode` 0 carve, 1 fill, 2 paint; `value`
 	// a voxel value (make_value). Applied to the CPU rings now, to later generation always. Returns
@@ -143,6 +146,18 @@ private:
 	double edit_apply_ms_last_ = 0.0;
 	size_t ops_uploaded_ = 0;  // edit ops already sent to BUF_GEN_OPS
 	size_t mask_uints_uploaded_ = 0;  // words of Mask ops in BUF_GEN_MASKS
+	// Log compaction on the GPU (B4): op i of the log is GPU op i - gpu_base_; the Delta at gpu_base_
+	// reads half delta_half_ of the delta area. A new Delta is uploaded into the other half
+	// (delta_sent_ uints so far) before the log switches to it.
+	size_t gpu_base_ = 0;
+	int delta_half_ = 0;
+	std::shared_ptr<const vox::EditDelta> delta_sending_;
+	size_t delta_sent_ = 0;
+	std::shared_ptr<const vox::EditDelta> delta_on_gpu_;  // the Delta whose data is in half delta_half_
+	bool force_compact_ = false;
+	void step_compaction(vox::UploadBatch &batch);
+	static constexpr size_t COMPACT_OPS = 2048;          // live ops past the base that start a compaction
+	static constexpr size_t DELTA_BYTES_PER_FRAME = 4u << 20;
 	mutable std::mutex mutex_;
 	std::deque<vox::UploadBatch> pending_;
 	uint64_t generation_ = 1;
