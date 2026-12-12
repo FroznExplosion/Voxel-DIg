@@ -31,6 +31,12 @@ overhang bands, in both generators). The design authority stays SystemDesign.md.
    flight passed (3,602 frames in 60 s, one 33.6 ms frame; Status.md). The GPU code is in place behind `TG_CAVE_MAX_LEVEL`; `gpu_gen_probe` covers levels
    0..`CAVE_LEVELS`-1.
 
+## Sizes (2026-12-12)
+
+Tunnels on a 25.6 m lattice, width 1800 (of 32768) on both noises; chambers 12.8 m and 3.2 m
+octaves. `cave_size_probe` measures them: median clear height 2.25 m, width 2.95 m, 55% walkable.
+Ring 1's tunnels-only top 5 m is the `ring1_caves` setting (F10).
+
 ## Not done
 
 - Ring 1+ caves (see 5): cave entrances show within ~25 m only.

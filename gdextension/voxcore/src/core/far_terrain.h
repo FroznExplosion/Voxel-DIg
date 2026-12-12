@@ -1,6 +1,6 @@
 // Engine-agnostic. NO Godot headers here.
 //
-// Full-resolution terrain where ring 0 does not reach (Docs/FarTerrain.md): the world is the generator
+// Full-resolution terrain where ring 0 does not reach (Status.md 2026-12-12): the world is the generator
 // plus the edit log everywhere, so any level-0 sector can be worked out again on the CPU.
 //
 //   - FarSectors: level-0 occupancy of sectors outside ring 0, generated on a worker when first

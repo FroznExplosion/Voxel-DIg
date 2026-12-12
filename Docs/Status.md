@@ -3,6 +3,36 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-12: Editing and landing past ring 0, bigger caves, settings for caves, the quit crash
+
+- **Bodies land past ring 0.** Collision reads ring 0, and where ring 0 has nothing it now "wakes"
+  the sector: `core/far_terrain` FarSectors works out its level-0 occupancy from the generator and
+  the edit log on a worker (0.5 ms a sector), cached (256 sectors, LRU), dropped and rebuilt when a
+  new op touches it. Bodies keep collision 3 m further below them while they fall. `far_probe` 8: far
+  sectors equal ring 0's voxel for voxel (with and without ops); a body whose ground left ring 0
+  lands on its stump (16 sectors woken).
+- **Editing from afar.** `VoxelRings.raycast` walks ring 0, then past it through the generator's
+  height field and the ops (coarse steps, then a voxel walk where the ray may be in the ground):
+  40 rays 100 m - 1.5 km, 0.35 ms mean, 1.4 ms max on the main thread; ends inside a far crater.
+  The edit tool reaches 2 km; radii go to 16 m for targets past ring 0 (inside ring 0 at most 4 m:
+  ops there are applied in place on the main thread and are not yet spread over frames).
+  `--faredit` (far_edit_pass 3): a 16 m crater dug 600 m away shows on the far rings
+  (shots/far_edit_close.png).
+- **Bigger caves:** tunnel lattice 12.8 -> 25.6 m and width 1100 -> 1800, chambers 6.4/1.6 ->
+  12.8/3.2 m. `cave_size_probe`: median clear height 1.05 -> 2.25 m, median width 1.35 -> 2.95 m,
+  walkable (2 m x 1 m) 19 -> 55% of the places a cave is crossed. CPU/GPU bit-exact (gpu_gen 8,
+  gpu_ring 40). Gate flight 17:18-17:19 (capped, mountains, peak 70.1 C, not held back): 3,601
+  frames in 60 s, one frame over 33 ms (frame 9, the start); GPU generation p99 6.57 ms.
+- **Ring-1 caves are a setting** (`ring1_caves`, **F10**, rebuilds the rings): off, or tunnels in the
+  top 5 m. The GPU sector passes are compiled with `TG_CAVE_MAX_LEVEL 0` on first use when off.
+  `gpu_ring_probe -- --no-ring1-caves` 40.
+- **The crash at quit** (signal 11 after the results, ~60% of windowed runs) found with a small
+  ctypes debugger: GPU read-back callbacks (`buffer_get_data_async` with `callable_mp(this, ...)`)
+  arrived after the VoxelRenderer was freed. They now carry its instance id and drop the data when
+  it is gone: 6 of 6 clean exits.
+- Not done: far edits do not detach islands (detection reads ring 0 only); big ops inside ring 0
+  still need spreading over frames.
+
 ## 2026-12-11: Ring-1 caves near the surface; water plan
 
 - Rings 1+ carve **tunnels only, in the top 5 m** (ring 0 keeps the whole 40 m band with chambers):
