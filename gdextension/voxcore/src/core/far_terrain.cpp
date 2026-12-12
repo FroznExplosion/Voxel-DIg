@@ -75,13 +75,37 @@ void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const
 Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t y, int32_t z) {
 	Value v = gen.voxel(0, x, y, z);
 	if (ops) {
-		for (const EditOp &op : *ops) {
-			if (op.contains(0, x, y, z)) {
-				v = op.apply(v);
+		const int32_t lo[3] = { x, y, z }, hi[3] = { x + 1, y + 1, z + 1 };
+		std::vector<uint32_t> which;
+		ops->touching(0, 0, lo, hi, which);
+		for (uint32_t i : which) {
+			if ((*ops)[i].contains(0, x, y, z)) {
+				v = (*ops)[i].apply(v);
 			}
 		}
 	}
 	return v;
+}
+
+void generate_brick_values(const TerrainGen &gen, const EditList *ops, int32_t bx, int32_t by, int32_t bz, Value *dense) {
+	TerrainGen::BrickColumn col;
+	gen.brick_column(0, bx, bz, col);
+	Value u = 0;
+	const NodeKind k = gen.classify_brick(col, by, u);
+	if (k == NodeKind::Mixed) {
+		gen.fill_brick(col, by, dense);
+	} else {
+		std::fill(dense, dense + BRICK_VOXELS, k == NodeKind::Uniform ? u : Value(0));
+	}
+	if (ops) {
+		const int32_t origin[3] = { bx * BRICK_VOX, by * BRICK_VOX, bz * BRICK_VOX };
+		const int32_t hi[3] = { origin[0] + BRICK_VOX, origin[1] + BRICK_VOX, origin[2] + BRICK_VOX };
+		std::vector<uint32_t> which;
+		ops->touching(0, 0, origin, hi, which);
+		if (!which.empty()) {
+			apply_ops_brick(*ops, which, 0, origin, dense);
+		}
+	}
 }
 
 bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin[3], const double dir[3], double max_dist,
@@ -94,7 +118,8 @@ bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin
 	// Where the ray is inside a Fill op's box (placed terrain the height field does not know).
 	std::vector<std::pair<double, double>> fills;
 	if (ops) {
-		for (const EditOp &op : *ops) {
+		for (size_t oi = 0; oi < ops->size(); ++oi) {
+			const EditOp &op = (*ops)[oi];
 			if (op.mode != EditMode::Fill) {
 				continue;
 			}

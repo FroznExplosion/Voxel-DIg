@@ -1,6 +1,8 @@
 // Engine-agnostic. NO Godot headers here.
 #include "core/rings.h"
 
+#include "core/far_terrain.h"
+
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -378,6 +380,9 @@ int RingSet::poll(double budget_ms) {
 					apply_edits_in_place(r, b.sector, *ops, which);
 				}
 			}
+			if (size_t(b.ring) < apply_queue_.size() && !apply_queue_[b.ring].empty()) {
+				rebuilt_[b.ring][sector_key(b.sector)] = uint32_t(edits_.size());
+			}
 			if (track_commits_ && b.ring == 0) {
 				committed_ring0_.push_back(b.sector);
 			}
@@ -418,13 +423,16 @@ int RingSet::apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList 
 	return changed;
 }
 
-double RingSet::add_edit(const EditOp &op) {
+double RingSet::add_edit(const EditOp &op, double budget_ms) {
 	const auto t0 = std::chrono::steady_clock::now();
 	edits_.append(op);
-	const std::shared_ptr<const EditList> ops = edits_.snapshot();
-	const std::vector<uint32_t> which = { uint32_t(ops->size() - 1) };
-	for (auto &rp : rings_) {
-		Ring &r = *rp;
+	const uint32_t index = uint32_t(edits_.size() - 1);
+	if (apply_queue_.size() < rings_.size()) {
+		apply_queue_.resize(rings_.size());
+		rebuilt_.resize(rings_.size());
+	}
+	for (size_t ri = 0; ri < rings_.size(); ++ri) {
+		Ring &r = *rings_[ri];
 		if (!r.started) {
 			continue;
 		}
@@ -440,37 +448,86 @@ double RingSet::add_edit(const EditOp &op) {
 		if (empty) {
 			continue;
 		}
-		if (r.level >= gpu_from_) {
-			// GPU rings regenerate the sectors it touches, with every op so far (EditPlan step 2).
-			// A sector of a slab still queued gets it anyway: its op list is made when it is sent.
-			for (int32_t z = slo[2]; z < shi[2]; ++z) {
-				for (int32_t y = slo[1]; y < shi[1]; ++y) {
-					for (int32_t x = slo[0]; x < shi[0]; ++x) {
-						const GpuSectorJob j{ r.level, x, y, z, r.storage_lo[1], true };
-						// Already queued for an earlier op: that job will carry this op too.
-						if (gpu_edit_pending_.insert(gpu_sector_key(j)).second) {
-							gpu_queue_.push_back(j);
-						}
-					}
-				}
-			}
-			continue;
-		}
+		const bool gpu = r.level >= gpu_from_;
 		for (int32_t z = slo[2]; z < shi[2]; ++z) {
 			for (int32_t y = slo[1]; y < shi[1]; ++y) {
 				for (int32_t x = slo[0]; x < shi[0]; ++x) {
+					if (gpu) {
+						// GPU rings regenerate the sectors it touches, with every op so far (EditPlan
+						// step 2). A sector of a slab still queued gets it anyway: its op list is made
+						// when it is sent. Already queued for an earlier op: that job carries this too.
+						const GpuSectorJob j{ r.level, x, y, z, r.storage_lo[1], true };
+						if (gpu_edit_pending_.insert(gpu_sector_key(j)).second) {
+							gpu_queue_.push_back(j);
+						}
+						continue;
+					}
 					IVec3s s;
 					s[0] = x;
 					s[1] = y;
 					s[2] = z;
-					if (apply_edits_in_place(r, s, *ops, which) > 0 && track_commits_ && r.level == 0) {
-						committed_ring0_.push_back(s);
-					}
+					apply_queue_[ri].push_back({ s, index });
 				}
 			}
 		}
 	}
+	const double spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return spent + apply_pending(std::max(0.0, budget_ms - spent));
+}
+
+double RingSet::apply_pending(double budget_ms) {
+	const auto t0 = std::chrono::steady_clock::now();
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	bool first = true;
+	std::vector<uint32_t> which(1);
+	for (size_t ri = 0; ri < apply_queue_.size(); ++ri) {
+		std::deque<PendingApply> &q = apply_queue_[ri];
+		Ring &r = *rings_[ri];
+		while (!q.empty()) {
+			if (!first && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budget_ms) {
+				return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			}
+			first = false;
+			const PendingApply p = q.front();
+			q.pop_front();
+			bool stored = true;
+			for (int a = 0; a < 3; ++a) {
+				stored = stored && p.sector[a] >= r.storage_lo[a] && p.sector[a] < r.storage_lo[a] + RING_SECTORS;
+			}
+			// A sector the ring has moved past since: its slot holds another sector now (which, when
+			// built, applies the log itself). A sector rebuilt since the op was queued has it already.
+			if (!stored) {
+				continue;
+			}
+			if (!rebuilt_[ri].empty()) {
+				const auto it = rebuilt_[ri].find(sector_key(p.sector));
+				if (it != rebuilt_[ri].end() && it->second > p.op) {
+					continue;
+				}
+			}
+			which[0] = p.op;
+			if (apply_edits_in_place(r, p.sector, *ops, which) > 0 && track_commits_ && r.level == 0) {
+				committed_ring0_.push_back(p.sector);
+			}
+		}
+		rebuilt_[ri].clear();
+	}
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+size_t RingSet::ring0_applied() const {
+	if (apply_queue_.empty() || apply_queue_[0].empty()) {
+		return edits_.size();
+	}
+	return apply_queue_[0].front().op;
+}
+
+size_t RingSet::edits_queued() const {
+	size_t n = 0;
+	for (const auto &q : apply_queue_) {
+		n += q.size();
+	}
+	return n;
 }
 
 bool RingSet::raycast(const double origin[3], const double dir[3], double max_dist, int32_t hit[3], int32_t before[3]) const {
@@ -664,6 +721,120 @@ double RingSet::detach_islands(const EditOp &op, std::vector<Detached> &out, con
 	res.islands.clear();
 	last_islands_ = std::move(res);
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+bool RingSet::op_in_ring0(const EditOp &op) const {
+	if (rings_.empty() || !rings_[0]->started) {
+		return false;
+	}
+	const Ring &r = *rings_[0];
+	int32_t lo[3], hi[3];
+	op.bounds(lo, hi);
+	for (int a = 0; a < 3; ++a) {
+		if ((lo[a] >> 6) - 1 < r.render_lo[a] || ((hi[a] - 1) >> 6) + 1 >= r.render_hi[a]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void RingSet::detach_islands_far(const EditOp &op, const IslandLimits &limits) {
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	far_pending_++;
+	pool_->push(1, [this, op, limits, ops]() {  // after ring 0's builds
+		auto d = std::make_unique<FarDetect>();
+		d->op = op;
+		d->limits = limits;
+		d->ops_seen = ops ? ops->size() : 0;
+		int32_t lo[3], hi[3];
+		op.bounds(lo, hi);
+		for (int k = 0; k < 3; ++k) {
+			lo[k] -= 1;
+			hi[k] += 1;
+		}
+		const OccupancyFetch fetch = [this, &ops](const IVec3s &s, SectorOccupancy &o) {
+			generate_sector_occupancy(gen_, ops.get(), s, o);
+			return true;
+		};
+		d->result = find_islands(fetch, lo, hi, limits);
+		// Values brick by brick (a height column per brick, not per voxel).
+		std::unordered_map<uint64_t, std::vector<Value>> bricks;
+		auto value_at = [&](int32_t x, int32_t y, int32_t z) {
+			IVec3s b;
+			b[0] = x >> 4;
+			b[1] = y >> 4;
+			b[2] = z >> 4;
+			std::vector<Value> &v = bricks[sector_key(b)];
+			if (v.empty()) {
+				v.resize(BRICK_VOXELS);
+				generate_brick_values(gen_, ops.get(), b[0], b[1], b[2], v.data());
+			}
+			return v[dense_index(x & 15, y & 15, z & 15)];
+		};
+		for (Island &is : d->result.islands) {
+			Detached det;
+			det.values.reserve(is.voxels);
+			const int32_t ny = is.hi[1] - is.lo[1];
+			for (int32_t z = is.lo[2]; z < is.hi[2]; ++z) {
+				for (int32_t y = is.lo[1]; y < is.hi[1]; ++y) {
+					const size_t row = size_t(z - is.lo[2]) * size_t(ny) + size_t(y - is.lo[1]);
+					for (uint32_t k = 0; k < is.words_per_row; ++k) {
+						uint64_t m = is.bits[row * is.words_per_row + k];
+						while (m) {
+							const int b = std::countr_zero(m);
+							m &= m - 1;
+							det.values.push_back(value_at(is.lo[0] + int32_t(k * 64) + b, y, z));
+						}
+					}
+				}
+			}
+			det.shape = std::move(is);
+			d->found.push_back(std::move(det));
+		}
+		d->result.islands.clear();
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		far_done_.push_back(std::move(d));
+	});
+}
+
+void RingSet::take_far_islands(std::vector<Detached> &out) {
+	std::vector<std::unique_ptr<FarDetect>> done;
+	{
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		done.swap(far_done_);
+	}
+	for (auto &d : done) {
+		far_pending_--;
+		const std::shared_ptr<const EditList> ops = edits_.snapshot();
+		bool stale = false;
+		std::vector<uint32_t> later;
+		for (const Detached &det : d->found) {
+			if (ops && ops->size() > d->ops_seen) {
+				ops->touching(d->ops_seen, 0, det.shape.lo, det.shape.hi, later);
+			}
+			stale = stale || !later.empty();
+		}
+		if (stale) {
+			detach_islands_far(d->op, d->limits);  // the world changed under it: look again
+			continue;
+		}
+		last_islands_ = d->result;
+		for (Detached &det : d->found) {
+			if (edits_.mask_words() + det.shape.bits.size() > GEN_MASK_UINTS / 2) {
+				break;  // the GPU's mask buffer is full: the piece stays in the world
+			}
+			EditOp m;
+			m.shape = EditShape::Mask;
+			m.mode = EditMode::Carve;
+			for (int k = 0; k < 3; ++k) {
+				m.a[k] = det.shape.lo[k];
+				m.b[k] = det.shape.hi[k];
+			}
+			m.mask = std::make_shared<EditMask>(det.shape.bits);
+			add_edit(m);
+			out.push_back(std::move(det));
+		}
+	}
 }
 
 } // namespace vox

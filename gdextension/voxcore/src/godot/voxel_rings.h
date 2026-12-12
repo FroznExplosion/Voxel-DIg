@@ -45,6 +45,7 @@ public:
 	// sector: one workgroup walks a sector's 64 bricks, so a frame costs about its slowest sector
 	// until the GPU is full, and fewer sectors barely save time.
 	static constexpr int GEN_MIN_SECTORS = 64;
+	static constexpr double EDIT_FRAME_MS = 3.0;  // queued sector edits applied per frame (BackendPlan B1)
 	void set_gpu_gen_ms(float ms) { gpu_gen_ms_.store(ms); }
 	float get_gpu_gen_ms() const { return gpu_gen_ms_.load(); }
 	// Render thread: a frame's generation took `ms` of GPU for `sectors` sectors.
@@ -135,6 +136,11 @@ private:
 	std::vector<vox::RingSet::Detached> detached_;
 	double island_ms_last_ = 0.0;
 	void after_edit(const vox::EditOp &op);
+	// Carves waiting for ring 0 to have them applied (big ops are spread over frames) before their
+	// islands are looked for: (log size just after the op, the op).
+	std::deque<std::pair<size_t, vox::EditOp>> detach_waiting_;
+	void run_detach();
+	double edit_apply_ms_last_ = 0.0;
 	size_t ops_uploaded_ = 0;  // edit ops already sent to BUF_GEN_OPS
 	size_t mask_uints_uploaded_ = 0;  // words of Mask ops in BUF_GEN_MASKS
 	mutable std::mutex mutex_;

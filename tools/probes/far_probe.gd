@@ -6,7 +6,10 @@ extends "res://tools/probes/probe.gd"
 ##     a voxel of the generator's surface where nothing was edited, and inside a far crater after a
 ##     carve there; timed (main thread, once a click);
 ##   - a body cut loose, with the camera then flown 300 m away (its sectors leave ring 0), still waits
-##     for collision, lands on its stump and rests: far sectors are woken for it.
+##     for collision, lands on its stump and rests: far sectors are woken for it;
+##   - a tower cut 600 m away (past ring 0) comes loose: its islands are found on a worker from the
+##     generator and the log (BackendPlan B3), it becomes one body of exactly the tower's voxels and
+##     lands on its stump.
 ##     godot --headless --path . --script res://tools/probes/far_probe.gd
 
 const RINGS := 8
@@ -152,3 +155,37 @@ func _run() -> void:
 		detail += ", corner y %.2f, spawned %.2f, stump top %.2f" % [y, spawn_y, t.y + 3.0]
 		ok = y > t.y + 2.5 and y < spawn_y
 	check("a body over sectors that left ring 0 lands on its stump", ok and fs.far_generated_total > 0, detail)
+
+	# 4. Digging far away cuts pieces loose (BackendPlan B3): a tower 600 m from the camera, cut; the
+	# islands are found on a worker from the generator and the log, the piece leaves the world and
+	# becomes a body there (and lands on its stump, collision from woken far sectors).
+	var ft := Vector3(away.x + 600.0, 0.0, away.z - 100.0)
+	ft.y = rings.terrain_height(ft.x, ft.z)
+	rings.edit_box(ft + Vector3(-0.75, -2.0, -0.75), ft + Vector3(0.75, 9.0, 0.75), 1, rock)
+	rings.edit_box(ft + Vector3(-1.0, 3.0, -1.0), ft + Vector3(1.0, 3.5, 1.0), 0, 0)
+	var t_det := Time.get_ticks_msec()
+	var found := -1
+	var far_rest := -1
+	var fb: Dictionary = {}
+	for f in 1500:
+		rings.update(away, 8.0, 64 << 20)
+		phys.update(away, false, 4.0)
+		phys.step_bodies(1.0 / 60.0)
+		for b in phys.get_bodies():
+			if Vector2(b.position.x - ft.x, b.position.z - ft.z).length() < 5.0:
+				fb = b
+		if found < 0 and not fb.is_empty():
+			found = Time.get_ticks_msec() - t_det
+		var st: Dictionary = phys.get_body_stats()
+		if found >= 0 and f > 90 and st.awake == 0:
+			far_rest = f
+			break
+		await process_frame
+	var ist: Dictionary = rings.get_island_stats()
+	note("far islands: %d components, %d anchored, %d sectors read, %.1f ms on a worker" % [ist.components, ist.anchored, ist.sectors_read, ist.fill_ms])
+	var fd := "found after %d ms" % found
+	var fok := not fb.is_empty() and int(fb.voxels) == 30 * 110 * 30
+	if not fb.is_empty():
+		fd += ", %d voxels, corner y %.2f, stump top %.2f, rest at frame %d" % [fb.voxels, fb.position.y, ft.y + 3.0, far_rest]
+	check("a tower cut 600 m away comes loose as one body (found on a worker)", fok, fd)
+	check("... and lands on its stump", fok and far_rest >= 0 and fb.position.y > ft.y + 2.5, fd)

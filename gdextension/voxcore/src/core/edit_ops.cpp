@@ -117,14 +117,78 @@ uint64_t EditOp::volume() const {
 	return v;
 }
 
-void EditLog::append(const EditOp &op) {
-	auto next = std::make_shared<EditList>();
-	if (ops_) {
-		next->reserve(ops_->size() + 1);
-		*next = *ops_;
+void EditList::Box::add(const int32_t l[3], const int32_t h[3]) {
+	for (int k = 0; k < 3; ++k) {
+		lo[k] = std::min(lo[k], l[k]);
+		hi[k] = std::max(hi[k], h[k]);
 	}
-	next->push_back(op);
-	ops_ = std::move(next);
+}
+
+bool EditList::Box::overlaps(const int64_t l[3], const int64_t h[3]) const {
+	// Level-0 bounds against a level-0 box, one voxel of slack: an op touches a coarser voxel by its
+	// centre (EditOp::touches decides; this only rules out).
+	for (int k = 0; k < 3; ++k) {
+		if (int64_t(lo[k]) > h[k] + 1 || int64_t(hi[k]) + 1 < l[k]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void EditList::touching(size_t first, int level, const int32_t lo[3], const int32_t hi[3], std::vector<uint32_t> &out) const {
+	int64_t l0[3], h0[3];
+	for (int k = 0; k < 3; ++k) {
+		l0[k] = int64_t(lo[k]) << level;
+		h0[k] = int64_t(hi[k]) << level;
+	}
+	const size_t full_chunks = n_ / CHUNK;
+	for (size_t c = first / CHUNK; c * CHUNK < n_; ++c) {
+		const Chunk &ch = *chunks_[c];
+		const bool complete = c < full_chunks;
+		if (!(complete ? ch.all : tail_chunk_).overlaps(l0, h0)) {
+			continue;
+		}
+		const size_t end_c = std::min(n_, (c + 1) * CHUNK);
+		for (size_t bstart = std::max(c * CHUNK, first - first % BLOCK); bstart < end_c; bstart += BLOCK) {
+			const size_t bend = std::min(end_c, bstart + BLOCK);
+			const bool block_complete = bend - bstart == BLOCK;
+			if (!(block_complete ? ch.blocks[(bstart % CHUNK) / BLOCK] : tail_block_).overlaps(l0, h0)) {
+				continue;
+			}
+			for (size_t i = std::max(bstart, first); i < bend; ++i) {
+				if (ch.ops[i % CHUNK].touches(level, lo, hi)) {
+					out.push_back(uint32_t(i));
+				}
+			}
+		}
+	}
+}
+
+void EditLog::append(const EditOp &op) {
+	EditList &l = cur_;
+	const size_t i = l.n_;
+	if (i % EditList::CHUNK == 0) {
+		l.chunks_.push_back(std::make_shared<EditList::Chunk>());
+		l.tail_chunk_ = EditList::Box();
+	}
+	if (i % EditList::BLOCK == 0) {
+		l.tail_block_ = EditList::Box();
+	}
+	EditList::Chunk &ch = *l.chunks_.back();
+	ch.ops[i % EditList::CHUNK] = op;
+	int32_t lo[3], hi[3];
+	op.bounds(lo, hi);
+	l.tail_block_.add(lo, hi);
+	l.tail_chunk_.add(lo, hi);
+	l.n_ = i + 1;
+	// A finished block or chunk: its box goes into the shared chunk (no snapshot reads it before).
+	if (l.n_ % EditList::BLOCK == 0) {
+		ch.blocks[(i % EditList::CHUNK) / EditList::BLOCK] = l.tail_block_;
+	}
+	if (l.n_ % EditList::CHUNK == 0) {
+		ch.all = l.tail_chunk_;
+	}
+	snap_ = std::make_shared<const EditList>(l);
 	if (op.shape == EditShape::Mask && op.mask) {
 		mask_words_ += op.mask->size();
 	}
@@ -136,7 +200,7 @@ std::vector<uint8_t> EditLog::save() const {
 	// Mask ops: then, per Mask op in order, its word count and its words.
 	size_t extra = 0;
 	for (size_t i = 0; i < n; ++i) {
-		const EditOp &op = (*ops_)[i];
+		const EditOp &op = cur_[i];
 		if (op.shape == EditShape::Mask) {
 			extra += 4 + (op.mask ? op.mask->size() * 8 : 0);
 		}
@@ -147,7 +211,7 @@ std::vector<uint8_t> EditLog::save() const {
 	put(4, SAVE_VERSION);
 	put(8, uint32_t(n));
 	for (size_t i = 0; i < n; ++i) {
-		const EditOp &op = (*ops_)[i];
+		const EditOp &op = cur_[i];
 		const size_t at = 12 + i * SAVE_OP_BYTES;
 		put(at, uint32_t(op.shape) | (uint32_t(op.mode) << 8));
 		put(at + 4, op.value);
@@ -159,7 +223,7 @@ std::vector<uint8_t> EditLog::save() const {
 	}
 	size_t at = 12 + n * SAVE_OP_BYTES;
 	for (size_t i = 0; i < n; ++i) {
-		const EditOp &op = (*ops_)[i];
+		const EditOp &op = cur_[i];
 		if (op.shape != EditShape::Mask) {
 			continue;
 		}
@@ -186,9 +250,9 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 	if (size < 12 + n * SAVE_OP_BYTES) {
 		return false;
 	}
-	auto list = std::make_shared<EditList>(n);
+	std::vector<EditOp> list(n);
 	for (size_t i = 0; i < n; ++i) {
-		EditOp &op = (*list)[i];
+		EditOp &op = list[i];
 		const size_t at = 12 + i * SAVE_OP_BYTES;
 		const uint32_t kinds = get(at);
 		if ((kinds & 0xFF) > 2 || ((kinds >> 8) & 0xFF) > 2) {
@@ -206,7 +270,7 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 	size_t at = 12 + n * SAVE_OP_BYTES;
 	uint64_t mask_words = 0;
 	for (size_t i = 0; i < n; ++i) {
-		EditOp &op = (*list)[i];
+		EditOp &op = list[i];
 		if (op.shape != EditShape::Mask) {
 			continue;
 		}
@@ -224,8 +288,11 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 		mask_words += words;
 		at += 4 + words * 8;
 	}
-	ops_ = n ? std::shared_ptr<const EditList>(std::move(list)) : nullptr;
-	mask_words_ = mask_words;
+	clear();
+	for (const EditOp &op : list) {
+		append(op);
+	}
+	(void)mask_words;
 	return true;
 }
 
@@ -270,11 +337,7 @@ bool apply_ops_brick(const EditList &ops, const std::vector<uint32_t> &which, in
 }
 
 void ops_touching(const EditList &ops, size_t first, int level, const int32_t lo[3], const int32_t hi[3], std::vector<uint32_t> &out) {
-	for (size_t i = first; i < ops.size(); ++i) {
-		if (ops[i].touches(level, lo, hi)) {
-			out.push_back(uint32_t(i));
-		}
-	}
+	ops.touching(first, level, lo, hi, out);
 }
 
 } // namespace vox

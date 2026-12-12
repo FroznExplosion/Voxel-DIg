@@ -1,5 +1,7 @@
 #include "godot/voxcore_api.h"
 
+#include "core/edit_ops.h"
+
 #include "core/physics_smoke.h"
 #include "core/islands.h"
 #include "core/physics_world.h"
@@ -7,9 +9,11 @@
 #include "core/terrain_gen.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <random>
 
 #include <godot_cpp/core/class_db.hpp>
 
@@ -26,6 +30,7 @@ void VoxCore::_bind_methods() {
 	ClassDB::bind_static_method("VoxCore", D_METHOD("player_course_test"), &VoxCore::player_course_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("collision_box_test", "seed", "count"), &VoxCore::collision_box_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("island_test", "scene", "lo", "hi"), &VoxCore::island_test);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("edit_index_test", "seed", "ops", "queries"), &VoxCore::edit_index_test);
 }
 
 Dictionary VoxCore::jolt_smoke_test(int steps, float drop_height) {
@@ -282,6 +287,89 @@ Dictionary VoxCore::collision_box_test(int seed, int count) {
 	d["decompose_ms_xzy"] = sectors ? ms[0] / sectors : 0.0;
 	d["decompose_ms_xyz"] = sectors ? ms[1] / sectors : 0.0;
 	d["occupancy_ms"] = sectors ? occ_ms / sectors : 0.0;
+	return d;
+}
+
+// The edit log's index (Docs/BackendPlan.md B2): `ops` ops along a wandering path (a session's
+// digging: clusters, a few big ones, some far), then `queries` sector boxes at every ring level near
+// and far from the path, each answered by EditList::touching and by testing every op. Mismatches
+// must be 0. Times: appending (the log no longer copies itself), and both lookups.
+Dictionary VoxCore::edit_index_test(int seed, int ops, int queries) {
+	std::mt19937 rng{ static_cast<uint32_t>(seed) };
+	auto uni = [&](int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(rng); };
+	vox::EditLog log;
+	std::vector<std::array<int32_t, 3>> path;
+	int32_t p[3] = { 0, 12000, 0 };
+	const auto t0 = std::chrono::steady_clock::now();
+	double append_max = 0.0;
+	for (int i = 0; i < ops; ++i) {
+		for (int k = 0; k < 3; ++k) {
+			p[k] += uni(-40, 40);  // the player wanders ~2 m an op
+		}
+		if (uni(0, 999) == 0) {
+			p[0] += uni(-40000, 40000);  // a trip far away
+			p[2] += uni(-40000, 40000);
+		}
+		path.push_back({ p[0], p[1], p[2] });
+		vox::EditOp op;
+		op.mode = vox::EditMode(uni(0, 2));
+		op.value = 5;
+		if (uni(0, 3) == 0) {
+			op.shape = vox::EditShape::Box;
+			for (int k = 0; k < 3; ++k) {
+				op.a[k] = p[k] + uni(-60, 0);
+				op.b[k] = p[k] + uni(1, 60);
+			}
+		} else {
+			op.shape = vox::EditShape::Sphere;
+			for (int k = 0; k < 3; ++k) {
+				op.a[k] = p[k] + uni(-20, 20);
+			}
+			op.r = uni(0, 99) == 0 ? uni(100, 320) : uni(5, 60);
+		}
+		const auto a0 = std::chrono::steady_clock::now();
+		log.append(op);
+		append_max = std::max(append_max, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count());
+	}
+	const double append_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	const std::shared_ptr<const vox::EditList> list = log.snapshot();
+	int mismatches = 0;
+	int64_t found = 0;
+	double idx_ms = 0.0, brute_ms = 0.0;
+	std::vector<uint32_t> a, b;
+	for (int q = 0; q < queries; ++q) {
+		const int level = uni(0, 7);
+		const auto &c = path[size_t(uni(0, int(path.size()) - 1))];
+		int32_t lo[3], hi[3];
+		for (int k = 0; k < 3; ++k) {
+			const int32_t at = (c[k] + (uni(0, 3) == 0 ? uni(-20000, 20000) : uni(-200, 200))) >> level;
+			lo[k] = (at >> 6) << 6;  // a sector of that level
+			hi[k] = lo[k] + 64;
+		}
+		const size_t first = uni(0, 4) == 0 ? size_t(uni(0, ops - 1)) : 0;
+		a.clear();
+		b.clear();
+		const auto q0 = std::chrono::steady_clock::now();
+		list->touching(first, level, lo, hi, a);
+		const auto q1 = std::chrono::steady_clock::now();
+		for (size_t i = first; i < list->size(); ++i) {
+			if ((*list)[i].touches(level, lo, hi)) {
+				b.push_back(uint32_t(i));
+			}
+		}
+		const auto q2 = std::chrono::steady_clock::now();
+		idx_ms += std::chrono::duration<double, std::milli>(q1 - q0).count();
+		brute_ms += std::chrono::duration<double, std::milli>(q2 - q1).count();
+		mismatches += a != b ? 1 : 0;
+		found += int64_t(a.size());
+	}
+	Dictionary d;
+	d["mismatches"] = mismatches;
+	d["found_mean"] = double(found) / std::max(1, queries);
+	d["append_ms_total"] = append_ms;
+	d["append_ms_max"] = append_max;
+	d["index_us_mean"] = idx_ms * 1000.0 / std::max(1, queries);
+	d["brute_us_mean"] = brute_ms * 1000.0 / std::max(1, queries);
 	return d;
 }
 

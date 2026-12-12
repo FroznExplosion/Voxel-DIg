@@ -50,7 +50,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | D3 | **CPU-authoritative world, no GPU read-backs during play** | No stalls, and the separate render thread stays possible | P0, **Built** (0dc04c3) | All | Brickcity CLAUDE.md |
 | D4 | **Never wait on a worker during play.** Poll `is_task_completed` | No main-thread blocks | P0, rule followed (no workers run during play yet; generation threads join at load) | All | Brickcity CLAUDE.md |
 | D5 | **No Godot node per object or piece.** Flat C++ arrays, its own Jolt world | Brickcity measured 8–42 ms ticks from node and body creation | P0, **Built** (0dc04c3): voxels are rows in C++ arrays; own Jolt world compiled in (jolt_probe) | All | Brickcity EngineChoice.md |
-| D6 | **Per-tick millisecond budgets** for edits, uploads, generation, solves | A tick may run out of time and finish next tick | P0, **partly built** (0dc04c3): uploads are byte-capped per frame; millisecond budgets for edits come with P2's edit tools | All | Brickcity |
+| D6 | **Per-tick millisecond budgets** for edits, uploads, generation, solves | A tick may run out of time and finish next tick | P0, **partly built** (0dc04c3): uploads are byte-capped per frame; edits: ~2 ms at once, 3 ms a frame after (BackendPlan B1, 2026-12-12) | All | Brickcity |
 | D7 | **Bit-parallel mask operations** (64 voxels per instruction), including a **bit-parallel flood fill** for islands | Island detection and edits many times faster than per-voxel loops | P2–P3a | All | — |
 | D8 | **Sparse side layers** for damage, fluid, fire, moisture | Zero cost where inactive | P2+ | All | Brickcity `BrickFluid` |
 | D9 | **Edit store as compressed sector deltas** over the deterministic generator | Small saves. Edits can be re-applied at any LOD | P2, **Built as an op log** (2026-12-10, EditPlan.md): ordered shape ops (sphere / box; carve / fill / paint) in integer level-0 voxels, evaluated per voxel centre at any level on CPU and GPU; save = the log (36 B an op); `edit_probe`, `gpu_ring_probe` | All | — |
@@ -102,6 +102,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | V18 | **Per-voxel-face radiance cache GI** | Real bounce light and interiors | P6 | High, Ultra | See R20 |
 | V19 | **Rain and snow particles, wetness accumulation** (colour darkening per voxel) | Weather | Later | All | — |
 | V20 | **Photo mode extras**: depth of field, film grain, vignette | Screenshots | Later | Optional | — |
+| V21 | **A softer look up close** (lighting smoothed across neighbouring faces, rounded-edge shading), an option | Less harsh cubes at arm's length | Later, **deferred by the user** 2026-12-12 (may revisit) | Optional | — |
 
 ## 5. Settings tiers at a glance
 

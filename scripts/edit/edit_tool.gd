@@ -6,14 +6,13 @@ extends Node
 ## sets the radius, 1-4 the material. The target is the first solid voxel along the view
 ## (VoxelRings.raycast: a CPU walk through ring 0, then past it through the generator and the edit
 ## log, core/far_terrain; no read-back), at most REACH metres away: a mountain can be edited from
-## afar (the big radii are for that). Every op goes through
+## afar. A big op is applied over several frames (RingSet budget). Every op goes through
 ## VoxelRings.edit_sphere: into the edit log, applied to the CPU rings now and to every later slab.
 ## F8 saves the log to SAVE_PATH, F9 loads it (the rings rebuild from the generator and the log).
 
 const SAVE_PATH := "user://edits.bin"
 const REACH := 2000.0
 const REPEAT_S := 0.12
-const NEAR_MAX_RADIUS := 4.0
 const RADII := [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
 ## [name, colour, material id] (terrain_gen.h material ids).
 const MATERIALS := [
@@ -107,7 +106,9 @@ func _process(delta: float) -> void:
 	_repeat -= delta
 	if _repeat <= 0.0:
 		_repeat += REPEAT_S
-		act(_mode_of(_held))
+		# Held: the next op waits until the last big one is applied (no backlog grows).
+		if int(scene.world.get_frame_stats().get("edits_queued", 0)) == 0:
+			act(_mode_of(_held))
 
 
 ## The voxel the view points at: {hit, before, position} (VoxelRings.raycast), or empty.
@@ -131,10 +132,8 @@ func act(mode: int) -> float:
 			return -1.0
 	var m: Array = MATERIALS[material_index]
 	var value := VoxelRings.make_value(m[1], m[2])
-	# Inside ring 0 an op is applied in place on the main thread: past NEAR_MAX_RADIUS it would hitch
-	# (big ops are not yet spread over frames), so the big radii are for targets past ring 0.
-	var r := radius() if t.get("far", false) else minf(radius(), NEAR_MAX_RADIUS)
-	last_ms = scene.world.edit_sphere(centre, r, mode, value)
+	# A big op is applied over several frames (RingSet: ~2 ms now, ~3 ms a frame after).
+	last_ms = scene.world.edit_sphere(centre, radius(), mode, value)
 	last_action = ["dig", "place", "paint"][mode]
 	return last_ms
 
@@ -156,6 +155,9 @@ func status() -> String:
 	if not last_target.is_empty():
 		aim = "; last target %.0f m%s (ray %.2f ms)" % [scene.camera.global_position.distance_to(last_target.position),
 				" past ring 0" if last_target.get("far", false) else "", last_target.get("ms", 0.0)]
+	var queued := int(scene.world.get_frame_stats().get("edits_queued", 0))
+	if queued > 0:
+		aim += "; applying (%d sectors left)" % queued
 	return "edit: %s, radius %.2f m, %s; last %s %.2f ms; %d ops%s   [LMB dig  RMB place  MMB paint  wheel radius  1-4 material  F8 save  F9 load]" % [
 			"on" if scene.camera.is_captured() else "click to capture the mouse", radius(), MATERIALS[material_index][0],
 			last_action if last_action != "" else "-", last_ms, scene.world.get_edit_count(), aim]
