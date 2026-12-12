@@ -9,6 +9,7 @@
 
 #include "core/gpu_layout.h"
 
+#include <climits>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -63,16 +64,54 @@ struct EditOp {
 	uint64_t volume() const;
 };
 
-using EditList = std::vector<EditOp>;
+// A snapshot of the log: ops [0, size()). Snapshots share the log's storage: fixed chunks of
+// CHUNK ops that never move, written once each (an op slot is written before any snapshot that
+// includes it is made, and never again), so a worker reads its snapshot while the main thread
+// appends (Docs/BackendPlan.md B2: no copy of the whole log per op). Each block of BLOCK ops and
+// each chunk keeps the box of its ops' level-0 bounds; `touching` skips whole blocks and chunks by
+// them (the ops of one stretch of play lie near one another).
+class EditList {
+public:
+	static constexpr size_t CHUNK = 256;
+	static constexpr size_t BLOCK = 16;
+	struct Box {
+		int32_t lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX };
+		int32_t hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+		void add(const int32_t l[3], const int32_t h[3]);
+		void add(const Box &b) { add(b.lo, b.hi); }
+		bool overlaps(const int64_t l[3], const int64_t h[3]) const;
+	};
+	struct Chunk {
+		EditOp ops[CHUNK];
+		Box blocks[CHUNK / BLOCK];  // written when the block is complete
+		Box all;                    // written when the chunk is complete
+	};
+
+	size_t size() const { return n_; }
+	bool empty() const { return n_ == 0; }
+	const EditOp &operator[](size_t i) const { return chunks_[i / CHUNK]->ops[i % CHUNK]; }
+	// Indices of the ops in [first, size()) touching the box [lo, hi) of level-`level` voxels, in
+	// log order, appended to `out`.
+	void touching(size_t first, int level, const int32_t lo[3], const int32_t hi[3], std::vector<uint32_t> &out) const;
+
+private:
+	friend class EditLog;
+	std::vector<std::shared_ptr<Chunk>> chunks_;
+	size_t n_ = 0;
+	Box tail_block_;  // the ops of the last block when it is not complete
+	Box tail_chunk_;  // ... of the last chunk when it is not complete
+};
 
 // The log: append-only; readers (workers) hold a snapshot that never changes under them.
 class EditLog {
 public:
-	size_t size() const { return ops_ ? ops_->size() : 0; }
-	std::shared_ptr<const EditList> snapshot() const { return ops_; }
+	size_t size() const { return cur_.n_; }
+	// Null while the log is empty.
+	std::shared_ptr<const EditList> snapshot() const { return snap_; }
 	void append(const EditOp &op);
 	void clear() {
-		ops_.reset();
+		cur_ = EditList();
+		snap_.reset();
 		mask_words_ = 0;
 	}
 	// uint64 words of every Mask op so far (the GPU's mask buffer must hold them).
@@ -82,7 +121,8 @@ public:
 	bool load(const uint8_t *data, size_t size);
 
 private:
-	std::shared_ptr<const EditList> ops_;
+	EditList cur_;
+	std::shared_ptr<const EditList> snap_;
 	uint64_t mask_words_ = 0;
 };
 

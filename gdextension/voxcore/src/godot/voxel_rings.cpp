@@ -624,9 +624,10 @@ int VoxelRings::expected_voxel(int ring, Vector3i p) const {
 	vox::Value v = set_->generator().voxel(ring, p.x, p.y, p.z);
 	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
 	if (ops) {
-		for (const vox::EditOp &op : *ops) {
-			if (op.contains(ring, p.x, p.y, p.z)) {
-				v = op.apply(v);
+		// Every op, no index: the probes' reference.
+		for (size_t i = 0; i < ops->size(); ++i) {
+			if ((*ops)[i].contains(ring, p.x, p.y, p.z)) {
+				v = (*ops)[i].apply(v);
 			}
 		}
 	}

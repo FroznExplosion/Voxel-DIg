@@ -75,9 +75,12 @@ void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const
 Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t y, int32_t z) {
 	Value v = gen.voxel(0, x, y, z);
 	if (ops) {
-		for (const EditOp &op : *ops) {
-			if (op.contains(0, x, y, z)) {
-				v = op.apply(v);
+		const int32_t lo[3] = { x, y, z }, hi[3] = { x + 1, y + 1, z + 1 };
+		std::vector<uint32_t> which;
+		ops->touching(0, 0, lo, hi, which);
+		for (uint32_t i : which) {
+			if ((*ops)[i].contains(0, x, y, z)) {
+				v = (*ops)[i].apply(v);
 			}
 		}
 	}
@@ -94,7 +97,8 @@ bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin
 	// Where the ray is inside a Fill op's box (placed terrain the height field does not know).
 	std::vector<std::pair<double, double>> fills;
 	if (ops) {
-		for (const EditOp &op : *ops) {
+		for (size_t oi = 0; oi < ops->size(); ++oi) {
+			const EditOp &op = (*ops)[oi];
 			if (op.mode != EditMode::Fill) {
 				continue;
 			}
