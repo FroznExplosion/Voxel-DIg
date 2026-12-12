@@ -90,6 +90,8 @@ func _ready() -> void:
 		_start_pass("res://tools/shots/edit_pass.gd")
 	elif "--fall" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/fall_pass.gd")
+	elif "--faredit" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/far_edit_pass.gd")
 
 
 ## Leaving: the renderer (a resource that may outlive the scene) lets go of the physics, so the Jolt

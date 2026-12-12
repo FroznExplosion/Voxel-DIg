@@ -3,15 +3,18 @@ extends Node
 
 ## Dig, place and paint (Docs/EditPlan.md). With the mouse captured (click; Esc frees it): left button
 ## digs, right button places, middle button paints; held, each repeats every REPEAT_S. The wheel
-## sets the radius, 1-4 the material. The target is the first solid voxel of ring 0 along the view
-## (VoxelRings.raycast: a CPU walk, no read-back), at most REACH metres away. Every op goes through
+## sets the radius, 1-4 the material. The target is the first solid voxel along the view
+## (VoxelRings.raycast: a CPU walk through ring 0, then past it through the generator and the edit
+## log, core/far_terrain; no read-back), at most REACH metres away: a mountain can be edited from
+## afar (the big radii are for that). Every op goes through
 ## VoxelRings.edit_sphere: into the edit log, applied to the CPU rings now and to every later slab.
 ## F8 saves the log to SAVE_PATH, F9 loads it (the rings rebuild from the generator and the log).
 
 const SAVE_PATH := "user://edits.bin"
-const REACH := 20.0
+const REACH := 2000.0
 const REPEAT_S := 0.12
-const RADII := [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
+const NEAR_MAX_RADIUS := 4.0
+const RADII := [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
 ## [name, colour, material id] (terrain_gen.h material ids).
 const MATERIALS := [
 	["dirt", Color(0.42, 0.31, 0.21), 2],
@@ -25,6 +28,7 @@ var radius_index := 3
 var material_index := 0
 var last_ms := 0.0
 var last_action := ""
+var last_target := {}
 var _held := -1
 var _repeat := 0.0
 var _crosshair: Label
@@ -116,6 +120,7 @@ func target() -> Dictionary:
 ## -1 when there is no target (or placing would bury the player).
 func act(mode: int) -> float:
 	var t := target()
+	last_target = t
 	if t.is_empty():
 		return -1.0
 	var vs: float = scene.world.get_voxel_size()
@@ -126,7 +131,10 @@ func act(mode: int) -> float:
 			return -1.0
 	var m: Array = MATERIALS[material_index]
 	var value := VoxelRings.make_value(m[1], m[2])
-	last_ms = scene.world.edit_sphere(centre, radius(), mode, value)
+	# Inside ring 0 an op is applied in place on the main thread: past NEAR_MAX_RADIUS it would hitch
+	# (big ops are not yet spread over frames), so the big radii are for targets past ring 0.
+	var r := radius() if t.get("far", false) else minf(radius(), NEAR_MAX_RADIUS)
+	last_ms = scene.world.edit_sphere(centre, r, mode, value)
 	last_action = ["dig", "place", "paint"][mode]
 	return last_ms
 
@@ -144,6 +152,10 @@ func _buries_player(centre: Vector3) -> bool:
 
 
 func status() -> String:
-	return "edit: %s, radius %.2f m, %s; last %s %.2f ms; %d ops   [LMB dig  RMB place  MMB paint  wheel radius  1-4 material  F8 save  F9 load]" % [
+	var aim := ""
+	if not last_target.is_empty():
+		aim = "; last target %.0f m%s (ray %.2f ms)" % [scene.camera.global_position.distance_to(last_target.position),
+				" past ring 0" if last_target.get("far", false) else "", last_target.get("ms", 0.0)]
+	return "edit: %s, radius %.2f m, %s; last %s %.2f ms; %d ops%s   [LMB dig  RMB place  MMB paint  wheel radius  1-4 material  F8 save  F9 load]" % [
 			"on" if scene.camera.is_captured() else "click to capture the mouse", radius(), MATERIALS[material_index][0],
-			last_action if last_action != "" else "-", last_ms, scene.world.get_edit_count()]
+			last_action if last_action != "" else "-", last_ms, scene.world.get_edit_count(), aim]

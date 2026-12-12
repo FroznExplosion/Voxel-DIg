@@ -97,6 +97,9 @@ public:
 	// The first solid voxel of ring 0 along a ray (metres), at most `max_dist` m: {hit: Vector3i,
 	// before: Vector3i (level-0 voxels), position: Vector3 (the hit voxel's centre, metres)}, or empty.
 	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist) const;
+	// PROBES: level-0 voxels of `sector` that differ between ring 0 and the sector worked out from the
+	// generator and the log (core/far_terrain); -1 when ring 0 does not hold it.
+	int debug_far_mismatch(Vector3i sector) const;
 	// Probe helper: what ring `ring` should hold at absolute ring-level voxel p: the generator and
 	// every edit op in order, evaluated directly.
 	int expected_voxel(int ring, Vector3i p) const;

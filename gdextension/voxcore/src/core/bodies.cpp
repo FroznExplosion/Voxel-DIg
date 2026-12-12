@@ -24,6 +24,7 @@ namespace {
 constexpr float BODY_DENSITY = 2000.0f;    // kg/m^3: rock and earth
 constexpr float BODY_CONVEX_RADIUS = 0.01f;
 constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a body
+constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
 constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
 constexpr size_t SETTLE_MAX_VALUES = 16;   // Fill ops per body; rarer values take the commonest's
@@ -288,7 +289,7 @@ void BodySet::add(RingSet::Detached &&d) {
 
 void BodySet::add_focus(TerrainCollision &tc) const {
 	for (const Entry &e : entries_) {
-		const double lo[3] = { e.lo[0] - FOCUS_MARGIN, e.lo[1] - FOCUS_MARGIN, e.lo[2] - FOCUS_MARGIN };
+		const double lo[3] = { e.lo[0] - FOCUS_MARGIN, e.lo[1] - FOCUS_MARGIN - FOCUS_BELOW, e.lo[2] - FOCUS_MARGIN };
 		const double hi[3] = { e.hi[0] + FOCUS_MARGIN, e.hi[1] + FOCUS_MARGIN, e.hi[2] + FOCUS_MARGIN };
 		tc.add_focus(lo, hi);
 	}
