@@ -34,12 +34,16 @@ const GPU_SECTORS_LOADING := 2048
 @onready var camera: FreeFlyCamera = $Camera
 @onready var sun: DirectionalLight3D = $Sun
 
+## The settings _on_setting applies here: the options menu (Esc) shows these.
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"fog", &"terrain_gen", &"ring1_caves", &"islands"]
+
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
 var physics: VoxelPhysics
 var player: PlayerController
 var edit_tool: EditTool
 var overlay: DebugOverlay
+var options: OptionsMenu
 var loading := true
 var measuring := false
 var load_ms := 0.0
@@ -79,6 +83,9 @@ func _ready() -> void:
 	overlay = DebugOverlay.new()
 	overlay.scene = self
 	add_child(overlay)
+	options = OptionsMenu.new()
+	options.scene = self
+	add_child(options)
 	Settings.changed.connect(_on_setting)
 	for def in Settings.all_defs():
 		_on_setting(def["id"], Settings.get_value(def["id"]))
@@ -92,6 +99,8 @@ func _ready() -> void:
 		_start_pass("res://tools/shots/fall_pass.gd")
 	elif "--faredit" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/far_edit_pass.gd")
+	elif "--options" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/options_shot.gd")
 
 
 ## Leaving: the renderer (a resource that may outlive the scene) lets go of the physics, so the Jolt

@@ -1,0 +1,220 @@
+class_name OptionsMenu
+extends CanvasLayer
+
+## The in-game options (Esc): every setting this scene uses (Settings.DEFS, filtered by the
+## scene's USED_SETTINGS), each with a control and its description, and the list of keys.
+## Opening frees the mouse and holds the camera and the walking player (camera.scripted, which
+## they already obey for passes); closing (Esc or Resume) captures the mouse again.
+## A choice made here is saved to user://settings.cfg (Settings.set_value(.., true)); test windows
+## never open the menu and run on the defaults. The F-key switches (F1 overlay) stay in memory.
+
+const KEYS := [
+	["Esc", "this menu (opening frees the mouse)"],
+	["Left click", "capture the mouse (look with it)"],
+	["Right button held", "look without capturing"],
+	["W A S D", "move"],
+	["Space / E, Ctrl / Q", "up, down (flying); Space jumps when walking"],
+	["Shift, Alt", "fast, slow"],
+	["V", "walk / fly (no-clip)"],
+	["Left / right / middle button", "dig / place / paint (mouse captured); hold to repeat"],
+	["Mouse wheel", "edit radius (up to 4 m near you, 16 m far away)"],
+	["1 - 4", "material: dirt, rock, sand, snow"],
+	["F8, F9", "save, load the edits"],
+	["F1", "stats overlay"],
+	["F2, F3, F4", "cycle the debug view, upscaler, step cap"],
+	["F5, F6", "cycle the far LOD (test scene), fog (ring scene)"],
+	["F7, F10", "cycle terrain generation (CPU / GPU), ring-1 caves"],
+	["", "(F-key changes are not saved; changes made here are)"],
+]
+
+var scene: Node  ## the VoxelScene or RingScene (camera, USED_SETTINGS)
+var _root: Control
+var _rows := {}  ## id -> the control showing its value
+var _was_captured := false
+var _quiet := false  ## setting a control from code: do not write the setting back
+
+
+func _ready() -> void:
+	layer = 110
+	_root = Control.new()
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_STOP  # clicks on the dimmed scene do not capture
+	add_child(_root)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.45)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.add_child(dim)
+
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_CENTER)
+	panel.custom_minimum_size = Vector2(760, 620)
+	panel.position = -panel.custom_minimum_size * 0.5
+	panel.anchor_left = 0.5
+	panel.anchor_top = 0.5
+	panel.anchor_right = 0.5
+	panel.anchor_bottom = 0.5
+	_root.add_child(panel)
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 14)
+	panel.add_child(margin)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	margin.add_child(col)
+
+	var title := Label.new()
+	title.text = "Options"
+	title.add_theme_font_size_override("font_size", 22)
+	col.add_child(title)
+
+	var tabs := TabContainer.new()
+	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(tabs)
+	tabs.add_child(_settings_page())
+	tabs.add_child(_keys_page())
+
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	buttons.add_theme_constant_override("separation", 8)
+	col.add_child(buttons)
+	var reset := Button.new()
+	reset.text = "Reset to defaults"
+	reset.pressed.connect(_reset)
+	buttons.add_child(reset)
+	var resume := Button.new()
+	resume.text = "Resume (Esc)"
+	resume.pressed.connect(close)
+	buttons.add_child(resume)
+
+	Settings.changed.connect(_on_changed)
+	visible = false
+
+
+func _used(id: StringName) -> bool:
+	return not ("USED_SETTINGS" in scene) or id in scene.USED_SETTINGS
+
+
+func _settings_page() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Settings"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 10)
+	scroll.add_child(list)
+	for def in Settings.all_defs():
+		var id: StringName = def["id"]
+		if not _used(id):
+			continue
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 12)
+		var name_label := Label.new()
+		name_label.text = String(id).capitalize()
+		name_label.custom_minimum_size.x = 170
+		row.add_child(name_label)
+		var ctl := _control_for(def)
+		ctl.custom_minimum_size.x = 220
+		row.add_child(ctl)
+		var doc := Label.new()
+		doc.text = def["doc"]
+		doc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		doc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		doc.add_theme_font_size_override("font_size", 12)
+		doc.add_theme_color_override("font_color", Color(0.75, 0.75, 0.75))
+		row.add_child(doc)
+		list.add_child(row)
+		_rows[id] = ctl
+	return scroll
+
+
+func _control_for(def: Dictionary) -> Control:
+	var id: StringName = def["id"]
+	var value: Variant = Settings.get_value(id)
+	if def.has("options"):
+		var ob := OptionButton.new()
+		for o in def["options"]:
+			ob.add_item(o)
+		ob.selected = int(value)
+		ob.item_selected.connect(func(i: int) -> void: _apply(id, i))
+		return ob
+	var sb := SpinBox.new()
+	sb.min_value = def["min"]
+	sb.max_value = def["max"]
+	var is_float := typeof(def["default"]) == TYPE_FLOAT
+	sb.step = 0.01 if is_float else 1.0
+	sb.value = value
+	sb.value_changed.connect(func(v: float) -> void: _apply(id, v if is_float else int(v)))
+	return sb
+
+
+func _keys_page() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Keys"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 24)
+	grid.add_theme_constant_override("v_separation", 6)
+	scroll.add_child(grid)
+	for k in KEYS:
+		var a := Label.new()
+		a.text = k[0]
+		a.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+		grid.add_child(a)
+		var b := Label.new()
+		b.text = k[1]
+		grid.add_child(b)
+	return scroll
+
+
+func _apply(id: StringName, v: Variant) -> void:
+	if not _quiet:
+		Settings.set_value(id, v, true)
+
+
+func _on_changed(id: StringName, value: Variant) -> void:
+	# An F key (or Reset) changed it: show the new value.
+	var ctl: Control = _rows.get(id)
+	if ctl == null:
+		return
+	_quiet = true
+	if ctl is OptionButton:
+		(ctl as OptionButton).selected = int(value)
+	elif ctl is SpinBox:
+		(ctl as SpinBox).value = value
+	_quiet = false
+
+
+func _reset() -> void:
+	for def in Settings.all_defs():
+		if _used(def["id"]) and Settings.get_value(def["id"]) != def["default"]:
+			Settings.set_value(def["id"], def["default"], true)
+
+
+func _input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo or k.keycode != KEY_ESCAPE:
+		return
+	var cam: FreeFlyCamera = scene.camera
+	if cam == null or TestWindow.hands_off or (cam.scripted and not visible):
+		return  # a pass drives the camera, or a test window: no menu
+	get_viewport().set_input_as_handled()
+	if visible:
+		close()
+	else:
+		open()
+
+
+func open() -> void:
+	var cam: FreeFlyCamera = scene.camera
+	_was_captured = cam.is_captured()
+	cam.set_captured(false)
+	cam.scripted = true  # holds the camera, the walking player and the edit tool
+	visible = true
+
+
+func close() -> void:
+	var cam: FreeFlyCamera = scene.camera
+	visible = false
+	cam.scripted = false
+	cam.set_captured(_was_captured)
