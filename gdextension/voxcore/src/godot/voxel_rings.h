@@ -41,6 +41,7 @@ public:
 	int get_sim_sectors() const { return sim_sectors_; }
 	Dictionary get_sim_stats() const;
 	int debug_sim_mismatch(Vector3i sector) const;
+	~VoxelRings();
 	const vox::SimRegion *sim_region() const { return sim_.get(); }
 	void take_sim_changed(std::vector<vox::IVec3s> &out) {
 		out.insert(out.end(), sim_changed_.begin(), sim_changed_.end());

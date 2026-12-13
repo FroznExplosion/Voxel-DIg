@@ -16,6 +16,10 @@ func _run() -> void:
 				n, r.append_ms_total, r.append_ms_max, r.index_us_mean, r.brute_us_mean, r.found_mean])
 		check("%d ops: the index finds exactly the ops that touch (4000 queries)" % n, int(r.mismatches) == 0, "%d mismatches" % r.mismatches)
 		if n == 20000:
-			check("appending to a 20k-op log stays under 0.2 ms (a 20k-op copy was ~1 ms)", float(r.append_ms_max) < 0.2, "max %.4f ms" % r.append_ms_max)
+			# The mean (a single maximum is the OS's: preemption while another program runs), and a
+			# ceiling the old whole-log copy (~1 ms at 20k ops) would break on every append.
+			var mean_us: float = float(r.append_ms_total) * 1000.0 / float(n)
+			check("appending to a 20k-op log: mean under 5 us, none over 1 ms", mean_us < 5.0 and float(r.append_ms_max) < 1.0,
+					"mean %.2f us, max %.4f ms" % [mean_us, r.append_ms_max])
 			check("a lookup is at least 5x cheaper than testing every op", float(r.index_us_mean) * 5.0 < float(r.brute_us_mean),
 					"%.2f vs %.2f us" % [r.index_us_mean, r.brute_us_mean])

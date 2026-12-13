@@ -756,8 +756,15 @@ void RingSet::detach_islands_far(const EditOp &op, const IslandLimits &limits) {
 			lo[k] -= 1;
 			hi[k] += 1;
 		}
-		const OccupancyFetch fetch = [this, &ops](const IVec3s &s, SectorOccupancy &o) {
+		const size_t need = ops ? ops->size() : 0;
+		const OccupancyFetch fetch = [this, &ops, need](const IVec3s &s, SectorOccupancy &o) {
+			// The simulation region's copy when it has seen this log (B8), else worked out here.
+			if (region_fetch_ && region_fetch_(s, need, o)) {
+				fetch_region_++;
+				return true;
+			}
 			generate_sector_occupancy(gen_, ops.get(), s, o);
+			fetch_generated_++;
 			return true;
 		};
 		d->result = find_islands(fetch, lo, hi, limits);
@@ -835,7 +842,7 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 				m.b[k] = det.shape.hi[k];
 			}
 			m.mask = std::make_shared<EditMask>(det.shape.bits);
-			add_edit(m);
+			add_edit(m, 0.0);  // applied within the per-frame edit budget (B8: little main-thread time)
 			out.push_back(std::move(det));
 		}
 	}

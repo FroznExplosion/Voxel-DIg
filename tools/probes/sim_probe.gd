@@ -94,6 +94,11 @@ func _run() -> void:
 		await process_frame
 	check("a tower cut 60 m away comes loose", det.size() == 1 and int(det[0].voxels) == 99000,
 			"%d islands%s" % [det.size(), (", %d voxels" % det[0].voxels) if det.size() > 0 else ""])
+	var ist: Dictionary = rings.get_island_stats()
+	note("island detection (a worker, B8): %d sectors read from the region, %d generated; fill %.2f ms there, %.3f ms on the main thread" % [
+			ist.sectors_from_region, ist.sectors_generated, ist.fill_ms, ist.ms])
+	check("island detection reads the region (B8)", int(ist.sectors_from_region) > 0 and float(ist.ms) < 1.0,
+			"%d from the region, %d generated, main thread %.3f ms" % [ist.sectors_from_region, ist.sectors_generated, ist.ms])
 	check("the region has the edits (the cut sector worked out again)", back >= 0 and rings.debug_sim_mismatch(ts) == 0,
 			"back after %d ms, %d differ" % [back, rings.debug_sim_mismatch(ts)])
 

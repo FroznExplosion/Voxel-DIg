@@ -14,8 +14,8 @@ PerfAndVisuals V21) are deferred, not dropped.
 | B4 | **Log compaction** | The GPU holds at most 65,536 ops and 2M mask words; past that far rings miss ops and islands stop. Every op also costs every sector it touches, forever | **Done** 2026-12-12 |
 | B5 | **Per-voxel deltas as an op kind** | Settled debris and single-voxel paint are written back as Mask ops (a box of bits per piece) | **Mostly by B4**: they are folded into the Delta at the next compaction. A direct op kind only if many small writes between compactions cost too much |
 | B6 | **Simulation region 192 m** (D15) | Ring 0 (51 m) was the only full-detail CPU data; past it everything was generated on demand | **Done** 2026-12-12 (occupancy; values stay generated on demand) |
-| B7 | **Debris as particles** (S2, S5) | Specks (voxels left touching at an edge) become bodies; 32 bodies at most, the oldest dropped with their voxels lost | Before P3b |
-| B8 | **Island detection and detach off the main thread near the player** | 2-5 ms on the main thread for a tower (far ones already run on a worker) | With B7 |
+| B7 | **Debris** (S5; flying particles, S2/V8, later) | Specks (voxels left touching at an edge) became bodies; 32 bodies at most, the oldest dropped with their voxels lost | **Done** 2026-12-13: specks land at once, over the cap bodies are written back |
+| B8 | **Island detection off the main thread** | 2-5 ms on the main thread for a tower (far ones already ran on a worker) | **Done** 2026-12-13: 0.06 ms |
 
 ## B1: big edits over frames (done)
 
@@ -85,4 +85,29 @@ A first version made the region a second level-0 ring in RingSet's own format: e
 `sim_probe` 8: built in 4.4 s at the start (headless, no other load); exact against generator + ops
 on 331 sampled sectors (293 outside ring 0) and after a 100 m move (7.0 s to catch up all of it);
 an edit 60 m away is in it 36 ms later.
+
+## B8: island detection off the main thread (done)
+
+Every carve's islands are found on a worker (the B3 path for all of them): sectors from the
+simulation region where it has seen the log (its sector bits are shared and never changed once made,
+so a worker reads them under a short lock), the rest generated from the generator and the log;
+values brick by brick from the same. The pieces' Mask carve ops go into the per-frame edit budget.
+Main thread per cut: ~3 ms -> 0.06 ms (edit_probe's tower; the fill takes 9-16 ms on the worker).
+A piece appears a frame or two after the cut instead of in the same frame. `sim_probe` 11 checks
+that detection reads the region.
+
+## B7: debris (done)
+
+- **Specks** (pieces under 64 voxels: voxels left touching only at an edge or corner, crumbs) are
+  not bodies. `BodySet::land_speck` drops one straight down as it is until a voxel would meet the
+  ground (level-0 occupancy: ring 0, the region, far sectors; it waits up to 2 s for a far sector,
+  then stays where it was cut) and writes it there at once as Fill Mask ops. No flight is drawn
+  yet: crumbs vanish and appear on the ground (dust and flying crumbs are S2/V8, P3a).
+- **Over the body cap** (32) the body most at rest, then the oldest, leaves the Jolt world, is drawn
+  where it stopped, and is written back there (voxelized on a worker) instead of being deleted.
+  Only a body that falls out of the world (200 m below its cut) is lost.
+
+`debris_probe` 4: a 45-voxel speck drops 5 voxels onto the ground below it with its shape and every
+voxel (0.3 ms main thread); with the cap at 1, two cut towers keep all 2 x 37,600 voxels, one of
+them written back early, none dropped.
 

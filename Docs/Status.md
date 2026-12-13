@@ -3,6 +3,20 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-13: Back end B7 (debris) and B8 (island detection on workers)
+
+Details: [BackendPlan.md](BackendPlan.md) B7, B8. All of B1-B8 is now done.
+
+- **B8** Every carve's islands are found on a worker, reading the simulation region (shared sector
+  bits) and generating the rest. Main thread per cut ~3 ms -> 0.06 ms. Pieces appear a frame or two
+  after the cut.
+- **B7** Specks (under 64 voxels) drop straight down as they are and are written onto the ground at
+  once (no body, no flight drawn yet). Over the 32-body cap the most rested body is written back
+  where it is instead of deleted. `debris_probe` 4.
+- The simulation region no longer stalls on a camera jump (30 -> 3-5 ms; freed and sent over frames).
+- `edit_index_probe` check 3 now uses the mean append (0.36 us) with a 1 ms ceiling: a single
+  maximum (0.25 ms once) was the OS's while another chat's probes ran.
+
 ## 2026-12-12: Back end B4 (log compaction) and B6 (simulation region)
 
 Details and numbers: [BackendPlan.md](BackendPlan.md) B4, B6.

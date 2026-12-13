@@ -54,6 +54,8 @@ public:
 	// adds the ready ones, steps the Jolt world and reads the poses. Main thread, once a frame each.
 	void step_bodies(float delta);
 	// Bodies asleep for a moment are written back into the world as voxels and leave (default on).
+	// The most live bodies (B7: past it the most rested are written back). For probes.
+	void set_max_bodies(int n);
 	void set_write_back(bool on) { write_back_ = on; }
 	bool get_write_back() const { return write_back_; }
 	Dictionary get_body_stats() const;
@@ -93,6 +95,11 @@ private:
 	std::unique_ptr<vox::PlayerCharacter> player_;
 	std::unique_ptr<vox::BodySet> bodies_;
 	std::vector<vox::RingSet::Detached> detached_;
+	// Specks waiting for the sectors under them (B7), with frames waited.
+	std::vector<std::pair<vox::RingSet::Detached, int>> specks_;
+	uint64_t specks_landed_ = 0, specks_voxels_ = 0;
+	double speck_ms_last_ = 0.0;
+	bool land_or_wait(vox::RingSet::Detached &d, int waited);
 	std::unique_ptr<RingSource> source_;
 	std::vector<vox::IVec3s> committed_;
 	double last_update_ms_ = 0.0;

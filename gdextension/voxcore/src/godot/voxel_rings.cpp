@@ -81,6 +81,12 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	if (sim_sectors_ > 0) {
 		sim_ = std::make_unique<vox::SimRegion>(set_->generator(), sim_sectors_, 32, std::max(2, threads / 2));
 	}
+	// Island detection runs on workers (B8) and reads the region where it can. (set_ goes first in
+	// create() and the destructor: its workers stop before the region they read.)
+	vox::SimRegion *region = sim_.get();
+	set_->set_region_fetch([region](const vox::IVec3s &sct, size_t need, vox::SectorOccupancy &o) {
+		return region != nullptr && region->get_current(sct, need, o);
+	});
 	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
@@ -183,7 +189,12 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	edit_apply_ms_last_ = set_->edits_queued() > 0 ? set_->apply_pending(EDIT_FRAME_MS) : 0.0;
 	run_detach();
 	if (set_->far_islands_pending() > 0) {
+		const auto i0 = std::chrono::steady_clock::now();
+		const size_t had = detached_.size();
 		set_->take_far_islands(detached_);
+		if (detached_.size() > had) {
+			island_ms_last_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - i0).count();
+		}
 	}
 	if (sim_) {
 		// After this frame's ops (edits, islands), so it never serves a sector an op has touched.
@@ -617,11 +628,9 @@ void VoxelRings::run_detach() {
 		if (!islands_enabled_) {
 			continue;
 		}
-		if (set_->op_in_ring0(op)) {
-			island_ms_last_ = set_->detach_islands(op, detached_);
-		} else {
-			set_->detach_islands_far(op);  // past ring 0: on a worker, from the generator and the log
-		}
+		// On a worker (B8: the main thread no longer spends 2-5 ms a cut): sectors from the simulation
+		// region, else from the generator and the log; taken by take_far_islands a frame or so later.
+		set_->detach_islands_far(op);
 	}
 }
 
@@ -667,7 +676,9 @@ Dictionary VoxelRings::get_island_stats() const {
 	d["sectors_read"] = int64_t(r.sectors_read);
 	d["fill_ms"] = r.ms;
 	d["fetch_ms"] = r.fetch_ms;
-	d["ms"] = island_ms_last_;  // the whole detach: fill, values, mask ops
+	d["ms"] = island_ms_last_;  // main thread: taking the worker's pieces (mask ops)
+	d["sectors_from_region"] = int64_t(set_->detect_sectors_from_region());
+	d["sectors_generated"] = int64_t(set_->detect_sectors_generated());
 	d["mask_words"] = int64_t(set_->edits().mask_words());
 	return d;
 }
@@ -867,6 +878,11 @@ int VoxelRings::debug_sim_mismatch(Vector3i sector) const {
 		n += std::popcount(a->rows[i] ^ b->rows[i]);
 	}
 	return n;
+}
+
+VoxelRings::~VoxelRings() {
+	set_.reset();  // its workers may read the region
+	sim_.reset();
 }
 
 } // namespace godot
