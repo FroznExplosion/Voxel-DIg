@@ -18,7 +18,7 @@ func _run() -> void:
 		if n == 20000:
 			# The mean (a single maximum is the OS's: preemption while another program runs), and a
 			# ceiling the old whole-log copy (~1 ms at 20k ops) would break on every append.
-			var mean_us := float(r.append_ms_total) * 1000.0 / n
+			var mean_us: float = float(r.append_ms_total) * 1000.0 / float(n)
 			check("appending to a 20k-op log: mean under 5 us, none over 1 ms", mean_us < 5.0 and float(r.append_ms_max) < 1.0,
 					"mean %.2f us, max %.4f ms" % [mean_us, r.append_ms_max])
 			check("a lookup is at least 5x cheaper than testing every op", float(r.index_us_mean) * 5.0 < float(r.brute_us_mean),
