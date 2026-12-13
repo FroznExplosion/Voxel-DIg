@@ -166,6 +166,10 @@ public:
 	// A detection whose pieces a later op touches is run again. Main thread.
 	void take_far_islands(std::vector<Detached> &out);
 	int far_islands_pending() const { return far_pending_.load(); }
+	// Where a detection worker may read a sector instead of generating it (the simulation region,
+	// B8): true and `out` when it has the sector as of the first `ops_needed` ops. Any thread.
+	using RegionFetch = std::function<bool(const IVec3s &sector, size_t ops_needed, SectorOccupancy &out)>;
+	void set_region_fetch(RegionFetch f) { region_fetch_ = std::move(f); }
 
 	// Log compaction (Docs/BackendPlan.md B4): ops [0, n) (n = the log's size now) are turned, on a
 	// worker, into one Delta op (the voxels they changed); land_compaction puts it in the log in their
@@ -187,6 +191,9 @@ public:
 		size_t base = 0;             // the log's first live op
 	};
 	CompactionStats compaction_stats() const;
+	// Sectors island detection read from the region / generated (B8).
+	uint64_t detect_sectors_from_region() const { return fetch_region_.load(); }
+	uint64_t detect_sectors_generated() const { return fetch_generated_.load(); }
 	IslandResult last_island_result() const { return last_islands_; }
 
 private:
@@ -269,6 +276,8 @@ private:
 	};
 	std::vector<std::unique_ptr<FarDetect>> far_done_;  // under results_mutex_
 	std::atomic<int> far_pending_{ 0 };
+	RegionFetch region_fetch_;
+	std::atomic<uint64_t> fetch_region_{ 0 }, fetch_generated_{ 0 };
 	// Per ring, while its queue is not empty: sectors committed from a build since, and the log size
 	// then (the build has every op before it: queued entries of older ops are skipped).
 	std::vector<std::unordered_map<uint64_t, uint32_t>> rebuilt_;

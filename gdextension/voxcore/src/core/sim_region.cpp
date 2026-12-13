@@ -42,7 +42,9 @@ bool SimRegion::in_window(const IVec3s &s) const {
 	return started_;
 }
 
-void SimRegion::compress(const SectorOccupancy &occ, uint64_t &empty, uint64_t &full, std::vector<uint64_t> &words) {
+void SimRegion::compress(const SectorOccupancy &occ, Bits &out) {
+	uint64_t &empty = out.empty, &full = out.full;
+	std::vector<uint64_t> &words = out.words;
 	empty = full = 0;
 	words.clear();
 	uint64_t w[64];
@@ -124,7 +126,9 @@ void SimRegion::schedule(const IVec3s &cam) {
 				r.slot = slot_of(e.first);
 				r.stamp = e.second;
 				r.sector = e.first;
-				compress(*occ, r.empty, r.full, r.words);
+				auto b = std::make_shared<Bits>();
+				compress(*occ, *b);
+				r.bits = std::move(b);
 				out.push_back(std::move(r));
 			}
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -152,6 +156,7 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 		want[a] = cs[a] - dims_[a] / 2;
 		move = move || std::abs(want[a] - lo_[a]) >= 2;
 	}
+	std::unique_lock<std::mutex> dl(data_mutex_);  // slots change below (workers read them)
 	if (move) {
 		const IVec3s old = lo_;
 		const bool had = started_;
@@ -229,6 +234,7 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 		}
 	}
 	ops_seen_ = n;
+	dl.unlock();
 	for (const IVec3s &t : todo) {
 		pending_[(uint64_t(uint32_t(t[0])) << 32) | uint32_t(t[2])].push_back(t);
 	}
@@ -249,9 +255,8 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 		if (sl.stamp != r.stamp || !(sl.sector == r.sector)) {
 			continue;  // moved past, or an op came in since: a newer job is on its way
 		}
-		sl.empty = r.empty;
-		sl.full = r.full;
-		sl.words = std::move(r.words);
+		std::lock_guard<std::mutex> dl(data_mutex_);
+		sl.bits = std::move(r.bits);
 		sl.state = 2;
 		built_total_++;
 		if (sl.edited) {
@@ -267,23 +272,16 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 	}
 }
 
-bool SimRegion::get(const IVec3s &sector, SectorOccupancy &out) const {
-	if (!in_window(sector)) {
-		return false;
-	}
-	const Slot &sl = slots_[slot_of(sector)];
-	if (sl.state != 2 || !(sl.sector == sector)) {
-		return false;
-	}
+void SimRegion::decompress(const Bits &b, SectorOccupancy &out) {
 	std::fill(std::begin(out.rows), std::end(out.rows), uint64_t(0));
 	size_t at = 0;
 	for (int bi = 0; bi < 64; ++bi) {
 		const int lx = bi & 3, ly = (bi >> 2) & 3, lz = bi >> 4;
-		if ((sl.empty >> bi) & 1u) {
+		if ((b.empty >> bi) & 1u) {
 			continue;
 		}
-		const bool full = (sl.full >> bi) & 1u;
-		const uint64_t *w = full ? nullptr : sl.words.data() + at;
+		const bool full = (b.full >> bi) & 1u;
+		const uint64_t *w = full ? nullptr : b.words.data() + at;
 		if (!full) {
 			at += 64;
 		}
@@ -295,6 +293,37 @@ bool SimRegion::get(const IVec3s &sector, SectorOccupancy &out) const {
 			}
 		}
 	}
+}
+
+bool SimRegion::get(const IVec3s &sector, SectorOccupancy &out) const {
+	if (!in_window(sector)) {
+		return false;
+	}
+	const Slot &sl = slots_[slot_of(sector)];
+	if (sl.state != 2 || !(sl.sector == sector) || !sl.bits) {
+		return false;
+	}
+	decompress(*sl.bits, out);
+	return true;
+}
+
+bool SimRegion::get_current(const IVec3s &sector, size_t ops_needed, SectorOccupancy &out) const {
+	std::shared_ptr<const Bits> b;
+	{
+		std::lock_guard<std::mutex> lock(data_mutex_);
+		if (ops_seen_ < ops_needed || !in_window(sector)) {
+			return false;
+		}
+		const Slot &sl = slots_[slot_of(sector)];
+		if (sl.state != 2 || !(sl.sector == sector)) {
+			return false;
+		}
+		b = sl.bits;
+	}
+	if (!b) {
+		return false;
+	}
+	decompress(*b, out);
 	return true;
 }
 
@@ -308,22 +337,23 @@ bool SimRegion::solid(int32_t x, int32_t y, int32_t z, bool &held) const {
 		return false;
 	}
 	const Slot &sl = slots_[slot_of(s)];
-	if (sl.state != 2 || !(sl.sector == s)) {
+	if (sl.state != 2 || !(sl.sector == s) || !sl.bits) {
 		return false;
 	}
 	held = true;
+	const Bits &bb = *sl.bits;
 	const int vx = x - s[0] * SECTOR_VOX, vy = y - s[1] * SECTOR_VOX, vz = z - s[2] * SECTOR_VOX;
 	const int bi = (vx >> 4) + 4 * (vy >> 4) + 16 * (vz >> 4);
-	if ((sl.empty >> bi) & 1u) {
+	if ((bb.empty >> bi) & 1u) {
 		return false;
 	}
-	if ((sl.full >> bi) & 1u) {
+	if ((bb.full >> bi) & 1u) {
 		return true;
 	}
 	// The mixed bricks before this one.
-	const uint64_t mixed = ~(sl.empty | sl.full);
+	const uint64_t mixed = ~(bb.empty | bb.full);
 	const int rank = std::popcount(mixed & ((uint64_t(1) << bi) - 1));
-	const uint64_t *w = sl.words.data() + size_t(rank) * 64;
+	const uint64_t *w = bb.words.data() + size_t(rank) * 64;
 	const int idx = (vz & 15) * 16 + (vy & 15);
 	return ((w[idx >> 2] >> ((idx & 3) * 16 + (vx & 15))) & 1u) != 0;
 }
@@ -379,7 +409,7 @@ SimRegion::Stats SimRegion::stats() const {
 	for (const Slot &sl : slots_) {
 		st.held += sl.state == 2 ? 1u : 0u;
 		st.building += sl.state == 1 ? 1u : 0u;
-		st.heap_bytes += sl.words.capacity() * 8;
+		st.heap_bytes += sl.bits ? sl.bits->words.capacity() * 8 + sizeof(Bits) : 0;
 	}
 	st.heap_bytes += slots_.size() * sizeof(Slot);
 	st.ready = started_ && st.held == slots_.size();

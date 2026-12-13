@@ -35,6 +35,9 @@ public:
 	void update(const double cam[3], const std::shared_ptr<const EditList> &ops, double budget_ms, std::vector<IVec3s> &changed);
 	// The sector's occupancy when the region holds it, current. Main thread.
 	bool get(const IVec3s &sector, SectorOccupancy &out) const;
+	// The same from any thread (island detection on a worker, B8), when the region has seen at least
+	// the first `ops_needed` ops of the log (else a sector may not yet show one of them).
+	bool get_current(const IVec3s &sector, size_t ops_needed, SectorOccupancy &out) const;
 	// Is level-0 voxel (x, y, z) solid; false when the region does not hold it (`held` says which).
 	bool solid(int32_t x, int32_t y, int32_t z, bool &held) const;
 	// The first solid voxel along a ray inside the region (level-0 voxel units). False when it leaves
@@ -53,20 +56,25 @@ public:
 	Stats stats() const;
 
 private:
+	struct Bits {
+		uint64_t empty = 0, full = 0;  // per brick (bit = brick index lx + 4 ly + 16 lz)
+		std::vector<uint64_t> words;   // 64 per mixed brick, in brick order: rows (y, z) of 16 bits
+	};
 	struct Slot {
 		IVec3s sector;
 		uint32_t stamp = 0;     // bumped whenever its contents must be worked out again
 		uint8_t state = 0;      // 0 none, 1 building, 2 held
 		bool edited = false;    // rebuilt for an op: report it when it comes back
-		uint64_t empty = 0, full = 0;  // per brick (bit = brick index lx + 4 ly + 16 lz)
-		std::vector<uint64_t> words;   // 64 per mixed brick, in brick order: rows (y, z) of 16 bits
+		std::shared_ptr<const Bits> bits;  // never changed once made: workers may hold it
 	};
 	struct Result {
 		uint32_t slot, stamp;
 		IVec3s sector;
-		uint64_t empty, full;
-		std::vector<uint64_t> words;
+		std::shared_ptr<const Bits> bits;
 	};
+	// Slots (state, sector, bits) and ops_seen_ change on the main thread under data_mutex_; the
+	// main thread reads them without it, other threads with it (get_current).
+	mutable std::mutex data_mutex_;
 	const TerrainGen &gen_;
 	int dims_[3];
 	IVec3s lo_;                 // the window's low sector
@@ -88,7 +96,8 @@ private:
 	bool in_window(const IVec3s &s) const;
 	// Send up to COLUMNS_PER_FRAME pending columns to the workers, nearest the camera first.
 	void schedule(const IVec3s &cam);
-	static void compress(const SectorOccupancy &occ, uint64_t &empty, uint64_t &full, std::vector<uint64_t> &words);
+	static void compress(const SectorOccupancy &occ, Bits &out);
+	static void decompress(const Bits &b, SectorOccupancy &out);
 };
 
 } // namespace vox

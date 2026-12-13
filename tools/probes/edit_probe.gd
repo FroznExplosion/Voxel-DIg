@@ -81,11 +81,11 @@ func _check_ops(r: VoxelRings, label: String) -> void:
 var _cam := Vector3.ZERO  ## where _drain updates the rings from
 
 
-## Update until no sector edit is queued (no camera move): frames taken, the most and the total ms
+## Update until no sector edit is queued and no island detection (a worker, B8) is out (no camera move): frames taken, the most and the total ms
 ## spent applying them.
 func _drain(r: VoxelRings) -> Dictionary:
 	var out := {"frames": 0, "max_ms": 0.0, "total_ms": 0.0}
-	while int(r.get_frame_stats().edits_queued) > 0 and out.frames < 1000:
+	while (int(r.get_frame_stats().edits_queued) > 0 or int(r.get_frame_stats().far_islands_pending) > 0) and out.frames < 1000:
 		r.update(_cam, 0.0, 1)
 		var ms: float = r.get_frame_stats().edit_apply_ms
 		out.frames += 1
