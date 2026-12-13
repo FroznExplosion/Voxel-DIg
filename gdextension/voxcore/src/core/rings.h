@@ -39,7 +39,8 @@ constexpr int MAX_RINGS = 12;
 class JobPool {
 public:
 	static constexpr int PRIORITIES = 16;
-	explicit JobPool(int threads);
+	// lowest: the threads run below the other pools' (the simulation region yields to the rings).
+	explicit JobPool(int threads, bool lowest = false);
 	~JobPool();
 	void push(int priority, std::function<void()> job);
 	size_t pending() const;
@@ -165,6 +166,27 @@ public:
 	// A detection whose pieces a later op touches is run again. Main thread.
 	void take_far_islands(std::vector<Detached> &out);
 	int far_islands_pending() const { return far_pending_.load(); }
+
+	// Log compaction (Docs/BackendPlan.md B4): ops [0, n) (n = the log's size now) are turned, on a
+	// worker, into one Delta op (the voxels they changed); land_compaction puts it in the log in their
+	// place once no queued sector edit still needs them. `max_uints`: the most data the Delta may have
+	// (the GPU's room). False when one is already running or there is nothing new to compact.
+	bool start_compaction(size_t max_uints);
+	bool compacting() const { return compacting_.load(); }
+	// The built Delta (null while building or when none): the GPU uploads it before landing.
+	std::shared_ptr<const EditDelta> compaction_delta() const;
+	// Replace ops [0, n) with the Delta (EditLog::compact); the CPU rings >= 1 regenerate the sectors
+	// it and the ops it replaced touch (their coarse voxels follow the Delta's sampling now), the GPU
+	// rings queue them. False while a queued sector edit still uses an op below n (try next frame),
+	// or with no result yet. A build that did not fit is dropped here (true, nothing changed).
+	bool land_compaction();
+	struct CompactionStats {
+		uint64_t done = 0, failed = 0;
+		double ms_last = 0;          // the worker's build
+		uint32_t bricks_last = 0;    // bricks in the last Delta
+		size_t base = 0;             // the log's first live op
+	};
+	CompactionStats compaction_stats() const;
 	IslandResult last_island_result() const { return last_islands_; }
 
 private:
@@ -226,7 +248,17 @@ private:
 	struct PendingApply {
 		IVec3s sector;  // absolute
 		uint32_t op;    // index into the log
+		bool regen = false;  // regenerate the sector's bricks from the generator and the log (B4)
 	};
+	// Log compaction (B4).
+	struct Compaction;
+	std::unique_ptr<Compaction> compaction_;      // built, waiting to land (under results_mutex_)
+	std::atomic<bool> compacting_{ false };       // a build is running or waiting
+	size_t compact_n_ = 0;                        // the ops it replaces: [0, n)
+	uint64_t compactions_ = 0, compactions_failed_ = 0;
+	double compact_ms_last_ = 0;
+	uint32_t compact_bricks_last_ = 0;
+	void regen_in_place(Ring &r, const IVec3s &sector, const EditList &ops);
 	std::vector<std::deque<PendingApply>> apply_queue_;  // per ring, log order
 	struct FarDetect {
 		EditOp op;

@@ -150,6 +150,10 @@ constexpr uint32_t GEN_REC_UINTS = 8;
 // follow (0: none; a Mask op without words contains nothing), then the words: the op's EditMask as
 // uint pairs (low half first). Mask ops past GEN_MASK_UINTS are not sent (the CPU stops making them).
 constexpr uint32_t GEN_MASK_UINTS = 1u << 21;
+// After the mask words, two halves of GEN_DELTA_UINTS each for the log's Delta op (B4, edit_ops.h
+// EditDelta: its `gpu` uints as is). A new Delta is uploaded into the half not in use, then the ops
+// switch to it. A Delta op's head is 1 + GEN_MASK_UINTS + half * GEN_DELTA_UINTS.
+constexpr uint32_t GEN_DELTA_UINTS = 1u << 23;  // 32 MB a half
 
 struct GenLayout {
 	uint32_t first_ring = 0;   // 0: no GPU generation

@@ -3,6 +3,29 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-12: Back end B4 (log compaction) and B6 (simulation region)
+
+Details and numbers: [BackendPlan.md](BackendPlan.md) B4, B6.
+
+- **B4 Log compaction.** At 2,048 live ops a worker folds the log into one Delta op (level-0 voxels
+  that differ from the generator, per brick); it lands in place of those ops, the GPU switches to it
+  after uploading it to the spare half of a 2 x 32 MB area, the coarse rings regenerate what the old
+  ops reached. Level 0 exact. Removes the 65,536-op and mask-word limits for long sessions. Saves are
+  format 3; F8 writes them zstd-compressed. `compaction_probe` 12, `gpu_ring_probe` 49.
+- **B6 Simulation region.** 192 m of level-0 occupancy around the camera (108 MB), built on its own
+  lowest-priority workers, rebuilt where ops touch it. Collision: ring 0, then the region, then far
+  sectors; aiming walks it (0.02 ms at 70 m). Setting `sim_region` (off / 128 / 192 / 256 m).
+  `sim_probe` 8. A first try as a second ring in the render format was 364 MB and was dropped.
+- F1 shows the region (held / building / MB) and the edit log (live ops, compactions, Delta size).
+- **vsync** (on / off / adaptive) and **max_fps** (unlimited, 30-144) settings, applied by Settings for
+  every scene; F1's first line names them. The user saw frame cpu < 1 ms with CPU generation and
+  1-2 ms with GPU: that figure is the render-setup time only (GPU generation queues its passes and
+  op lists there; CPU generation runs on workers it does not count). GPU ~10 ms in both: vsync
+  lets the iGPU clock down (memory: measure uncapped). `options_probe` 9.
+- `edit_probe` check 3's ceiling is 6 ms (was 5): with every ring on the CPU one coarse sector can
+  run ~2.5 ms past the 3 ms budget (5.45 ms seen twice); in play only ring 0 sectors are applied on
+  the CPU.
+
 ## 2026-12-12: Settings: LOD rings, ring edge, fly speed
 
 - **lod_rings** (Esc menu, rebuilds): 4-8 rings (~400 m - 6.5 km). Fly gate, capped, 1000 m in 20 s

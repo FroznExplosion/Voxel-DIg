@@ -430,9 +430,7 @@ void main() {
 					const uint cnt = own ? nb : n_ops;
 					for (uint k = 0u; k < cnt; k++) {
 						const uint oi = own ? s_bops[k] : gen_oplist[ol + 1u + k];
-						if (eop_contains(oi, level, at)) {
-							v[i] = eop_apply(oi, v[i]);
-						}
+						v[i] = eop_value(oi, level, at, v[i]);
 					}
 				}
 				if (v[i] != 0u) {

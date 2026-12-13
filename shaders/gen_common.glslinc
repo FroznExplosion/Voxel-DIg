@@ -115,6 +115,7 @@ uint ring_slot(int ring, ivec3 s) {
 // (gpu_layout.h); a voxel is inside when the level-0 voxel holding its centre has its bit set.
 #define EOP_SPHERE 0
 #define EOP_MASK 2
+#define EOP_DELTA 3
 #define GEN_MAX_OPS 65536u
 #define EOP_CARVE 0
 #define EOP_FILL 1
@@ -142,6 +143,47 @@ bool eop_touches(uint i, int level, ivec3 lo, ivec3 hi) {
 	return all(lessThan(ol, hi)) && all(greaterThan(oh, lo));
 }
 
+// Delta ops (shape 3, B4: the log's head compacted): data at gen_masks[GEN_MAX_OPS + head - 1 ...]
+// in edit_ops.h EditDelta's layout. Is level-0 voxel v0 in it, and its value then.
+bool eop_delta_lookup(uint base, ivec3 v0, out uint val) {
+	val = 0u;
+	const uint n = gen_masks[base];
+	const ivec3 b = v0 >> 4;
+	const uint64_t want = (uint64_t(uint(b.x + (1 << 20)) & 0x1FFFFFu) << 42) | (uint64_t(uint(b.y + (1 << 20)) & 0x1FFFFFu) << 21) |
+			uint64_t(uint(b.z + (1 << 20)) & 0x1FFFFFu);
+	uint lo = 0u, hi = n;
+	while (lo < hi) {
+		const uint mid = (lo + hi) >> 1u;
+		const uint64_t k = uint64_t(gen_masks[base + 8u + 2u * mid]) | (uint64_t(gen_masks[base + 9u + 2u * mid]) << 32);
+		if (k < want) {
+			lo = mid + 1u;
+		} else {
+			hi = mid;
+		}
+	}
+	if (lo >= n || (uint64_t(gen_masks[base + 8u + 2u * lo]) | (uint64_t(gen_masks[base + 9u + 2u * lo]) << 32)) != want) {
+		return false;
+	}
+	const uint rec = base + 8u + 2u * n + 4u * lo;
+	const uint kind = gen_masks[rec];
+	if (kind == 0u) {
+		val = gen_masks[rec + 1u];
+		return true;
+	}
+	const uint bit = uint((v0.x & 15) + 16 * (v0.y & 15) + 256 * (v0.z & 15));
+	const uint word = gen_masks[base + gen_masks[rec + 2u] + (bit >> 5u)];
+	if (((word >> (bit & 31u)) & 1u) == 0u) {
+		return false;
+	}
+	if (kind == 2u) {
+		return true;
+	}
+	const uint idx = gen_masks[base + gen_masks[rec + 3u] + (bit >> 5u)] + uint(bitCount(word & ((1u << (bit & 31u)) - 1u)));
+	const uint vo = base + gen_masks[rec + 1u];
+	val = kind == 1u ? gen_masks[vo + idx] : gen_masks[vo + 1u + ((gen_masks[vo + 17u + (idx >> 3u)] >> ((idx & 7u) * 4u)) & 15u)];
+	return true;
+}
+
 bool eop_contains(uint i, int level, ivec3 v) {
 	const ivec4 p = gen_ops[2u * i], q = gen_ops[2u * i + 1u];
 	const int64_t s = int64_t(1) << level;
@@ -155,6 +197,11 @@ bool eop_contains(uint i, int level, ivec3 v) {
 	const i64vec3 lo = 2l * i64vec3(min(ivec3(p.z, p.w, q.x), q.yzw)), hi = 2l * i64vec3(max(ivec3(p.z, p.w, q.x), q.yzw));
 	if (!(all(greaterThanEqual(c, lo)) && all(lessThan(c, hi)))) {
 		return false;
+	}
+	if ((p.x & 255) == EOP_DELTA) {
+		const uint dh = gen_masks[i];
+		uint unused;
+		return dh != 0u && eop_delta_lookup(GEN_MAX_OPS + dh - 1u, ivec3(c >> 1l), unused);
 	}
 	if ((p.x & 255) != EOP_MASK) {
 		return true;
@@ -176,4 +223,44 @@ uint eop_apply(uint i, uint old) {
 	const ivec4 p = gen_ops[2u * i];
 	const int mode = (p.x >> 8) & 255;
 	return mode == EOP_CARVE ? 0u : (mode == EOP_FILL ? uint(p.y) : (old != 0u ? uint(p.y) : 0u));
+}
+
+// Voxel v of `level` after op i (old: before it).
+uint eop_value(uint i, int level, ivec3 v, uint old) {
+	if ((gen_ops[2u * i].x & 255) == EOP_DELTA) {
+		const ivec4 p = gen_ops[2u * i], q = gen_ops[2u * i + 1u];
+		const int64_t s = int64_t(1) << level;
+		const ivec3 v0 = ivec3(((2l * i64vec3(v) + 1l) * s) >> 1l);  // the level-0 voxel holding the centre
+		if (any(lessThan(v0, ivec3(p.z, p.w, q.x))) || any(greaterThanEqual(v0, q.yzw))) {
+			return old;
+		}
+		const uint head = gen_masks[i];
+		uint val;
+		return head != 0u && eop_delta_lookup(GEN_MAX_OPS + head - 1u, v0, val) ? val : old;
+	}
+	return eop_contains(i, level, v) ? eop_apply(i, old) : old;
+}
+
+// Where op i may place solid voxels, in voxels of `level` (the heights pass): its bounds, or for a
+// Delta the box of its solid bricks (stored in its header). Empty: lo >= hi.
+void eop_fill_bounds_at(uint i, int level, out ivec3 lo, out ivec3 hi) {
+	if ((gen_ops[2u * i].x & 255) != EOP_DELTA) {
+		eop_bounds_at(i, level, lo, hi);
+		return;
+	}
+	const uint head = gen_masks[i];
+	lo = ivec3(0);
+	hi = ivec3(0);
+	if (head == 0u) {
+		return;
+	}
+	const uint base = GEN_MAX_OPS + head - 1u;
+	const ivec3 l0 = ivec3(gen_masks[base + 1u], gen_masks[base + 2u], gen_masks[base + 3u]);
+	const ivec3 h0 = ivec3(gen_masks[base + 4u], gen_masks[base + 5u], gen_masks[base + 6u]);
+	if (any(greaterThanEqual(l0, h0))) {
+		return;
+	}
+	const int s = 1 << level;
+	lo = ivec3(tg_fdiv(l0.x, s), tg_fdiv(l0.y, s), tg_fdiv(l0.z, s));
+	hi = ivec3(tg_fdiv(h0.x - 1, s), tg_fdiv(h0.y - 1, s), tg_fdiv(h0.z - 1, s)) + ivec3(1);
 }

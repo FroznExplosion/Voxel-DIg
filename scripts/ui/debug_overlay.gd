@@ -73,7 +73,8 @@ func text() -> String:
 	var view_names: Array = Settings.DEFS[5]["options"]
 	var up_names: Array = Settings.DEFS[1]["options"]
 	var lines := [
-		"%d fps   frame cpu %.2f ms   gpu %.2f ms" % [Engine.get_frames_per_second(),
+		"%d fps (vsync %s, limit %s)   frame cpu %.2f ms (render setup; workers not counted)   gpu %.2f ms" % [Engine.get_frames_per_second(),
+				["on", "off", "adaptive"][int(Settings.get_value(&"vsync"))], Settings.DEFS.filter(func(d): return d["id"] == &"max_fps")[0]["options"][int(Settings.get_value(&"max_fps"))],
 				RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu(),
 				RenderingServer.viewport_get_measured_render_time_gpu(vp)],
 		"primary march %.2f ms   composite %.2f ms   callback cpu %.3f ms" % [r.march_gpu_ms, r.composite_gpu_ms, r.callback_cpu_ms],
@@ -99,6 +100,13 @@ func text() -> String:
 		else:
 			lines.append("terrain generation: CPU (all rings)   [F7]")
 		lines.append("ring-1 caves: %s   [F10]" % ("near the surface" if scene.world.ring1_caves else "off"))
+		var sim: Dictionary = scene.world.get_sim_stats()
+		if not sim.is_empty():
+			lines.append("simulation region: %.0f m, %d of %d sectors held, %d building, %.0f MB" % [sim.metres, sim.held,
+					sim.sectors.x * sim.sectors.y * sim.sectors.z, sim.building, int(sim.heap_bytes) / 1e6])
+		var cst: Dictionary = scene.world.get_compaction_stats()
+		lines.append("edit log: %d live ops (of %d), %d compactions%s" % [cst.live_ops, cst.ops, cst.done,
+				(", Delta %.1f MB" % (int(cst.delta_uints) * 4 / 1e6)) if int(cst.delta_uints) > 0 else ""])
 	if "edit_tool" in scene and scene.edit_tool != null:
 		lines.append(scene.edit_tool.status())
 	if "player" in scene and scene.player != null:

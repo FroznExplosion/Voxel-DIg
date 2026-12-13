@@ -29,12 +29,26 @@ namespace vox {
 
 // Level-0 occupancy of one sector: generator + every op in `ops` touching it. Any thread.
 void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const IVec3s &sector, SectorOccupancy &out);
+// The same with the sector column's 16 level-0 brick columns already made (a column of sectors).
+void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const IVec3s &sector, const TerrainGen::BrickColumn cols[16],
+		SectorOccupancy &out);
 
 // A level-0 voxel: generator + ops (in order). Any thread.
 Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t y, int32_t z);
 // Level-0 brick (bx, by, bz) from the generator and the log: 16^3 values (dense_index order). Much
 // cheaper per voxel than world_voxel (one height column per brick).
 void generate_brick_values(const TerrainGen &gen, const EditList *ops, int32_t bx, int32_t by, int32_t bz, Value *dense);
+
+// Log compaction (Docs/BackendPlan.md B4): one Delta op equal, at level 0, to ops [0, n) of `ops`
+// over the generator (the level-0 voxels they leave different from it, with their values). A worker
+// job. False when its data would pass `max_uints` (it is not made then).
+struct DeltaBuild {
+	EditOp op;
+	uint32_t bricks_seen = 0;   // level-0 bricks the ops touch
+	uint32_t bricks_kept = 0;   // ... that differ from the generator
+	double ms = 0;
+};
+bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t max_uints, DeltaBuild &out);
 
 // The first solid level-0 voxel along the ray (level-0 voxel units: origin, unit-length direction or
 // not, at most `max_dist` voxels). `hit` is that voxel, `before` the open one the ray came from.

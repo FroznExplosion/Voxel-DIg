@@ -82,6 +82,15 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 		for (const vox::IVec3s &s : committed_) {
 			terrain_->invalidate(s);
 		}
+		// Simulation-region sectors rebuilt for new ops: their collision too.
+		if (rings_.is_valid()) {
+			source_->sim = rings_->sim_region();
+			sim_changed_.clear();
+			rings_->take_sim_changed(sim_changed_);
+			for (const vox::IVec3s &s : sim_changed_) {
+				terrain_->invalidate(s);
+			}
+		}
 		// Far sectors new ops touched: worked out again, and their collision rebuilt.
 		if (far_) {
 			far_changed_.clear();

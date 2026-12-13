@@ -24,12 +24,12 @@ namespace vox {
 // ---------------------------------------------------------------------------------------------
 // JobPool
 
-JobPool::JobPool(int threads) {
+JobPool::JobPool(int threads, bool lowest) {
 	threads = std::max(1, threads);
 	for (int i = 0; i < threads; ++i) {
-		threads_.emplace_back([this]() {
+		threads_.emplace_back([this, lowest]() {
 #ifdef _WIN32
-			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+			SetThreadPriority(GetCurrentThread(), lowest ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
 #endif
 			for (;;) {
 				std::function<void()> job;
@@ -505,6 +505,10 @@ double RingSet::apply_pending(double budget_ms) {
 					continue;
 				}
 			}
+			if (p.regen) {
+				regen_in_place(r, p.sector, *ops);
+				continue;
+			}
 			which[0] = p.op;
 			if (apply_edits_in_place(r, p.sector, *ops, which) > 0 && track_commits_ && r.level == 0) {
 				committed_ring0_.push_back(p.sector);
@@ -833,6 +837,165 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 			m.mask = std::make_shared<EditMask>(det.shape.bits);
 			add_edit(m);
 			out.push_back(std::move(det));
+		}
+	}
+}
+
+struct RingSet::Compaction {
+	bool ok = false;
+	DeltaBuild build;
+};
+
+bool RingSet::start_compaction(size_t max_uints) {
+	const size_t n = edits_.size();
+	if (compacting_.load() || n <= edits_.base() + 1) {
+		return false;
+	}
+	compacting_ = true;
+	compact_n_ = n;
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	pool_->push(2, [this, ops, n, max_uints]() {
+		auto c = std::make_unique<Compaction>();
+		c->ok = build_delta(gen_, *ops, n, max_uints, c->build);
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		compaction_ = std::move(c);
+	});
+	return true;
+}
+
+std::shared_ptr<const EditDelta> RingSet::compaction_delta() const {
+	std::lock_guard<std::mutex> lock(results_mutex_);
+	if (!compaction_ || !compaction_->ok) {
+		return nullptr;
+	}
+	return compaction_->build.op.delta;
+}
+
+bool RingSet::land_compaction() {
+	std::unique_ptr<Compaction> c;
+	{
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		if (!compaction_) {
+			return false;
+		}
+		if (compaction_->ok) {
+			for (const auto &q : apply_queue_) {
+				if (!q.empty() && q.front().op < compact_n_) {
+					return false;  // a sector still waits for an op it replaces
+				}
+			}
+		}
+		c = std::move(compaction_);
+	}
+	compacting_ = false;
+	if (!c->ok) {
+		compactions_failed_++;
+		return true;
+	}
+	const size_t n = compact_n_;
+	const std::shared_ptr<const EditList> old_ops = edits_.snapshot();
+	edits_.compact(n, c->build.op);
+	compactions_++;
+	compact_ms_last_ = c->build.ms;
+	compact_bricks_last_ = c->build.bricks_kept;
+	const uint32_t delta_index = uint32_t(n - 1);
+	if (apply_queue_.size() < rings_.size()) {
+		apply_queue_.resize(rings_.size());
+		rebuilt_.resize(rings_.size());
+	}
+	// Rings >= 1: the sectors the replaced ops (or the Delta) reach, inside each ring's storage.
+	for (size_t ri = 1; ri < rings_.size(); ++ri) {
+		Ring &r = *rings_[ri];
+		if (!r.started) {
+			continue;
+		}
+		std::unordered_set<uint64_t> sectors;
+		std::vector<IVec3s> list;
+		auto add_box = [&](const int32_t lo[3], const int32_t hi[3]) {
+			IVec3s slo, shi;
+			for (int a = 0; a < 3; ++a) {
+				slo[a] = std::max(int32_t(lo[a] >> 6), r.storage_lo[a]);
+				shi[a] = std::min(int32_t(((hi[a] - 1) >> 6) + 1), r.storage_lo[a] + RING_SECTORS);
+				if (slo[a] >= shi[a]) {
+					return;
+				}
+			}
+			for (int32_t z = slo[2]; z < shi[2]; ++z) {
+				for (int32_t y = slo[1]; y < shi[1]; ++y) {
+					for (int32_t x = slo[0]; x < shi[0]; ++x) {
+						IVec3s sct;
+						sct[0] = x;
+						sct[1] = y;
+						sct[2] = z;
+						if (sectors.insert(sector_key(sct)).second) {
+							list.push_back(sct);
+						}
+					}
+				}
+			}
+		};
+		for (size_t i = 0; i < n && old_ops; ++i) {
+			int32_t lo[3], hi[3];
+			(*old_ops)[i].bounds_at(r.level, lo, hi);
+			if (hi[0] > lo[0] && hi[1] > lo[1] && hi[2] > lo[2]) {
+				add_box(lo, hi);
+			}
+		}
+		for (const IVec3s &sct : list) {
+			if (r.level >= gpu_from_) {
+				const GpuSectorJob j{ r.level, sct[0], sct[1], sct[2], r.storage_lo[1], true };
+				if (gpu_edit_pending_.insert(gpu_sector_key(j)).second) {
+					gpu_queue_.push_back(j);
+				}
+			} else {
+				PendingApply p;
+				p.sector = sct;
+				p.op = delta_index;
+				p.regen = true;
+				apply_queue_[ri].push_back(p);
+			}
+		}
+	}
+	return true;
+}
+
+RingSet::CompactionStats RingSet::compaction_stats() const {
+	CompactionStats st;
+	st.done = compactions_;
+	st.failed = compactions_failed_;
+	st.ms_last = compact_ms_last_;
+	st.bricks_last = compact_bricks_last_;
+	st.base = edits_.base();
+	return st;
+}
+
+void RingSet::regen_in_place(Ring &r, const IVec3s &sector, const EditList &ops) {
+	const uint32_t slot = ring_slot(sector[0], sector[1], sector[2]);
+	Value dense[BRICK_VOXELS];
+	std::vector<uint32_t> which;
+	for (int lz = 0; lz < 4; ++lz) {
+		for (int lx = 0; lx < 4; ++lx) {
+			TerrainGen::BrickColumn col;
+			gen_.brick_column(r.level, sector[0] * 4 + lx, sector[2] * 4 + lz, col);
+			for (int ly = 0; ly < 4; ++ly) {
+				const int bi = lx + 4 * ly + 16 * lz;
+				const int32_t by = sector[1] * 4 + ly;
+				const int32_t origin[3] = { (sector[0] * 4 + lx) * BRICK_VOX, by * BRICK_VOX, (sector[2] * 4 + lz) * BRICK_VOX };
+				const int32_t hi[3] = { origin[0] + BRICK_VOX, origin[1] + BRICK_VOX, origin[2] + BRICK_VOX };
+				which.clear();
+				ops.touching(0, r.level, origin, hi, which);
+				Value u = 0;
+				const NodeKind k = gen_.classify_brick(col, by, u);
+				if (k == NodeKind::Mixed) {
+					gen_.fill_brick(col, by, dense);
+				} else {
+					std::fill(dense, dense + BRICK_VOXELS, k == NodeKind::Uniform ? u : Value(0));
+				}
+				if (!which.empty()) {
+					apply_ops_brick(ops, which, r.level, origin, dense);
+				}
+				r.world->write_brick(slot, bi, dense);
+			}
 		}
 	}
 }

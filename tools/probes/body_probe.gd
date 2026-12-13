@@ -155,6 +155,12 @@ func _run() -> void:
 	st = phys.get_body_stats()
 	check("the resting body is written back into the world", settled_at >= 0 and phys.get_bodies().is_empty(),
 			"settled after %d frames, %d bodies left; voxelized %d voxels in %.2f ms on a worker" % [settled_at, phys.get_bodies().size(), st.settled_voxels_last, st.settle_ms_last])
+	# The write-back ops are applied to the rings within a per-frame budget (BackendPlan B1).
+	for f in 120:
+		_frame(cam)
+		if int(rings.get_frame_stats().edits_queued) == 0:
+			break
+		await process_frame
 	var after := _count(lo, hi, rock)
 	var gained := after - before
 	check("ring 0 gains the body's voxels where it lay", absi(gained - voxels) <= voxels / 50,

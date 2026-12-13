@@ -3,6 +3,7 @@
 
 #include "core/gpu_packer.h"
 #include "core/rings.h"
+#include "core/sim_region.h"
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
@@ -35,6 +36,16 @@ public:
 	void set_gpu_from_ring(int r) { gpu_from_ring_ = r; }
 	// Ring 1 caves (tunnels in the top 5 m): true by default. Before create(); the renderer compiles
 	// its generation passes to match.
+	// The simulation region's width in sectors (B6; 0: none; 60 = 192 m). Before create().
+	void set_sim_sectors(int n) { sim_sectors_ = n; }
+	int get_sim_sectors() const { return sim_sectors_; }
+	Dictionary get_sim_stats() const;
+	int debug_sim_mismatch(Vector3i sector) const;
+	const vox::SimRegion *sim_region() const { return sim_.get(); }
+	void take_sim_changed(std::vector<vox::IVec3s> &out) {
+		out.insert(out.end(), sim_changed_.begin(), sim_changed_.end());
+		sim_changed_.clear();
+	}
 	void set_ring1_caves(bool on) { ring1_caves_ = on; }
 	bool get_ring1_caves() const { return ring1_caves_; }
 	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 1 : 0); }
@@ -69,7 +80,10 @@ public:
 	// the ring's render window), and that window ([lo, hi) in absolute sector coords).
 	int debug_voxel(int ring, Vector3i p) const;
 	Dictionary debug_window(int ring) const;
-	bool is_settled() const;  // no jobs, no waiting builds, nothing dirty, every ring's window full
+	bool is_settled() const;
+	// Compact the edit log now (B4; normally when COMPACT_OPS live ops pile up). For probes.
+	void compact_now() { force_compact_ = true; }
+	Dictionary get_compaction_stats() const;  // no jobs, no waiting builds, nothing dirty, every ring's window full
 
 	// Terrain edits (Docs/EditPlan.md). Positions in metres; `mode` 0 carve, 1 fill, 2 paint; `value`
 	// a voxel value (make_value). Applied to the CPU rings now, to later generation always. Returns
@@ -123,6 +137,10 @@ private:
 	int seed_ = 0;
 	int gpu_from_ring_ = 0;
 	bool ring1_caves_ = true;
+	int sim_sectors_ = 0;
+	std::unique_ptr<vox::SimRegion> sim_;
+	std::vector<vox::IVec3s> sim_changed_;
+	static constexpr double SIM_COMMIT_MS = 1.0;
 	int gpu_sectors_per_frame_ = 256;
 	std::atomic<float> gpu_gen_ms_{ 0.0f };
 	double gpu_budget_sectors_ = 128.0;  // under mutex_
@@ -143,6 +161,18 @@ private:
 	double edit_apply_ms_last_ = 0.0;
 	size_t ops_uploaded_ = 0;  // edit ops already sent to BUF_GEN_OPS
 	size_t mask_uints_uploaded_ = 0;  // words of Mask ops in BUF_GEN_MASKS
+	// Log compaction on the GPU (B4): op i of the log is GPU op i - gpu_base_; the Delta at gpu_base_
+	// reads half delta_half_ of the delta area. A new Delta is uploaded into the other half
+	// (delta_sent_ uints so far) before the log switches to it.
+	size_t gpu_base_ = 0;
+	int delta_half_ = 0;
+	std::shared_ptr<const vox::EditDelta> delta_sending_;
+	size_t delta_sent_ = 0;
+	std::shared_ptr<const vox::EditDelta> delta_on_gpu_;  // the Delta whose data is in half delta_half_
+	bool force_compact_ = false;
+	void step_compaction(vox::UploadBatch &batch);
+	static constexpr size_t COMPACT_OPS = 2048;          // live ops past the base that start a compaction
+	static constexpr size_t DELTA_BYTES_PER_FRAME = 4u << 20;
 	mutable std::mutex mutex_;
 	std::deque<vox::UploadBatch> pending_;
 	uint64_t generation_ = 1;
