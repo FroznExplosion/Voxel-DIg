@@ -39,7 +39,8 @@ constexpr int MAX_RINGS = 12;
 class JobPool {
 public:
 	static constexpr int PRIORITIES = 16;
-	explicit JobPool(int threads);
+	// lowest: the threads run below the other pools' (the simulation region yields to the rings).
+	explicit JobPool(int threads, bool lowest = false);
 	~JobPool();
 	void push(int priority, std::function<void()> job);
 	size_t pending() const;

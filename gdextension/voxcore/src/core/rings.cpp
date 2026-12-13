@@ -24,12 +24,12 @@ namespace vox {
 // ---------------------------------------------------------------------------------------------
 // JobPool
 
-JobPool::JobPool(int threads) {
+JobPool::JobPool(int threads, bool lowest) {
 	threads = std::max(1, threads);
 	for (int i = 0; i < threads; ++i) {
-		threads_.emplace_back([this]() {
+		threads_.emplace_back([this, lowest]() {
 #ifdef _WIN32
-			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+			SetThreadPriority(GetCurrentThread(), lowest ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
 #endif
 			for (;;) {
 				std::function<void()> job;

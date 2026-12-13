@@ -3,6 +3,7 @@
 
 #include "core/gpu_packer.h"
 #include "core/rings.h"
+#include "core/sim_region.h"
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
@@ -35,6 +36,16 @@ public:
 	void set_gpu_from_ring(int r) { gpu_from_ring_ = r; }
 	// Ring 1 caves (tunnels in the top 5 m): true by default. Before create(); the renderer compiles
 	// its generation passes to match.
+	// The simulation region's width in sectors (B6; 0: none; 60 = 192 m). Before create().
+	void set_sim_sectors(int n) { sim_sectors_ = n; }
+	int get_sim_sectors() const { return sim_sectors_; }
+	Dictionary get_sim_stats() const;
+	int debug_sim_mismatch(Vector3i sector) const;
+	const vox::SimRegion *sim_region() const { return sim_.get(); }
+	void take_sim_changed(std::vector<vox::IVec3s> &out) {
+		out.insert(out.end(), sim_changed_.begin(), sim_changed_.end());
+		sim_changed_.clear();
+	}
 	void set_ring1_caves(bool on) { ring1_caves_ = on; }
 	bool get_ring1_caves() const { return ring1_caves_; }
 	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 1 : 0); }
@@ -126,6 +137,10 @@ private:
 	int seed_ = 0;
 	int gpu_from_ring_ = 0;
 	bool ring1_caves_ = true;
+	int sim_sectors_ = 0;
+	std::unique_ptr<vox::SimRegion> sim_;
+	std::vector<vox::IVec3s> sim_changed_;
+	static constexpr double SIM_COMMIT_MS = 1.0;
 	int gpu_sectors_per_frame_ = 256;
 	std::atomic<float> gpu_gen_ms_{ 0.0f };
 	double gpu_budget_sectors_ = 128.0;  // under mutex_

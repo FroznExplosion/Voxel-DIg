@@ -55,6 +55,11 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_far_mismatch", "sector"), &VoxelRings::debug_far_mismatch);
 	ClassDB::bind_method(D_METHOD("save_edits"), &VoxelRings::save_edits);
 	ClassDB::bind_method(D_METHOD("load_edits", "data"), &VoxelRings::load_edits);
+	ClassDB::bind_method(D_METHOD("set_sim_sectors", "sectors"), &VoxelRings::set_sim_sectors);
+	ClassDB::bind_method(D_METHOD("get_sim_sectors"), &VoxelRings::get_sim_sectors);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "sim_sectors"), "set_sim_sectors", "get_sim_sectors");
+	ClassDB::bind_method(D_METHOD("get_sim_stats"), &VoxelRings::get_sim_stats);
+	ClassDB::bind_method(D_METHOD("debug_sim_mismatch", "sector"), &VoxelRings::debug_sim_mismatch);
 	ClassDB::bind_method(D_METHOD("compact_now"), &VoxelRings::compact_now);
 	ClassDB::bind_method(D_METHOD("get_compaction_stats"), &VoxelRings::get_compaction_stats);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "gpu_from_ring"), "set_gpu_from_ring", "get_gpu_from_ring");
@@ -70,7 +75,12 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	}
 	set_.reset();
 	const int gpu_from = gpu_from_ring_ > 0 && gpu_from_ring_ < std::clamp(rings, 1, vox::MAX_RINGS) ? gpu_from_ring_ : vox::MAX_RINGS;
+	sim_.reset();
+	sim_changed_.clear();
 	set_ = std::make_unique<vox::RingSet>(rings, uint32_t(seed), threads, gpu_from);
+	if (sim_sectors_ > 0) {
+		sim_ = std::make_unique<vox::SimRegion>(set_->generator(), sim_sectors_, 32, std::max(2, threads / 2));
+	}
 	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
@@ -174,6 +184,11 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	run_detach();
 	if (set_->far_islands_pending() > 0) {
 		set_->take_far_islands(detached_);
+	}
+	if (sim_) {
+		// After this frame's ops (edits, islands), so it never serves a sector an op has touched.
+		const double c[3] = { double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs };
+		sim_->update(c, set_->edits().snapshot(), SIM_COMMIT_MS, sim_changed_);
 	}
 	last_committed_ = set_->poll(commit_ms);
 	const auto t1 = std::chrono::steady_clock::now();
@@ -673,8 +688,11 @@ Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 	int32_t hit[3], before[3];
 	bool far = false;
 	const auto t0 = std::chrono::steady_clock::now();
-	if (!set_->raycast(o, v, double(max_dist) / vs, hit, before)) {
-		// Past ring 0 (or nothing in it): the generator and the edit log (core/far_terrain).
+	bool in_sim = false;
+	double sim_left = 0.0;
+	if (!set_->raycast(o, v, double(max_dist) / vs, hit, before) &&
+			!(sim_ && (in_sim = sim_->raycast(o, v, double(max_dist) / vs, hit, before, sim_left)))) {
+		// Past ring 0 and the simulation region: the generator and the edit log (core/far_terrain).
 		const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
 		if (!vox::far_raycast(set_->generator(), ops.get(), o, v, double(max_dist) / vs, hit, before)) {
 			return d;
@@ -682,6 +700,7 @@ Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 		far = true;
 	}
 	d["far"] = far;
+	d["sim"] = in_sim;
 	d["ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	d["hit"] = Vector3i(hit[0], hit[1], hit[2]);
 	d["before"] = Vector3i(before[0], before[1], before[2]);
@@ -809,6 +828,42 @@ Dictionary VoxelRings::get_compaction_stats() const {
 	d["delta_uints"] = int64_t(delta_on_gpu_ ? delta_on_gpu_->gpu.size() : 0);
 	d["mask_words"] = int64_t(set_->edits().mask_words());
 	return d;
+}
+
+Dictionary VoxelRings::get_sim_stats() const {
+	Dictionary d;
+	if (!sim_) {
+		return d;
+	}
+	const vox::SimRegion::Stats st = sim_->stats();
+	d["sectors"] = Vector3i(st.sectors[0], st.sectors[1], st.sectors[2]);
+	d["metres"] = double(st.sectors[0]) * vox::SECTOR_VOX * vox::VOXEL_SIZE_M;
+	d["held"] = int64_t(st.held);
+	d["building"] = int64_t(st.building);
+	d["ready"] = st.ready;
+	d["heap_bytes"] = int64_t(st.heap_bytes);
+	d["built_total"] = int64_t(st.built_total);
+	d["build_ms_last"] = st.build_ms_last;
+	return d;
+}
+
+int VoxelRings::debug_sim_mismatch(Vector3i sector) const {
+	if (!sim_ || !set_) {
+		return -1;
+	}
+	const vox::IVec3s s = { sector.x, sector.y, sector.z };
+	auto a = std::make_unique<vox::SectorOccupancy>();
+	auto b = std::make_unique<vox::SectorOccupancy>();
+	if (!sim_->get(s, *a)) {
+		return -1;
+	}
+	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+	vox::generate_sector_occupancy(set_->generator(), ops.get(), s, *b);
+	int n = 0;
+	for (int i = 0; i < vox::OCC_ROWS; ++i) {
+		n += std::popcount(a->rows[i] ^ b->rows[i]);
+	}
+	return n;
 }
 
 } // namespace godot

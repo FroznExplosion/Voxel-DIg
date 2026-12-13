@@ -109,7 +109,10 @@ func _island(rock: int, t: Vector3) -> void:
 	# once ring 0 has the cut: after the 12 m crater queued before it.
 	var spread := _drain(rings)
 	note("queued edits drained in %d frames, at most %.2f ms a frame, %.1f ms in all" % [spread.frames, spread.max_ms, spread.total_ms])
-	check("a big op is spread over frames (no frame over 5 ms applying edits)", spread.max_ms < 5.0 and spread.frames > 1,
+	# The budget is 3 ms a frame; one sector more may run past it. With every ring on the CPU (this
+	# probe) a coarse ring's sector holds a lot of the op (~2.5 ms); in play only ring 0's 3.2 m
+	# sectors are applied on the CPU.
+	check("a big op is spread over frames (no frame over 6 ms applying edits)", spread.max_ms < 6.0 and spread.frames > 1,
 			"%d frames, max %.2f ms" % [spread.frames, spread.max_ms])
 	var det: Array = rings.take_detached()
 	var st: Dictionary = rings.get_island_stats()

@@ -32,6 +32,8 @@ const DEFS := [
 		"doc": "Caves in LOD ring 1 (25-50 m away): tunnels in the top 5 m, so entrances show from afar. Ring 0 always has every cave. Switching rebuilds the rings."},
 	{"id": &"lod_rings", "default": 4, "options": ["4 rings (~400 m)", "5 rings (~800 m)", "6 rings (~1.6 km)", "7 rings (~3.3 km)", "8 rings (~6.5 km)"],
 		"doc": "How far the terrain reaches: each LOD ring doubles the distance. Fewer rings: less GPU memory (5 rings 168 MB vs 250 MB) and shorter rays (march 4.5 vs 6.0 ms); streaming barely changes (the near rings do most of it). Switching rebuilds the rings."},
+	{"id": &"sim_region", "default": 2, "options": ["Off", "128 m", "192 m", "256 m"],
+		"doc": "Full-detail terrain kept on the CPU around you (collision, aiming, later water): past it bodies and aiming wake sectors on demand. Bigger: more memory (192 m ~110 MB) and worker time. Switching rebuilds the rings."},
 	{"id": &"ring_edge", "default": 0, "options": ["Hard", "Dithered"],
 		"doc": "Where one LOD ring meets the next: a hard edge, or pixels switching a sector early or late (blended by TAA; softer, a little fuzzy)."},
 	{"id": &"fly_max_speed", "default": 300.0, "min": 50.0, "max": 1000.0, "step": 10.0, "slider": true,

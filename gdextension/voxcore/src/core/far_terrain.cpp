@@ -13,6 +13,17 @@
 namespace vox {
 
 void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const IVec3s &sector, SectorOccupancy &out) {
+	TerrainGen::BrickColumn cols[16];
+	for (int lz = 0; lz < 4; ++lz) {
+		for (int lx = 0; lx < 4; ++lx) {
+			gen.brick_column(0, sector[0] * 4 + lx, sector[2] * 4 + lz, cols[lz * 4 + lx]);
+		}
+	}
+	generate_sector_occupancy(gen, ops, sector, cols, out);
+}
+
+void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const IVec3s &sector, const TerrainGen::BrickColumn cols[16],
+		SectorOccupancy &out) {
 	std::fill(std::begin(out.rows), std::end(out.rows), uint64_t(0));
 	const int32_t lo[3] = { sector[0] * SECTOR_VOX, sector[1] * SECTOR_VOX, sector[2] * SECTOR_VOX };
 	const int32_t hi[3] = { lo[0] + SECTOR_VOX, lo[1] + SECTOR_VOX, lo[2] + SECTOR_VOX };
@@ -20,13 +31,9 @@ void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const
 	if (ops) {
 		ops_touching(*ops, 0, 0, lo, hi, which);
 	}
-	TerrainGen::BrickColumn cols[16];
 	int32_t hmax = INT32_MIN;
-	for (int lz = 0; lz < 4; ++lz) {
-		for (int lx = 0; lx < 4; ++lx) {
-			gen.brick_column(0, sector[0] * 4 + lx, sector[2] * 4 + lz, cols[lz * 4 + lx]);
-			hmax = std::max(hmax, cols[lz * 4 + lx].hmax);
-		}
+	for (int i = 0; i < 16; ++i) {
+		hmax = std::max(hmax, cols[i].hmax);
 	}
 	if (lo[1] > hmax && which.empty()) {
 		return;  // above the ground, nothing edited: empty

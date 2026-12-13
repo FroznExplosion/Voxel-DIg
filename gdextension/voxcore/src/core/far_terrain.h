@@ -29,6 +29,9 @@ namespace vox {
 
 // Level-0 occupancy of one sector: generator + every op in `ops` touching it. Any thread.
 void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const IVec3s &sector, SectorOccupancy &out);
+// The same with the sector column's 16 level-0 brick columns already made (a column of sectors).
+void generate_sector_occupancy(const TerrainGen &gen, const EditList *ops, const IVec3s &sector, const TerrainGen::BrickColumn cols[16],
+		SectorOccupancy &out);
 
 // A level-0 voxel: generator + ops (in order). Any thread.
 Value world_voxel(const TerrainGen &gen, const EditList *ops, int32_t x, int32_t y, int32_t z);

@@ -19,6 +19,7 @@ extends Node3D
 ## the setting while running rebuilds the rings, the collision and the player's hold on them.
 
 const RINGS := 8  ## the most (setting lod_rings: 4 + its value)
+const SIM_SECTORS := [0, 40, 60, 80]  ## setting sim_region: sectors across (3.2 m each)
 const MARCH_FLAG_RING_DITHER := 1  ## voxel_rings_march.glsl: per-pixel ring switch (R17)
 const SEED := 7
 ## Main-thread budgets per frame (D6): ms of sector commits, bytes of uploads. Larger while loading.
@@ -36,7 +37,7 @@ const GPU_SECTORS_LOADING := 2048
 @onready var sun: DirectionalLight3D = $Sun
 
 ## The settings _on_setting applies here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"ring_edge", &"islands", &"fly_max_speed"]
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed"]
 
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
@@ -126,6 +127,7 @@ func _create_world(gpu: bool, edits_in: Variant = null) -> void:
 	world.ring1_caves = int(Settings.get_value(&"ring1_caves")) == 1
 	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING
 	world.gpu_gen_ms = 0.0
+	world.sim_sectors = SIM_SECTORS[int(Settings.get_value(&"sim_region"))]
 	world.create(ring_count(), SEED, 0)
 	world.islands_enabled = int(Settings.get_value(&"islands")) == 1
 	if edits.size() > 0:
@@ -154,7 +156,7 @@ func ring_count() -> int:
 
 ## The lod_rings setting changed: rebuild with that many rings, keep the player's place.
 func _rebuild_for_rings() -> void:
-	if world == null or world.get_ring_count() == ring_count():
+	if world == null or (world.get_ring_count() == ring_count() and world.sim_sectors == SIM_SECTORS[int(Settings.get_value(&"sim_region"))]):
 		return
 	var feet: Vector3 = physics.get_player_position() if player.walking else camera.global_position - Vector3(0, physics.get_player_eye_height(), 0)
 	_t0 = Time.get_ticks_msec()
@@ -220,7 +222,7 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			_switch_generation(_gen_is_gpu(value))
 		&"ring1_caves":
 			_rebuild_for_caves(int(value) == 1)
-		&"lod_rings":
+		&"lod_rings", &"sim_region":
 			_rebuild_for_rings()
 		&"ring_edge":
 			renderer.set_march_flags(MARCH_FLAG_RING_DITHER if int(value) == 1 else 0)

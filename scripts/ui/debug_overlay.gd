@@ -99,6 +99,13 @@ func text() -> String:
 		else:
 			lines.append("terrain generation: CPU (all rings)   [F7]")
 		lines.append("ring-1 caves: %s   [F10]" % ("near the surface" if scene.world.ring1_caves else "off"))
+		var sim: Dictionary = scene.world.get_sim_stats()
+		if not sim.is_empty():
+			lines.append("simulation region: %.0f m, %d of %d sectors held, %d building, %.0f MB" % [sim.metres, sim.held,
+					sim.sectors.x * sim.sectors.y * sim.sectors.z, sim.building, int(sim.heap_bytes) / 1e6])
+		var cst: Dictionary = scene.world.get_compaction_stats()
+		lines.append("edit log: %d live ops (of %d), %d compactions%s" % [cst.live_ops, cst.ops, cst.done,
+				(", Delta %.1f MB" % (int(cst.delta_uints) * 4 / 1e6)) if int(cst.delta_uints) > 0 else ""])
 	if "edit_tool" in scene and scene.edit_tool != null:
 		lines.append(scene.edit_tool.status())
 	if "player" in scene and scene.player != null:

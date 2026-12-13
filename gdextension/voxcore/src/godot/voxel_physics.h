@@ -75,15 +75,18 @@ private:
 	struct RingSource final : vox::OccupancySource {
 		vox::RingSet *set = nullptr;
 		vox::FarSectors *far = nullptr;
+		const vox::SimRegion *sim = nullptr;
 		bool occupancy(const vox::IVec3s &sector, vox::SectorOccupancy &out) const override {
 			if (set == nullptr) {
 				return false;
 			}
-			return set->sector_occupancy(0, sector, out) || (far != nullptr && far->get(sector, out));
+			// Ring 0, the simulation region (B6), then far sectors woken on a worker.
+			return set->sector_occupancy(0, sector, out) || (sim != nullptr && sim->get(sector, out)) || (far != nullptr && far->get(sector, out));
 		}
 	};
 	std::unique_ptr<vox::FarSectors> far_;
 	std::vector<vox::IVec3s> far_changed_;
+	std::vector<vox::IVec3s> sim_changed_;
 	Ref<VoxelRings> rings_;
 	std::unique_ptr<vox::PhysicsWorld> world_;
 	std::unique_ptr<vox::TerrainCollision> terrain_;
