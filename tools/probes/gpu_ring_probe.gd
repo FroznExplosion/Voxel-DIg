@@ -116,8 +116,14 @@ func _edits(p: Vector3) -> void:
 	rings.islands_enabled = true
 	rings.edit_box(t + Vector3(-0.75, -2.0, -0.75), t + Vector3(0.75, 9.0, 0.75), 1, rock)
 	rings.edit_box(t + Vector3(-1.0, 3.0, -1.0), t + Vector3(1.0, 3.5, 1.0), 0, 0)
-	rings.islands_enabled = false
+	# The cut is applied within a per-frame budget (BackendPlan B1); islands are looked for after.
 	var det: Array = rings.take_detached()
+	for i in 120:
+		if det.size() > 0:
+			break
+		await _frames(p, 1)
+		det.append_array(rings.take_detached())
+	rings.islands_enabled = false
 	check("edits: the cut tower's top comes loose (one island of 99,000 voxels)", det.size() == 1 and det[0].voxels == 99000,
 			"%d islands%s" % [det.size(), (", %d voxels" % det[0].voxels) if det.size() > 0 else ""])
 	ops.append([t + Vector3(0.0, 3.5, 0.0), 6.0])

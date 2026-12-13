@@ -11,9 +11,9 @@ PerfAndVisuals V21) are deferred, not dropped.
 | B1 | **Big edits spread over frames** | A 12 m crater cost ~156 ms in one frame with every ring on the CPU; the edit tool capped radii at 4 m near the player because of it | **Done** 2026-12-12 |
 | B2 | **The edit log without copies, with an index** | Every op copied the whole log (O(n) per op); every sector build and GPU sector job tested every op. Both grow with a session | **Done** 2026-12-12 |
 | B3 | **Pieces cut loose past ring 0** | Island detection read ring 0 only: digging a far mountain never dropped anything | **Done** 2026-12-12 |
-| B4 | **Log compaction ("baking")** | The GPU holds at most 65,536 ops and 2M mask words; past that far rings miss ops and islands stop. A sector job's op list is capped too (GEN_OPLIST_MAX). Plan: per-sector voxel deltas replace old ops in regions the log covers densely (CPU: sector delta store; GPU: a delta pool the generator overlays), and the ops they replace leave the GPU list | Next |
-| B5 | **Per-voxel deltas as an op kind** | Settled debris and single-voxel paint are written back as Mask ops today (a box of bits per piece); B4's delta store makes them cheap | With B4 |
-| B6 | **Simulation region 192 m** (D15) | Ring 0 (51 m) is the only full-detail CPU data; physics, islands and editing use far sectors past it, generated on demand. A larger CPU region (or a bigger far-sector cache) for water and machines | After B4 |
+| B4 | **Log compaction** | The GPU holds at most 65,536 ops and 2M mask words; past that far rings miss ops and islands stop. Every op also costs every sector it touches, forever | **Done** 2026-12-12 |
+| B5 | **Per-voxel deltas as an op kind** | Settled debris and single-voxel paint are written back as Mask ops (a box of bits per piece) | **Mostly by B4**: they are folded into the Delta at the next compaction. A direct op kind only if many small writes between compactions cost too much |
+| B6 | **Simulation region 192 m** (D15) | Ring 0 (51 m) was the only full-detail CPU data; past it everything was generated on demand | **Done** 2026-12-12 (occupancy; values stay generated on demand) |
 | B7 | **Debris as particles** (S2, S5) | Specks (voxels left touching at an edge) become bodies; 32 bodies at most, the oldest dropped with their voxels lost | Before P3b |
 | B8 | **Island detection and detach off the main thread near the player** | 2-5 ms on the main thread for a tower (far ones already run on a worker) | With B7 |
 
@@ -47,3 +47,42 @@ as far collision does) and reads the pieces' values brick by brick. The main thr
 next frame: each piece leaves the world as a Mask carve op and becomes a body (landing on woken far
 sectors). If a later op touched a piece meanwhile, the detection runs again. `far_probe` 10: a tower
 cut 600 m away becomes one body of exactly its 99,000 voxels 22 ms later and lands on its stump.
+
+## B4: log compaction (done)
+
+When 2,048 live ops pile up (or Mask words or the GPU's op room run low), a worker turns the whole
+log so far into one **Delta** op (`EditShape::Delta`, `core/edit_ops.h` EditDelta): every level-0
+voxel the ops left different from the generator, per 16^3 brick: one value for the whole brick,
+carved bits (512 B), or bits plus a 16-value palette and 4-bit indices, or bits plus values. Its
+data is one array of uints the GPU reads as is (`gen_common.glslinc` eop_delta_lookup: a binary
+search over sorted brick keys). Landing (main thread, once no queued sector edit needs the old ops):
+the Delta takes the last replaced op's index, the others become empty ops; indices never move, so
+queues, builds and snapshots in flight stay valid. The GPU sees ops from the Delta on (a moving
+base); a new Delta is uploaded into the spare half of the delta area (2 x 32 MB in BUF_GEN_MASKS)
+a few MB a frame before the switch. Level 0 is exact; a coarser voxel follows the Delta through the
+level-0 voxel holding its centre (as Mask ops), so the coarse rings regenerate what the replaced ops
+reached (CPU rings in place within the edit budget, GPU rings as edit jobs). Saves are format 3 and
+F8 writes them zstd-compressed.
+
+`compaction_probe` 12: 813 ops (400 craters, fills and paints, 411 islands) into 5,070 bricks in
+352 ms on a worker; level 0 identical on 80,400 sampled voxels; every ring equal to generator + ops;
+a Delta over a Delta; save and load (5.8 MB uncompressed). `gpu_ring_probe` 49: the GPU rings equal
+generator + ops after a compaction and after new ops on top.
+
+## B6: the simulation region (done)
+
+`core/sim_region` keeps level-0 **occupancy** (solid or not) of 60 x 32 x 60 sectors (192 x 102 x
+192 m) around the camera: per brick empty, full or 512 bytes of bits, 108 MB. Its own workers (half
+the ring pool's count, lowest priority) work sectors out from the generator and the log, nearest
+columns first; a sector an op touches is worked out again from the new log and not served until
+then. Collision reads ring 0, then the region, then far sectors; the edit ray walks the region before
+the far walk (70 m: 0.02 ms). Values (colours) are not kept: island pieces past ring 0 read them from
+the generator and the log on a worker (B3). Setting `sim_region`: off, 128, 192 (default), 256 m.
+
+A first version made the region a second level-0 ring in RingSet's own format: exact, but 364 MB
+(a byte per solid voxel). The design's 90 MB (SystemDesign 2.2) needs bits only.
+
+`sim_probe` 8: built in 4.4 s at the start (headless, no other load); exact against generator + ops
+on 331 sampled sectors (293 outside ring 0) and after a 100 m move (7.0 s to catch up all of it);
+an edit 60 m away is in it 36 ms later.
+
