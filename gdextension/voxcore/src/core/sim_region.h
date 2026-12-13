@@ -18,6 +18,7 @@
 
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace vox {
@@ -78,12 +79,15 @@ private:
 	size_t ops_seen_ = 0;
 	uint64_t built_total_ = 0;
 	double build_ms_last_ = 0;
-	uint32_t building_ = 0;
+	// Sectors waiting to be sent, by column (x, z): a few columns a frame, nearest first (a jump
+	// rebuilds the whole region; sending it at once took ~15 ms of the main thread).
+	std::unordered_map<uint64_t, std::vector<IVec3s>> pending_;
+	static constexpr size_t COLUMNS_PER_FRAME = 128;
 
 	uint32_t slot_of(const IVec3s &s) const;
 	bool in_window(const IVec3s &s) const;
-	// Send the given sectors (columns of them) to the workers, nearest the camera first.
-	void schedule(std::vector<IVec3s> &sectors, const IVec3s &cam);
+	// Send up to COLUMNS_PER_FRAME pending columns to the workers, nearest the camera first.
+	void schedule(const IVec3s &cam);
 	static void compress(const SectorOccupancy &occ, uint64_t &empty, uint64_t &full, std::vector<uint64_t> &words);
 };
 
