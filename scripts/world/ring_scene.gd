@@ -37,7 +37,7 @@ const GPU_SECTORS_LOADING := 2048
 @onready var sun: DirectionalLight3D = $Sun
 
 ## The settings _on_setting applies here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed"]
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
 
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer

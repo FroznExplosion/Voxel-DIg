@@ -72,3 +72,12 @@ func _run() -> void:
 	check("Esc opens the menu and holds the camera", menu.visible and cam.scripted and not cam.is_captured())
 	menu._input(esc)
 	check("Esc again closes it and lets the camera go", not menu.visible and not cam.scripted)
+
+	# The window settings (vsync, frame limit) are applied by Settings itself, for every scene.
+	var fps_before := Engine.max_fps
+	settings.set_value(&"max_fps", 3)  # "60"
+	check("the frame limit applies", Engine.max_fps == 60, "max_fps %d" % Engine.max_fps)
+	settings.set_value(&"max_fps", 0)
+	check("unlimited again", Engine.max_fps == 0 and fps_before == 0)
+	check("the F1 overlay script loads", (load("res://scripts/ui/debug_overlay.gd") as GDScript).can_instantiate())
+

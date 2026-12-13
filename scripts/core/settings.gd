@@ -10,6 +10,8 @@ extends Node
 
 signal changed(id: StringName, value: Variant)
 
+const MAX_FPS := [0, 30, 45, 60, 90, 120, 144]
+
 const PATH := "user://settings.cfg"
 
 ## id -> definition. `options` (when present) names the values of an int setting.
@@ -38,6 +40,10 @@ const DEFS := [
 		"doc": "Where one LOD ring meets the next: a hard edge, or pixels switching a sector early or late (blended by TAA; softer, a little fuzzy)."},
 	{"id": &"fly_max_speed", "default": 300.0, "min": 50.0, "max": 1000.0, "step": 10.0, "slider": true,
 		"doc": "Flying (no-clip): holding Shift ramps the speed up from 48 m/s to this over 3 s (m/s). Past ~100 m/s the near rings cannot keep up: the ground near you shows coarse until they catch up."},
+	{"id": &"vsync", "default": 0, "options": ["On", "Off", "Adaptive"],
+		"doc": "Wait for the screen's refresh. On caps at the refresh rate; the iGPU then clocks down, so F1's GPU ms reads high (not slow). Off: as fast as it goes (tearing, more heat). Adaptive: on, but a late frame shows at once."},
+	{"id": &"max_fps", "default": 0, "options": ["Unlimited", "30", "45", "60", "90", "120", "144"],
+		"doc": "Frame-rate limit (with vsync off, or below the refresh rate). Lower saves heat and battery on the Legion Go."},
 	{"id": &"islands", "default": 1, "options": ["Off", "On"],
 		"doc": "Pieces cut loose by digging fall as physics bodies (Docs/IslandPlan.md). Off: they stay floating where they were cut."},
 ]
@@ -54,6 +60,18 @@ func _ready() -> void:
 			var id: StringName = def["id"]
 			if cfg.has_section_key("settings", String(id)):
 				_values[id] = cfg.get_value("settings", String(id))
+	_apply_display(&"vsync")
+	_apply_display(&"max_fps")
+
+
+## Settings that belong to the window, not a scene: applied here for every scene.
+func _apply_display(id: StringName) -> void:
+	match id:
+		&"vsync":
+			var modes := [DisplayServer.VSYNC_ENABLED, DisplayServer.VSYNC_DISABLED, DisplayServer.VSYNC_ADAPTIVE]
+			DisplayServer.window_set_vsync_mode(modes[clampi(int(_values[id]), 0, 2)])
+		&"max_fps":
+			Engine.max_fps = MAX_FPS[clampi(int(_values[id]), 0, MAX_FPS.size() - 1)]
 
 
 func all_defs() -> Array:
@@ -75,6 +93,7 @@ func get_value(id: StringName) -> Variant:
 ## `save` writes user://settings.cfg. Tests never pass true.
 func set_value(id: StringName, value: Variant, save: bool = false) -> void:
 	_values[id] = value
+	_apply_display(id)
 	changed.emit(id, value)
 	if save:
 		var cfg := ConfigFile.new()

@@ -17,6 +17,11 @@ Details and numbers: [BackendPlan.md](BackendPlan.md) B4, B6.
   sectors; aiming walks it (0.02 ms at 70 m). Setting `sim_region` (off / 128 / 192 / 256 m).
   `sim_probe` 8. A first try as a second ring in the render format was 364 MB and was dropped.
 - F1 shows the region (held / building / MB) and the edit log (live ops, compactions, Delta size).
+- **vsync** (on / off / adaptive) and **max_fps** (unlimited, 30-144) settings, applied by Settings for
+  every scene; F1's first line names them. The user saw frame cpu < 1 ms with CPU generation and
+  1-2 ms with GPU: that figure is the render-setup time only (GPU generation queues its passes and
+  op lists there; CPU generation runs on workers it does not count). GPU ~10 ms in both: vsync
+  lets the iGPU clock down (memory: measure uncapped). `options_probe` 9.
 - `edit_probe` check 3's ceiling is 6 ms (was 5): with every ring on the CPU one coarse sector can
   run ~2.5 ms past the 3 ms budget (5.45 ms seen twice); in play only ring 0 sectors are applied on
   the CPU.
