@@ -62,6 +62,15 @@ public:
 
 	// Main thread. The piece stays where it was cut until its body is added (then it falls).
 	void add(RingSet::Detached &&d);
+
+	// Specks (B7): pieces under SPECK_VOXELS (voxels left touching only at an edge or a corner, crumbs)
+	// are not bodies. They drop straight down until a voxel would meet the ground and are written there
+	// at once (Fill Mask ops, one per value). `known` false: a sector below is not available yet
+	// (try again next frame). At most MAX_DROP voxels down; past that they stay where they were cut.
+	// `src` null: written where it was cut (no drop).
+	static constexpr uint32_t SPECK_VOXELS = 64;
+	static constexpr int32_t MAX_DROP = 800;  // 40 m
+	static bool land_speck(const RingSet::Detached &d, const OccupancySource *src, std::vector<EditOp> &ops, int32_t &dropped);
 	// Terrain collision around every body: call before TerrainCollision::update.
 	void add_focus(TerrainCollision &tc) const;
 	// Main thread, once a frame after TerrainCollision::update: add bodies that are ready, step the
@@ -84,6 +93,7 @@ public:
 		double shape_ms_last = 0; // worker ms of the last shape
 		double step_ms_last = 0;
 		uint64_t settled_total = 0;   // written back into the world
+		uint64_t evicted_total = 0;   // over the cap: written back where they were (not lost)
 		uint32_t settled_voxels_last = 0;
 		double settle_ms_last = 0;    // worker ms of the last voxelization
 	};
@@ -96,7 +106,8 @@ private:
 	struct Entry {
 		uint32_t id = 0;
 		std::shared_ptr<const BodyGrid> grid;
-		enum State : uint8_t { BUILDING, WAITING, LIVE } state = BUILDING;
+		// FROZEN: over the cap, out of the Jolt world, being written back where it stopped.
+		enum State : uint8_t { BUILDING, WAITING, LIVE, FROZEN } state = BUILDING;
 		uint32_t body = 0;        // JPH::BodyID index+sequence (LIVE)
 		BodyPose pose, prev;
 		double lo[3] = {}, hi[3] = {};  // world bounds (metres) for the collision focus

@@ -30,6 +30,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_frame_stats"), &VoxelPhysics::get_frame_stats);
 	ClassDB::bind_method(D_METHOD("set_box_order", "order"), &VoxelPhysics::set_box_order);
 	ClassDB::bind_method(D_METHOD("step_bodies", "delta"), &VoxelPhysics::step_bodies);
+	ClassDB::bind_method(D_METHOD("set_max_bodies", "n"), &VoxelPhysics::set_max_bodies);
 	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
 	ClassDB::bind_method(D_METHOD("get_write_back"), &VoxelPhysics::get_write_back);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "write_back"), "set_write_back", "get_write_back");
@@ -103,7 +104,21 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 	if (rings_.is_valid() && bodies_) {
 		detached_.clear();
 		rings_->take_detached_raw(detached_);
+		// Specks (B7) drop straight onto what is under them, written at once; the rest are bodies.
+		std::vector<std::pair<vox::RingSet::Detached, int>> waiting;
+		waiting.swap(specks_);
+		for (auto &w : waiting) {
+			if (!land_or_wait(w.first, w.second + 1)) {
+				specks_.push_back({ std::move(w.first), w.second + 1 });
+			}
+		}
 		for (auto &d : detached_) {
+			if (write_back_ && d.shape.voxels < vox::BodySet::SPECK_VOXELS) {
+				if (!land_or_wait(d, 0)) {
+					specks_.push_back({ std::move(d), 0 });
+				}
+				continue;
+			}
 			bodies_->add(std::move(d));
 		}
 	}
@@ -118,6 +133,35 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 	}
 	terrain_->update(*source_, double(budget_ms));
 	last_update_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+bool VoxelPhysics::land_or_wait(vox::RingSet::Detached &d, int waited) {
+	const auto t0 = std::chrono::steady_clock::now();
+	std::vector<vox::EditOp> ops;
+	int32_t dropped = 0;
+	const bool known = vox::BodySet::land_speck(d, source_.get(), ops, dropped);
+	if (!known && waited < 120) {
+		return false;  // a sector under it is not there yet (far sectors wake on a worker)
+	}
+	if (!known) {
+		ops.clear();
+		// Two seconds and still nothing under it: it stays where it was cut.
+		vox::BodySet::land_speck(d, nullptr, ops, dropped);
+	}
+	if (!ops.empty() && !rings_->add_ops_raw(ops)) {
+		bodies_->add(std::move(d));  // no room for more Mask ops: a body after all
+		return true;
+	}
+	specks_landed_++;
+	specks_voxels_ += d.shape.voxels;
+	speck_ms_last_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return true;
+}
+
+void VoxelPhysics::set_max_bodies(int n) {
+	if (bodies_) {
+		bodies_->set_max_bodies(n);
+	}
 }
 
 bool VoxelPhysics::is_ready_at(Vector3 feet) const {
@@ -195,6 +239,10 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["awake"] = s.awake;
 	d["added_total"] = int64_t(s.added_total);
 	d["dropped_total"] = int64_t(s.dropped_total);
+	d["evicted_total"] = int64_t(s.evicted_total);
+	d["specks_landed"] = int64_t(specks_landed_);
+	d["specks_voxels"] = int64_t(specks_voxels_);
+	d["speck_ms_last"] = speck_ms_last_;
 	d["boxes_last"] = s.boxes_last;
 	d["shape_ms_last"] = s.shape_ms_last;
 	d["step_ms_last"] = s.step_ms_last;

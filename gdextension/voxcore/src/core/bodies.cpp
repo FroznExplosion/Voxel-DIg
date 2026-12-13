@@ -174,6 +174,99 @@ void voxelize(const BodyGrid &g, const BodyPose &pose, std::vector<EditOp> &ops,
 
 } // namespace
 
+bool BodySet::land_speck(const RingSet::Detached &d, const OccupancySource *src, std::vector<EditOp> &ops, int32_t &dropped) {
+	const Island &is = d.shape;
+	const int32_t ny = is.hi[1] - is.lo[1];
+	// The lowest voxel of each column (x, z) of the piece.
+	std::unordered_map<uint64_t, int32_t> lowest;
+	for (int32_t z = is.lo[2]; z < is.hi[2]; ++z) {
+		for (int32_t y = is.lo[1]; y < is.hi[1]; ++y) {
+			const size_t row = size_t(z - is.lo[2]) * size_t(ny) + size_t(y - is.lo[1]);
+			for (uint32_t k = 0; k < is.words_per_row; ++k) {
+				uint64_t m = is.bits[row * is.words_per_row + k];
+				while (m) {
+					const int b = std::countr_zero(m);
+					m &= m - 1;
+					const int32_t x = is.lo[0] + int32_t(k * 64) + b;
+					const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(z);
+					auto it = lowest.find(key);
+					if (it == lowest.end() || y < it->second) {
+						lowest[key] = y;
+					}
+				}
+			}
+		}
+	}
+	// How far each column can fall: the free voxels under its lowest one.
+	std::unordered_map<uint64_t, std::unique_ptr<SectorOccupancy>> sectors;
+	auto solid = [&](int32_t x, int32_t y, int32_t z, bool &ok) {
+		IVec3s s;
+		s[0] = x >> 6;
+		s[1] = y >> 6;
+		s[2] = z >> 6;
+		const uint64_t key = (uint64_t(uint32_t(s[0]) & 0x1FFFFFu) << 42) | (uint64_t(uint32_t(s[1]) & 0x1FFFFFu) << 21) | (uint32_t(s[2]) & 0x1FFFFFu);
+		auto it = sectors.find(key);
+		if (it == sectors.end()) {
+			auto o = std::make_unique<SectorOccupancy>();
+			if (!src->occupancy(s, *o)) {
+				o.reset();
+			}
+			it = sectors.emplace(key, std::move(o)).first;
+		}
+		if (!it->second) {
+			ok = false;
+			return true;
+		}
+		return ((it->second->rows[occ_row(y & 63, z & 63)] >> (x & 63)) & 1u) != 0;
+	};
+	int32_t drop = src ? MAX_DROP : 0;
+	for (const auto &c : lowest) {
+		if (!src) {
+			break;
+		}
+		const int32_t x = int32_t(uint32_t(c.first >> 32)), z = int32_t(uint32_t(c.first));
+		int32_t free = 0;
+		bool ok = true;
+		while (free < drop && !solid(x, c.second - 1 - free, z, ok)) {
+			free++;
+		}
+		if (!ok) {
+			return false;
+		}
+		drop = std::min(drop, free);
+	}
+	if (drop >= MAX_DROP) {
+		drop = 0;  // nothing under it within reach: it stays where it was cut
+	}
+	dropped = drop;
+	// The piece as a grid at its landing place (no rotation): voxelize gives the Fill ops.
+	BodyGrid g;
+	for (int k = 0; k < 3; ++k) {
+		g.dims[k] = is.hi[k] - is.lo[k];
+	}
+	g.words_per_row = is.words_per_row;
+	g.bits = is.bits;
+	g.values = d.values;
+	g.voxels = is.voxels;
+	const size_t rows = size_t(g.dims[1]) * size_t(g.dims[2]);
+	g.prefix.resize(rows);
+	uint32_t n = 0;
+	for (size_t r = 0; r < rows; ++r) {
+		g.prefix[r] = n;
+		for (uint32_t k = 0; k < g.words_per_row; ++k) {
+			n += uint32_t(std::popcount(g.bits[r * g.words_per_row + k]));
+		}
+	}
+	BodyPose pose;
+	const double vs = double(VOXEL_SIZE_M);
+	pose.pos[0] = double(is.lo[0]) * vs;
+	pose.pos[1] = double(is.lo[1] - drop) * vs;
+	pose.pos[2] = double(is.lo[2]) * vs;
+	uint32_t count = 0;
+	voxelize(g, pose, ops, count);
+	return true;
+}
+
 BodySet::BodySet(PhysicsWorld &world, int threads) :
 		world_(world) {
 	pool_ = std::make_unique<JobPool>(std::max(1, threads));
@@ -392,12 +485,16 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 				continue;
 			}
 			e.settling = false;
-			const bool same = e.state == Entry::LIVE && e.asleep > 0 && std::memcmp(&e.pose, &st->pose, sizeof(BodyPose)) == 0;
+			const bool frozen = e.state == Entry::FROZEN;
+			const bool same = frozen || (e.state == Entry::LIVE && e.asleep > 0 && std::memcmp(&e.pose, &st->pose, sizeof(BodyPose)) == 0);
 			if (same && write && write(st->ops)) {
-				stats_.settled_total++;
+				stats_.settled_total += frozen ? 0 : 1;
+				stats_.evicted_total += frozen ? 1 : 0;
 				stats_.settled_voxels_last = st->voxels;
 				stats_.settle_ms_last = st->ms;
 				drop.push_back(i);
+			} else if (frozen) {
+				drop.push_back(i);  // could not write it (the mask room is full): it is lost
 			} else if (same) {
 				e.asleep = -SETTLE_FRAMES * 10;  // could not write it: try again much later
 			}
@@ -434,20 +531,53 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 			}
 		}
 	}
-	if (int(entries_.size()) - int(drop.size()) > max_bodies_) {
-		std::vector<size_t> order(entries_.size());
-		for (size_t i = 0; i < order.size(); ++i) {
-			order[i] = i;
+	// Over the cap: the bodies most at rest (asleep longest), then the oldest, leave the Jolt world and
+	// are written back where they are (B7: no voxels are lost). Without write-back they are dropped.
+	int counted = 0;
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		counted += entries_[i].state != Entry::FROZEN && std::find(drop.begin(), drop.end(), i) == drop.end() ? 1 : 0;
+	}
+	if (counted > max_bodies_) {
+		std::vector<size_t> order;
+		for (size_t i = 0; i < entries_.size(); ++i) {
+			if (entries_[i].state == Entry::LIVE && std::find(drop.begin(), drop.end(), i) == drop.end()) {
+				order.push_back(i);
+			}
 		}
-		std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return entries_[a].order < entries_[b].order; });
-		int over = int(entries_.size()) - int(drop.size()) - max_bodies_;
+		std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+			if (entries_[a].asleep != entries_[b].asleep) {
+				return entries_[a].asleep > entries_[b].asleep;
+			}
+			return entries_[a].order < entries_[b].order;
+		});
+		int over = counted - max_bodies_;
 		for (size_t i : order) {
 			if (over <= 0) {
 				break;
 			}
-			if (std::find(drop.begin(), drop.end(), i) == drop.end() && entries_[i].state == Entry::LIVE) {
+			Entry &e = entries_[i];
+			over--;
+			if (!write) {
 				drop.push_back(i);
-				over--;
+				continue;
+			}
+			remove(e);  // out of the Jolt world; drawn where it stopped until written
+			e.state = Entry::FROZEN;
+			if (!e.settling) {
+				e.settling = true;
+				const uint32_t id = e.id;
+				const BodyPose pose = e.pose;
+				std::shared_ptr<const BodyGrid> grid = e.grid;
+				pool_->push(0, [this, id, pose, grid]() {
+					const auto t0 = Clock::now();
+					auto st = std::make_unique<Settle>();
+					st->id = id;
+					st->pose = pose;
+					voxelize(*grid, pose, st->ops, st->voxels);
+					st->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+					std::lock_guard<std::mutex> lock(shapes_mutex_);
+					settles_.push_back(std::move(st));
+				});
 			}
 		}
 	}
