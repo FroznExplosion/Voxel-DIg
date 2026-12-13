@@ -140,6 +140,7 @@ private:
 	int sim_sectors_ = 0;
 	std::unique_ptr<vox::SimRegion> sim_;
 	std::vector<vox::IVec3s> sim_changed_;
+	double sim_update_ms_ = 0.0;
 	static constexpr double SIM_COMMIT_MS = 1.0;
 	int gpu_sectors_per_frame_ = 256;
 	std::atomic<float> gpu_gen_ms_{ 0.0f };

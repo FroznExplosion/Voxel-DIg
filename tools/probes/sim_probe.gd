@@ -118,3 +118,26 @@ func _run() -> void:
 	note("moved 100 m and caught up in %d ms" % (Time.get_ticks_msec() - mv0))
 	if check("the region follows the camera", ms2 >= 0):
 		_check_region("after moving", 400)
+
+	# A jump of 400 m (a pass's camera cut, a respawn): the whole region is rebuilt, its columns sent
+	# a few a frame, so no frame's update stalls the main thread.
+	cam = cam + Vector3(-400.0, 0.0, 250.0)
+	cam.y = rings.terrain_height(cam.x, cam.z) + 2.0
+	var worst := 0.0
+	var worst_sim := 0.0
+	var worst_upd := 0.0
+	var tj := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tj < 180000:
+		var u0 := Time.get_ticks_usec()
+		rings.update(cam, 2.0, 2 << 20)
+		worst = maxf(worst, (Time.get_ticks_usec() - u0) / 1000.0)
+		var fs2: Dictionary = rings.get_frame_stats()
+		worst_sim = maxf(worst_sim, fs2.sim_update_ms)
+		worst_upd = maxf(worst_upd, fs2.last_update_ms)
+		if rings.is_settled() and bool(rings.get_sim_stats().ready):
+			break
+		await process_frame
+	note("jump 400 m: region rebuilt in %d ms, longest update %.2f ms (region %.2f, rings' own %.2f)" % [Time.get_ticks_msec() - tj, worst, worst_sim, worst_upd])
+	# The region's own part (the rest is the rings', all on the CPU in this probe: not B6's).
+	check("a jump does not stall the main thread (region's update under 6 ms)", worst_sim < 6.0 and bool(rings.get_sim_stats().ready), "%.2f ms" % worst_sim)
+	_check_region("after the jump", 300)

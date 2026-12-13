@@ -188,7 +188,9 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	if (sim_) {
 		// After this frame's ops (edits, islands), so it never serves a sector an op has touched.
 		const double c[3] = { double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs };
+		const auto s0 = std::chrono::steady_clock::now();
 		sim_->update(c, set_->edits().snapshot(), SIM_COMMIT_MS, sim_changed_);
+		sim_update_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
 	}
 	last_committed_ = set_->poll(commit_ms);
 	const auto t1 = std::chrono::steady_clock::now();
@@ -494,6 +496,7 @@ Dictionary VoxelRings::get_frame_stats() const {
 	d["last_commit_ms"] = last_commit_ms_;
 	d["last_pack_ms"] = last_pack_ms_;
 	d["edits_queued"] = int64_t(set_->edits_queued());
+	d["sim_update_ms"] = sim_update_ms_;
 	d["far_islands_pending"] = set_->far_islands_pending();
 	d["edit_apply_ms"] = edit_apply_ms_last_;
 	d["last_committed"] = last_committed_;

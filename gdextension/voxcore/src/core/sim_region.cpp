@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <map>
 
 namespace vox {
 
@@ -73,25 +72,42 @@ void SimRegion::compress(const SectorOccupancy &occ, uint64_t &empty, uint64_t &
 	words.shrink_to_fit();
 }
 
-void SimRegion::schedule(std::vector<IVec3s> &sectors, const IVec3s &cam) {
-	if (sectors.empty()) {
+void SimRegion::schedule(const IVec3s &cam) {
+	if (pending_.empty()) {
 		return;
 	}
-	// Columns, nearest the camera first.
-	std::map<std::pair<int32_t, int32_t>, std::vector<std::pair<IVec3s, uint32_t>>> cols;
-	for (const IVec3s &s : sectors) {
-		cols[{ s[0], s[2] }].push_back({ s, slots_[slot_of(s)].stamp });
-	}
-	std::vector<std::pair<int64_t, std::pair<int32_t, int32_t>>> order;
-	for (const auto &c : cols) {
-		const int64_t dx = c.first.first - cam[0], dz = c.first.second - cam[2];
+	std::vector<std::pair<int64_t, uint64_t>> order;
+	order.reserve(pending_.size());
+	for (const auto &c : pending_) {
+		const int32_t x = int32_t(uint32_t(c.first >> 32)), z = int32_t(uint32_t(c.first));
+		const int64_t dx = x - cam[0], dz = z - cam[2];
 		order.push_back({ dx * dx + dz * dz, c.first });
+	}
+	if (order.size() > COLUMNS_PER_FRAME) {
+		std::nth_element(order.begin(), order.begin() + COLUMNS_PER_FRAME, order.end());
+		order.resize(COLUMNS_PER_FRAME);
 	}
 	std::sort(order.begin(), order.end());
 	const std::shared_ptr<const EditList> ops = ops_;
 	for (const auto &o : order) {
-		std::vector<std::pair<IVec3s, uint32_t>> list = std::move(cols[o.second]);
-		const int32_t sx = o.second.first, sz = o.second.second;
+		std::vector<IVec3s> secs = std::move(pending_[o.second]);
+		pending_.erase(o.second);
+		const int32_t sx = int32_t(uint32_t(o.second >> 32)), sz = int32_t(uint32_t(o.second));
+		// Still in the window, and the stamp of now (an op since it was queued is in this log).
+		std::vector<std::pair<IVec3s, uint32_t>> list;
+		std::sort(secs.begin(), secs.end(), [](const IVec3s &p, const IVec3s &q) { return p[1] < q[1]; });
+		for (size_t k = 0; k < secs.size(); ++k) {
+			if (k > 0 && secs[k] == secs[k - 1]) {
+				continue;
+			}
+			const Slot &sl = slots_[slot_of(secs[k])];
+			if (sl.state == 1 && sl.sector == secs[k]) {
+				list.push_back({ secs[k], sl.stamp });
+			}
+		}
+		if (list.empty()) {
+			continue;
+		}
 		pool_->push(0, [this, sx, sz, list, ops]() {
 			const auto t0 = std::chrono::steady_clock::now();
 			TerrainGen::BrickColumn bc[16];
@@ -119,7 +135,6 @@ void SimRegion::schedule(std::vector<IVec3s> &sectors, const IVec3s &cam) {
 			}
 		});
 	}
-	sectors.clear();
 }
 
 void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList> &ops, double budget_ms, std::vector<IVec3s> &changed) {
@@ -142,26 +157,37 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 		const bool had = started_;
 		lo_ = want;
 		started_ = true;
+		// Each sector that comes in takes the slot of the one it replaces. Its old bits stay allocated
+		// until the new ones arrive (freeing thousands at once on a jump took ~20 ms).
+		const int32_t wy0 = wrap(lo_[1], dims_[1]);
 		for (int32_t z = lo_[2]; z < lo_[2] + dims_[2]; ++z) {
+			const uint32_t zoff = uint32_t(wrap(z, dims_[2])) * uint32_t(dims_[0] * dims_[1]);
 			for (int32_t x = lo_[0]; x < lo_[0] + dims_[0]; ++x) {
-				for (int32_t y = lo_[1]; y < lo_[1] + dims_[1]; ++y) {
+				const bool col_kept = had && x >= old[0] && x < old[0] + dims_[0] && z >= old[2] && z < old[2] + dims_[2];
+				if (col_kept && lo_[1] == old[1]) {
+					continue;  // the whole column is kept
+				}
+				const uint32_t base = zoff + uint32_t(wrap(x, dims_[0]));
+				std::vector<IVec3s> *col = nullptr;
+				int32_t wy = wy0;
+				for (int32_t y = lo_[1]; y < lo_[1] + dims_[1]; ++y, wy = wy + 1 == dims_[1] ? 0 : wy + 1) {
+					if (col_kept && y >= old[1] && y < old[1] + dims_[1]) {
+						continue;  // kept
+					}
 					IVec3s s;
 					s[0] = x;
 					s[1] = y;
 					s[2] = z;
-					if (had && x >= old[0] && x < old[0] + dims_[0] && y >= old[1] && y < old[1] + dims_[1] && z >= old[2] &&
-							z < old[2] + dims_[2]) {
-						continue;  // kept
-					}
-					Slot &sl = slots_[slot_of(s)];
+					Slot &sl = slots_[base + uint32_t(wy) * uint32_t(dims_[0])];
 					sl.sector = s;
 					sl.stamp++;
 					sl.state = 1;
 					sl.edited = false;
-					sl.empty = sl.full = 0;
-					sl.words.clear();
-					sl.words.shrink_to_fit();
-					todo.push_back(s);
+					if (col == nullptr) {
+						col = &pending_[(uint64_t(uint32_t(x)) << 32) | uint32_t(z)];
+						col->reserve(size_t(dims_[1]));
+					}
+					col->push_back(s);
 				}
 			}
 		}
@@ -203,7 +229,10 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 		}
 	}
 	ops_seen_ = n;
-	schedule(todo, cs);
+	for (const IVec3s &t : todo) {
+		pending_[(uint64_t(uint32_t(t[0])) << 32) | uint32_t(t[2])].push_back(t);
+	}
+	schedule(cs);
 	// Finished sectors.
 	std::vector<Result> got;
 	{
@@ -212,7 +241,7 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 	}
 	size_t i = 0;
 	for (; i < got.size(); ++i) {
-		if (i % 64 == 0 && i > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > budget_ms) {
+		if (i % 16 == 0 && i > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > budget_ms) {
 			break;
 		}
 		Result &r = got[i];
