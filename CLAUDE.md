@@ -1,7 +1,8 @@
 # Voxel-DIg: working here
 
-A destruction and earthmoving sandbox built entirely from 5 cm voxels. A Godot 4.6 shell around a
-C++20 GDExtension core (`voxcore`) with its own Jolt. Voxels are drawn by our compute ray marcher
+A destruction and earthmoving sandbox built entirely from 5 cm voxels. A Godot 4.8 shell (voxcore
+is built against the 4.6 API, which 4.8 loads) around a C++20 GDExtension core (`voxcore`) with its
+own Jolt. Voxels are drawn by our compute ray marcher
 inside Godot's frame.
 
 **The design authority is [Docs/SystemDesign.md](Docs/SystemDesign.md).** The feature catalogue
@@ -11,8 +12,10 @@ with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What 
 ## One chat, one worktree
 
 - Each chat works in its **own git worktree on its own branch**, never in another chat's folder.
-  The main folder (`C:\Users\lbaun\Documents\voxel-dig`, branch `main`) is where the user runs
-  Godot. Work reaches it by merging.
+  The main folder (`C:\dev\voxel-dig`, branch `main`) is where the user runs Godot. Work reaches
+  it by merging. Worktrees go in `C:\dev\voxel-dig\.claude\worktrees\<name>`.
+- **Nothing lives in OneDrive.** The project is stored locally and on GitHub only; never create or
+  copy project files under `C:\Users\lbaun\OneDrive`.
 - Before each task, bring your branch up to date with `main`.
 - **When something works, merge it into `main` promptly**: a feature or a fix, not a week of work.
   `git merge --no-ff <branch>` from the main folder, then `git push origin main`.
@@ -53,12 +56,15 @@ with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What 
   JoltPhysics is a submodule under `gdextension/voxcore/thirdparty/`.
 - Build: `python -m SCons` from `gdextension/voxcore`. The library is built per checkout and never
   committed.
+- Toolchain (installed 2026-12-15): Git, Python 3.12 + SCons (pip `--user`), Visual Studio Build
+  Tools 2022 (C++ workload). A shell opened before an install needs its PATH refreshed from the
+  machine and user PATH.
 - Refresh Godot's caches once per checkout before running scripts:
-  `Godot_v4.6.2-stable_win64_console.exe --headless --path . --import`.
+  `Godot_v4.8-stable_win64_console.exe --headless --path . --import`.
 
 ## Testing
 
-- Console Godot: `C:\Users\lbaun\Downloads\godot_bin_tmp\Godot_v4.6.2-stable_win64_console.exe`.
+- Console Godot: `C:\dev\godot\Godot_v4.8-stable_win64_console.exe` (the editor exe is beside it).
 - Probes: `--headless --path . --script res://tools/probes/<name>_probe.gd`.
 - **Test windows stay out of the user's way.** Once per worktree, run
   `cp tools/test_window.cfg override.cfg` (never in the main folder). Launch from Bash. Do not pass
@@ -67,15 +73,22 @@ with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What 
   things the game no longer has, in the same change, and say why. Never delete a failing check
   that still matters.
 
-## Measuring performance (the Legion Go is the baseline)
+## Measuring performance (the desktop is the baseline since 2026-12-14)
 
+- The machine: Ryzen 7 7700X, RTX 3070 Ti (plus the CPU's Radeon iGPU), 31 GB RAM. Numbers from
+  before 2026-12-14 were taken on a Legion Go and are not comparable; compare only with baselines
+  taken on this desktop.
+- **Check which GPU Godot used**: the run's first lines name the Vulkan device. A run on the Radeon
+  iGPU is not a measurement of the game.
 - Timing runs only with the user's **Godot editor closed** (it inflates frame times
   several-fold). If it is open, do other work and come back later. Never close it yourself.
-- The machine shares one power and heat budget between CPU and GPU. **After every windowed or long
-  run, report the peak temperature and whether it throttled**, using brickcity's
-  `python tools/heat_sum.py <start> [<end>]` (the heat log runs at login). If it was held back,
-  wait until it is under 80 °C before the next windowed run. Do not run windowed passes at the
-  same time as another chat.
+- **Heat:** the CPU temperature cannot be read (Windows' thermal zone reports a fixed 16.9 °C), so
+  watch the GPU. During every windowed or long run, log it in the background:
+  `nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.gr,power.draw,clocks_event_reasons.active --format=csv -lms 1000 -f <scratch>\gpu_heat.csv`,
+  stop that process when the run ends, and report the peak GPU temperature and whether any
+  thermal or power reason (anything other than 0x1 idle / 0x0) held the clocks back. If it was held
+  back, wait until the GPU is under 70 °C before the next windowed run. Do not run windowed passes
+  at the same time as another chat.
 - Report numbers taken with other runs going, or with low RAM, as unreliable.
 - If runs hit low memory, check driver memory before blaming the game (brickcity CLAUDE.md, "Low
   memory that is not the game").
