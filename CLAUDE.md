@@ -25,7 +25,8 @@ with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What 
   rebuilding it (as brickcity does). **Remove the junction first**
   (`cmd /c rmdir <worktree>\gdextension\voxcore\godot-cpp`), check it is gone, then run
   `git worktree remove`. A forced remove follows the junction and empties the main folder's
-  godot-cpp.
+  godot-cpp. JoltPhysics cannot be a junction (its `.git` is a relative gitfile): check it out with
+  `git submodule update --init --reference C:\dev\voxel-dig\gdextension\voxcore\thirdparty\JoltPhysics gdextension/voxcore/thirdparty/JoltPhysics`.
 
 ## Where code goes
 
