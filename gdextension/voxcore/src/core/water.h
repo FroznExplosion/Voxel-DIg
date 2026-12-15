@@ -1,0 +1,249 @@
+// Engine-agnostic. NO Godot headers here.
+//
+// Water (Docs/WaterPlan.md, step 1): a sparse layer of water COLUMNS over the level-0 terrain, not a
+// terrain material. A column is C x C level-0 voxels (C = 2, 4 or 8: 10, 20 or 40 cm; 4 is the plan's
+// default); water heights are in level-0 voxels (5 cm), so a water top lines up with the terrain's
+// steps. A column holds up to WATER_SPANS spans of water (a pool in a cave under a lake), each a
+// bottom, a depth, a kind and a small counter. Volume is counted in units of one column one voxel
+// deep (C x C voxels) and is exactly conserved by the finite rules.
+//
+// The ground is read as level-0 occupancy through a callback (the simulation region in the game, a
+// box world in the probes): a column is blocked at height y when any of its C x C voxels is solid
+// there (the highest floor under the column; water is drawn in every open voxel below its top).
+// Per sector the blocked bits are kept as one 64-bit word per column (bit = voxel y in the sector).
+//
+// Two kinds of water (brickcity's BrickFluid on columns, WaterPlan 3.3):
+//   - FINITE (spills, buckets, ponds): conserved. Falls first; sideways from a span to a neighbour
+//     whose level is 2 or more voxels lower (a 5 cm film stops spreading), the flow growing with the
+//     difference (a breach drains in seconds, not hours); films one voxel deep dry after 15-45 s
+//     (hashed per column; a pond's shore film too, once); a calm body whose top is not level is
+//     levelled as one body (flood fill, count, refill from the lowest floor).
+//   - FED (SOURCE, FLOWING): Minecraft's rules. A flowing column takes the strongest fed neighbour
+//     that can pour into it: the same strength going down, one less on the level; its depth follows
+//     its strength. Cut off from its source it dries back one step a tick. Not conserved.
+// Fed and finite water do not mix yet (each stops at the other; WaterPlan step 3).
+//
+// Only what changed runs: an active list of columns (a change wakes the column and its 4 neighbours),
+// at most `budget_columns` a tick, nearest the focus first; the rest waits for the next tick. A tick
+// is two phases over the active columns (decide from the state as it was, then apply), so the result
+// does not depend on the order columns are visited in.
+//
+// Threads: WaterSim itself is single-threaded. tick() may run on a worker while nothing else touches
+// the sim (the GDExtension wrapper queues commands meanwhile); the ground callback is then called on
+// that worker.
+#pragma once
+
+#include "core/occupancy.h"
+#include "core/rings.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace vox {
+
+enum WaterKind : uint8_t {
+	WATER_NONE = 0,
+	WATER_FINITE = 1,
+	WATER_SOURCE = 2,
+	WATER_FLOWING = 3,
+};
+
+constexpr int WATER_SPANS = 2;
+constexpr int WATER_TILE_VOX = 64;  // a tile is a sector's footprint (3.2 m), all heights
+
+struct WaterSpan {
+	int32_t bottom = 0;   // lowest water voxel (level-0 y)
+	uint16_t depth = 0;   // voxels of water; 0 = no span
+	uint8_t kind = WATER_NONE;
+	uint8_t aux = 0;      // FLOWING: strength. FINITE film: dry timer (in 2-tick steps).
+	int32_t top() const { return bottom + int32_t(depth); }
+};
+static_assert(sizeof(WaterSpan) == 8, "WaterSpan is 8 bytes");
+
+// The level-0 occupancy of a sector; false when it is not available (water next to it waits).
+using WaterGround = std::function<bool(const IVec3s &sector, SectorOccupancy &out)>;
+
+struct WaterConfig {
+	int column_vox = 4;            // 2, 4, 8 or 16 voxels (10, 20, 40, 80 cm)
+	int budget_columns = 20000;    // columns processed a tick at most (0: no limit)
+	int fall_vox = 0;              // voxels a falling span drops a tick (0: one column width)
+	int reach_cm = 200;            // fed water's reach on the level
+	int fed_max_depth = 4;         // voxels: depth of flowing water at full strength
+	int dry_ticks_min = 150;       // a film dries after 15-45 s at 10 Hz
+	int dry_ticks_max = 450;
+	int level_max_columns = 200000;  // a body bigger than this is not levelled as one
+	int ground_scan_sectors = 16;  // how far down a floor is looked for (51 m); deeper is a wall
+};
+
+struct WaterStats {
+	int64_t units_added = 0;       // finite units put in
+	int64_t units_finite = 0;      // finite units held now (kept as they change)
+	int64_t units_dried = 0;       // films that dried
+	int64_t units_displaced = 0;   // finite water ground was filled into
+	int64_t units_absorbed = 0;    // finite water fed water took over
+	int64_t overflow_refused = 0;  // a third span was needed in a column: not moved
+	uint64_t ticks = 0;
+	uint32_t active = 0;           // columns waiting for the next tick
+	uint32_t processed_last = 0;   // columns processed by the last tick
+	uint32_t carried_last = 0;     // columns over the budget, carried to the next tick
+	uint32_t changed_last = 0;     // columns whose water changed in the last tick
+	uint64_t moves_last = 0;       // finite transfers in the last tick
+	uint64_t processed_total = 0;
+	double tick_ms_last = 0.0;
+	double tick_ms_total = 0.0;
+	double decide_ms_total = 0.0;   // the tick's phases, summed
+	double apply_ms_total = 0.0;
+	double dry_ms_total = 0.0;
+	double level_ms_total = 0.0;
+	uint64_t levelled_bodies = 0;
+	uint64_t levelled_columns = 0;
+	uint32_t tiles = 0;
+	uint64_t ground_sectors = 0;   // sectors' column masks held
+	uint64_t ground_built = 0;     // ... built so far (from the callback)
+	double ground_ms_total = 0.0;
+};
+
+class WaterSim {
+public:
+	WaterSim(const WaterConfig &cfg, WaterGround ground);
+	~WaterSim();
+
+	const WaterConfig &config() const { return cfg_; }
+	int column_vox() const { return C_; }
+
+	// --- Commands (between ticks). Coordinates in level-0 voxels.
+	// Finite water over every column the footprint [x0, x1) x [z0, z1) touches: `depth` voxels deep with
+	// its bottom at y (in the air it falls). Returns the units added (columns with room only).
+	int64_t add_finite(int32_t x0, int32_t z0, int32_t x1, int32_t z1, int32_t y, int depth);
+	// A source in the column holding voxel (x, z): its top at `top`, its bottom the floor under it.
+	bool add_source(int32_t x, int32_t z, int32_t top);
+	// Remove the sources of that column. Returns how many.
+	int remove_source(int32_t x, int32_t z);
+	// The ground changed inside the voxel box [lo, hi): drop its cached masks, wake the columns there.
+	void ground_changed(const int32_t lo[3], const int32_t hi[3]);
+	// Where the player is (voxels): over budget, the nearest columns go first.
+	void set_focus(int32_t x, int32_t z);
+
+	void tick();
+
+	// --- Queries (between ticks).
+	// The spans of the column holding voxel (x, z), lowest first. Returns how many (0..WATER_SPANS).
+	int column_spans(int32_t x, int32_t z, WaterSpan out[WATER_SPANS]) const;
+	// Spans by column coordinates (cx = floor(x / C)).
+	int column_spans_c(int32_t cx, int32_t cz, WaterSpan out[WATER_SPANS]) const;
+	WaterStats stats() const;
+	// Finite units counted over every tile (the probe's check of units_finite).
+	int64_t count_finite() const;
+	// Columns holding water (any kind / fed only).
+	void count_columns(uint64_t &wet, uint64_t &fed) const;
+	// A hash of every span (for "a calm world does nothing").
+	uint64_t state_hash() const;
+	// Every wet column: cx, cz, and its spans.
+	void for_each_column(const std::function<void(int32_t cx, int32_t cz, const WaterSpan *spans, int n)> &fn) const;
+
+private:
+	struct Ground {
+		int32_t sy;
+		std::vector<uint64_t> mask;  // per column: bit y = blocked at sector voxel y
+	};
+	struct Tile {
+		int32_t tx, tz;
+		std::vector<WaterSpan> spans;   // n*n*WATER_SPANS, empty until water comes
+		std::vector<uint32_t> queued;   // per column: the wake stamp it was queued with
+		std::vector<uint32_t> changed;  // per column: the tick it last changed
+		std::vector<uint32_t> visit;    // per column: levelling fill stamp
+		std::vector<uint8_t> edist;     // per column: columns to the spill's dry edge (relax_edge)
+		std::vector<Ground> ground;     // a few sector layers
+		uint32_t wet = 0;               // columns holding a span
+	};
+	struct Col {
+		Tile *t = nullptr;
+		int i = 0;          // local column index
+		int32_t cx = 0, cz = 0;
+		WaterSpan *spans() const { return t->spans.empty() ? nullptr : &t->spans[size_t(i) * WATER_SPANS]; }
+	};
+	// Phase 1 decisions.
+	struct Fall { Col c; int32_t from, to; };
+	struct Move { Col a, b; int32_t a_bottom, b_floor, b_ceil; int units; bool thin; };
+	struct Fed { Col c; int32_t floor, ceil; uint8_t strength; };  // strength 0: clear FLOWING at floor
+	struct Displace { Col c; int32_t bottom, new_bottom; };
+
+	WaterConfig cfg_;
+	WaterGround ground_;
+	int C_, n_, R_, fall_;
+	std::unordered_map<uint64_t, std::unique_ptr<Tile>> tiles_;
+	std::vector<Col> next_, cur_;
+	uint32_t wake_stamp_ = 1;
+	uint32_t tick_ = 1;
+	uint32_t visit_stamp_ = 1;
+	int32_t focus_[2] = { 0, 0 };
+	WaterStats st_;
+	std::unique_ptr<SectorOccupancy> scratch_;
+	std::vector<Fall> falls_;
+	std::vector<Move> moves_;
+	std::vector<Fed> feds_;
+	std::vector<Displace> displaces_;
+	std::vector<Col> seeds_;
+	std::vector<Col> fill_;
+
+	static uint64_t key(int32_t a, int32_t b) { return (uint64_t(uint32_t(a)) << 32) | uint32_t(b); }
+	Tile *tile(int32_t tx, int32_t tz, bool create);
+	const Tile *tile_c(int32_t tx, int32_t tz) const;
+	Col col(int32_t cx, int32_t cz);
+	// The neighbour in direction d (+x, -x, +z, -z): same tile without a lookup.
+	Col nbr(const Col &c, int d);
+	void ensure_spans(Tile &t);
+	const uint64_t *masks(Tile &t, int32_t sy);
+	// Ground queries for a column. A missing sector reads as blocked (water waits for it).
+	bool blocked(const Col &c, int32_t y);
+	// The floor of the open run containing open voxel y: one above the highest blocked voxel below y.
+	// INT32_MIN when none within the scan (treated as a wall).
+	int32_t run_floor(const Col &c, int32_t y);
+	// The lowest blocked voxel above y (INT32_MAX when none within the scan).
+	int32_t run_ceil(const Col &c, int32_t y);
+	// The highest open voxel in [lo, hi); INT32_MIN when none.
+	int32_t highest_open(const Col &c, int32_t lo, int32_t hi);
+	// The highest blocked voxel in [lo, hi); INT32_MIN when none.
+	int32_t highest_blocked(const Col &c, int32_t lo, int32_t hi);
+
+	void wake(const Col &c);
+	void wake_around(const Col &c);
+	void mark_changed(const Col &c);
+	int span_count(const Col &c) const;
+	WaterSpan *span_at_bottom(const Col &c, int32_t bottom);
+	// The resting span of the run whose floor is `floor`.
+	WaterSpan *resting(const Col &c, int32_t floor) { return span_at_bottom(c, floor); }
+	WaterSpan *add_span(const Col &c, const WaterSpan &s);  // nullptr when the column is full
+	void remove_span(const Col &c, WaterSpan *s);
+	uint32_t hash_col(int32_t cx, int32_t cz) const;
+	int fed_depth(int strength) const;
+
+	// Does the column's water at `top` border dry ground it could spill onto?
+	bool is_edge(const Col &c, int32_t top);
+	// Columns from this finite span to the spill's dry edge (EDGE_FAR: unknown or farther), one
+	// relaxation step from the neighbours' last values; stored in the tile.
+	static constexpr int EDGE_FAR = 63;
+	int relax_edge(const Col &c, const WaterSpan &a);
+	void decide(const Col &c);
+	void apply();
+	void dry_and_seed(const Col &c);
+	void level_body(const Col &seed);
+};
+
+// A ground made of boxes over a flat floor, for probes and benches: voxels below `floor_y` are solid,
+// then each box in order makes its voxels solid or open. Change it only while no tick runs, then call
+// WaterSim::ground_changed.
+struct WaterBoxGround {
+	struct Box {
+		int32_t lo[3], hi[3];
+		bool solid;
+	};
+	int32_t floor_y = 0;
+	std::vector<Box> boxes;
+	bool sector(const IVec3s &s, SectorOccupancy &out) const;
+};
+
+} // namespace vox

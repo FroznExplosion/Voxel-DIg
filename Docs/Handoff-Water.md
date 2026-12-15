@@ -1,8 +1,8 @@
-# Handoff: water (Phase 5), after the back-end pass (2026-12-13)
+# Handoff: water (Phase 5), after step 1 (2026-12-15; first written 2026-12-13)
 
 Read CLAUDE.md first, then Docs/Status.md (newest entries on top), Docs/BackendPlan.md (what the
-terrain back end does now) and Docs/WaterPlan.md (the plan to build). Everything below is merged to
-`main` and pushed; no branch is open.
+terrain back end does now) and Docs/WaterPlan.md (the plan; **section 6 is step 1 as built, with
+the A/B**). Step 1 is merged to `main` (branch `p5-water`).
 
 ## Where things stand
 
@@ -17,16 +17,32 @@ terrain back end does now) and Docs/WaterPlan.md (the plan to build). Everything
   descriptions and a Keys tab. New ones: `lod_rings` 4-8, `ring_edge` hard (default) or dithered,
   `sim_region` off/128/192/256 m, `fly_max_speed` slider to 1000 m/s (Shift ramps up over 3 s),
   `vsync`, `max_fps`. Menu choices are saved; F-key switches are not. Tests run on the defaults.
-- **Water is next** (memory: priorities). Nothing of it is built yet.
+- **Water step 1 done:** `core/water` (WaterSim) and `godot/voxel_water` (VoxelWater): 20 cm columns
+  (10 / 40 cm by `create`), 2 spans each, finite water conserved to the unit, fed water (sources,
+  flowing, dries back), active columns only (calm tick 0.0002 ms), ticks on the water's own worker
+  with `start_tick` / `poll`. `water_probe` 33 checks (all three sizes), `water_bench_probe` 9.
+  The ground is a box ground (`WaterBoxGround`) for now.
+- **A/B:** ~380 ns a column at every size; 20 cm kept (10 cm saturates the 20k budget in a breach and
+  crawls; 40 cm is half the cost but steps 40 cm on 5 cm terrain: judge by eye in step 2). The bench
+  ran with the Godot editor open: **rerun `water_bench_probe` with it closed** and replace the table
+  in WaterPlan section 6 (relative numbers should hold).
 
-## Start here: WaterPlan.md build order step 1
+## Start here: WaterPlan.md build order step 2
 
-Water sectors and the column rules on the CPU, headless, with `water_probe` (a bucket spill thins
-to 5 cm and dries; a pit fills level; volume conserved; a cut-off stream dries back; a calm world
-does nothing) and `water_bench_probe` (rules ns a column, busy-tick ms for a spill and a breach, a
-calm tick). Do the A/B the plan asks for (10 / 20 / 40 cm columns) before committing to 20 cm.
+Drawing ring-0 water in the march (surface, see-through, depth tint) and an upload budget; windowed
+shot pass; GPU ms uncapped. First, put the water on the real ground:
+- **Ground:** give `WaterSim` a callback reading `SimRegion::get_current` (VoxelRings exposes
+  `sim_region()`); a sector not held reads as blocked, so water next to it waits (already handled).
+- **Edits wake water:** every op calls `WaterSim::ground_changed(lo, hi)` with its box (or the
+  sectors `take_sim_changed` reports, when the region has rebuilt them: the region's copy must
+  already show the op, else the water re-reads the old ground).
+- **Thread:** tick on the worker (`start_tick` at 10 Hz, `poll` each frame); commands while it runs
+  are queued in VoxelWater. Uploads read the sim only between ticks.
+- **Column size by eye:** 20 vs 40 cm in the shot pass (WaterPlan 3.1 note on slopes).
+- Finite floods are slow (13 m in 40 s): decide at step 5 between a breach of sources and flow with
+  momentum (WaterPlan section 6).
 
-What the back end now gives water:
+What the back end gives water:
 - **Floors:** `SimRegion::get` / `get_current` (any thread) give a sector's level-0 occupancy out
   to 96 m; ring 0's `RingSet::sector_occupancy(0, ...)` inside 25 m. The region is the natural home
   for water sectors (WaterPlan 3.1 says "on the sim region").
@@ -47,15 +63,17 @@ What the back end now gives water:
 - GPU probes (`gpu_gen_probe`, `gpu_ring_probe`) need a window: run them without `--headless` in a
   worktree with `override.cfg`.
 - Windowed passes: `res://scenes/rings.tscn -- --fly | --edit | --fall | --faredit | --walk |
-  --options`, and `--rings=N` to fly with fewer rings. Wait for no other Godot and < 80 C first, and
-  report heat after (`python tools/heat_sum.py` in brickcity). Other chats run brickcity gates on
+  --options`, and `--rings=N` to fly with fewer rings. Wait for no other Godot first, log the GPU with
+  nvidia-smi and report its peak after (CLAUDE.md, "Heat"). Other chats may run gates on
   this machine: wait for them, do not run windowed passes alongside.
 - Probes that read islands or edits right after an op must update a few frames first: edits apply
   within a frame budget and detection runs on a worker (see `edit_probe` `_drain`).
 
 ## Known, not done
 
-- GPU frame in the capped fly went from ~10.9 to ~12.5 ms after B4/B6. Not separated: heat (90-95 C
+- **No baseline on the new PC yet**: no windowed pass or GPU probe has run on the desktop (Legion Go
+  numbers do not compare). Take a fly, an edit pass and gpu_ring_probe before step 2 is timed.
+- (Legion Go) GPU frame in the capped fly went from ~10.9 to ~12.5 ms after B4/B6. Not separated: heat (90-95 C
   peaks) or the region's workers sharing the power budget. A fly with `sim_region` off would tell.
 - GPU pools 317 MB (the delta area adds 2 x 32 MB in `BUF_GEN_MASKS`).
 - The region takes ~7 s to catch up after a 100 m move; fast flying outruns it (collision then falls
@@ -70,9 +88,10 @@ What the back end now gives water:
 
 - Plays with **vsync off and a frame-rate limit**; turns the limit off only to test. Defaults stay
   vsync on because the gate counts dropped frames against vblanks.
-- `C:\Users\lbaun\Documents\voxel-dig` (main folder) has uncommitted `project.godot` and
+- The main folder `C:\dev\voxel-dig` (moved out of OneDrive 2026-12-15: the user wants nothing in
+  OneDrive) has uncommitted `project.godot` and
   `scripts/player/player_controller.gd`. They are the user's: never commit or stash them. Godot may
   regenerate a `.uid` file there that blocks a merge; if it matches the branch's copy, delete it and
   merge.
-- Rebuild the main folder's library after merging C++ (`python -m SCons -j8 pdb=yes` in
+- Rebuild the main folder's library after merging C++ (`python -m SCons -j16 pdb=yes` in
   `gdextension/voxcore`).
