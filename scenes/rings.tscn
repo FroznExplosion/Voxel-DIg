@@ -1,7 +1,7 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene format=3 uid="uid://dnp2tu0887xyj"]
 
-[ext_resource type="Script" path="res://scripts/world/ring_scene.gd" id="1_scene"]
-[ext_resource type="Script" path="res://scripts/core/free_fly_camera.gd" id="2_cam"]
+[ext_resource type="Script" uid="uid://rw08tmylpiyq" path="res://scripts/world/ring_scene.gd" id="1_scene"]
+[ext_resource type="Script" uid="uid://ub5qnti8tqbb" path="res://scripts/core/free_fly_camera.gd" id="2_cam"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMat"]
 sky_top_color = Color(0.32, 0.48, 0.75, 1)
@@ -18,37 +18,26 @@ sky = SubResource("Sky")
 ambient_light_source = 3
 reflected_light_source = 2
 tonemap_mode = 4
-ssr_enabled = false
-ssao_enabled = false
-ssil_enabled = false
-sdfgi_enabled = false
-glow_enabled = false
-volumetric_fog_enabled = false
 fog_enabled = true
 fog_light_color = Color(0.66, 0.74, 0.85, 1)
-fog_light_energy = 1.0
 fog_sun_scatter = 0.15
 fog_density = 0.00045
 fog_sky_affect = 0.25
 fog_height = 60.0
-fog_height_density = 0.0
 
-
-[node name="Main" type="Node3D"]
+[node name="Main" type="Node3D" unique_id=2039394596]
 script = ExtResource("1_scene")
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1881718058]
 environment = SubResource("Env")
 
-[node name="Sun" type="DirectionalLight3D" parent="."]
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=705389196]
 transform = Transform3D(0.866, -0.354, 0.354, 0, 0.707, 0.707, -0.5, -0.612, 0.612, 0, 30, 0)
 light_color = Color(1, 0.96, 0.88, 1)
 light_energy = 1.1
 shadow_enabled = true
 
-[node name="Camera" type="Camera3D" parent="."]
-script = ExtResource("2_cam")
+[node name="Camera" type="Camera3D" parent="." unique_id=1385805084]
 fov = 70.0
 far = 2000.0
-
-
+script = ExtResource("2_cam")

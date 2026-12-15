@@ -1,7 +1,7 @@
-[gd_scene load_steps=9 format=3]
+[gd_scene format=3 uid="uid://bffkuuuyprq2u"]
 
-[ext_resource type="Script" path="res://scripts/world/voxel_scene.gd" id="1_scene"]
-[ext_resource type="Script" path="res://scripts/core/free_fly_camera.gd" id="2_cam"]
+[ext_resource type="Script" uid="uid://122photcxp4e" path="res://scripts/world/voxel_scene.gd" id="1_scene"]
+[ext_resource type="Script" uid="uid://ub5qnti8tqbb" path="res://scripts/core/free_fly_camera.gd" id="2_cam"]
 
 [sub_resource type="ProceduralSkyMaterial" id="SkyMat"]
 sky_top_color = Color(0.32, 0.48, 0.75, 1)
@@ -18,35 +18,29 @@ sky = SubResource("Sky")
 ambient_light_source = 3
 reflected_light_source = 2
 tonemap_mode = 4
-ssr_enabled = false
-ssao_enabled = false
-ssil_enabled = false
-sdfgi_enabled = false
-glow_enabled = false
-volumetric_fog_enabled = false
 
 [sub_resource type="BoxMesh" id="Cube"]
 
 [sub_resource type="StandardMaterial3D" id="CubeMat"]
 albedo_color = Color(0.9, 0.15, 0.15, 1)
 
-[node name="Main" type="Node3D"]
+[node name="Main" type="Node3D" unique_id=702043148]
 script = ExtResource("1_scene")
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1025441428]
 environment = SubResource("Env")
 
-[node name="Sun" type="DirectionalLight3D" parent="."]
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=629733661]
 transform = Transform3D(0.866, -0.354, 0.354, 0, 0.707, 0.707, -0.5, -0.612, 0.612, 0, 30, 0)
 light_color = Color(1, 0.96, 0.88, 1)
 light_energy = 1.1
 shadow_enabled = true
 
-[node name="Camera" type="Camera3D" parent="."]
-script = ExtResource("2_cam")
+[node name="Camera" type="Camera3D" parent="." unique_id=2012694618]
 fov = 70.0
 far = 2000.0
+script = ExtResource("2_cam")
 
-[node name="TestCube" type="MeshInstance3D" parent="."]
+[node name="TestCube" type="MeshInstance3D" parent="." unique_id=211069050]
 mesh = SubResource("Cube")
 surface_material_override/0 = SubResource("CubeMat")
