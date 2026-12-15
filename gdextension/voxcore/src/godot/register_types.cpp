@@ -8,6 +8,7 @@
 #include "godot/voxel_physics.h"
 #include "godot/voxel_renderer.h"
 #include "godot/voxel_rings.h"
+#include "godot/voxel_water.h"
 #include "godot/voxel_world.h"
 
 using namespace godot;
@@ -21,6 +22,7 @@ static void initialize_voxcore(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(VoxelRings);
 	GDREGISTER_CLASS(VoxelRenderer);
 	GDREGISTER_CLASS(VoxelPhysics);
+	GDREGISTER_CLASS(VoxelWater);
 }
 
 static void uninitialize_voxcore(ModuleInitializationLevel p_level) {

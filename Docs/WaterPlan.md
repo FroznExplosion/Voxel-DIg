@@ -123,7 +123,7 @@ same rules and a table, as brickcity), water in more than 2 spans a column.
 
 ## 4. Build order (each with its probe and timing)
 
-1. **Water sectors and the column rules on the CPU**, headless: `water_probe` (a bucket spill
+1. **Water sectors and the column rules on the CPU** (**built** 2026-12-15, section 6), headless: `water_probe` (a bucket spill
    thins to 5 cm and dries; a pit fills level; volume conserved to the unit; a cut-off stream dries
    back; nothing moves in a calm world); `water_bench_probe` (rules ns a column, busy-tick ms for a
    pond spill and a valley breach, a calm tick).
@@ -148,3 +148,55 @@ bit-row 3D variant for cave pools if spans prove too limited.
   were the flood front's cost: 10-13 us each). Ours are bit rows already in memory: estimate <1 us.
 - **20 cm columns on 5 cm terrain:** a stream down a slope steps every 20 cm horizontally. Judge by
   eye in step 2; 10 cm columns cost 4x.
+
+## 6. Step 1 as built (2026-12-15)
+
+`core/water` (WaterSim), `godot/voxel_water` (VoxelWater), `water_probe` 33 checks (11 at each of
+10 / 20 / 40 cm), `water_bench_probe` 9.
+
+**Where it differs from section 3:**
+- **Tiles, not 3D sectors:** water is kept per sector *footprint* (3.2 m x 3.2 m, all heights): a
+  column's spans can be at any height, and a stream down a cliff needs no sector-to-sector handoff.
+  Ground is read per 3D sector through a callback (the box ground in the probes; the simulation
+  region next) and kept as one 64-bit blocked mask per column per sector (2 KB a sector at 20 cm).
+- **Head-driven flow:** finite water moves `diff / (N + 1)` to each of its N neighbours two or more
+  lower, capped when applied so a receiver never rises above its giver (several givers into one
+  low column overshot and sloshed for ever with a plain `diff / 2`). One unit a tick (brickcity's
+  rule) left a breached lake draining for hours.
+- **Thin outward by an edge distance:** a column two deep among 5 cm films had nowhere to go (every
+  neighbour one lower) and stood until the films dried. Each shallow span keeps a distance to the
+  spill's dry edge (one relaxation step per tick, stored per column); a unit may move one voxel down
+  only to a neighbour nearer the edge. Deep water is "far" and never does this.
+- **Every 5 cm film dries**, a pond's shore film too (once). Keeping shore films wet left a 2-deep
+  column among films stuck for ever.
+- **Fed water:** a drop at least as high as flowing water is deep (20 cm) restores full strength
+  (Minecraft's falling water); a smaller drop keeps it; the level costs one. Fed and finite water do
+  not mix yet: each stops at the other (step 3).
+- **Lateral water lands at once:** water spilling over an edge is put on the floor of the column
+  below it, not dropped a column a tick (only water left in the air by a carve, or a bucket, falls).
+  A waterfall to draw is step 3's.
+
+**A/B (water_bench_probe, one thread, 20,000 columns a tick).** Taken with the Godot editor open
+(Status.md 2026-12-15): compare the sizes with each other, not with later runs.
+
+| | 10 cm | **20 cm** | 40 cm |
+|---|---|---|---|
+| rules, ns a column | 405 | 366-384 | 377-383 |
+| pond spill (10 x 10 x 1 m), tick mean / worst | 5.6 / 10.3 ms | 2.6 / 5.0 ms | 1.4 / 2.7 ms |
+| valley breach, tick mean / p95 / worst | 7.0 / 10.5 / 27.2 ms | 4.0 / 8.4 / 14.4 ms | 1.9 / 3.2 / 5.3 ms |
+| breach: columns over the budget (carried) | 8,522 | 1,101 | 0 |
+| breach: flood front at 20 s / 40 s | 3.1 / 5.5 m | 8.0 / 13.0 m | 18.4 / 28.0 m |
+| bucket: lands / all 5 cm / dry | 1.0 / 4.4 / 49 s | 0.5 / 1.8 / 46 s | 0.3 / 0.7 / 36 s |
+| a calm tick (settled pond, full lake) | 0.0002 ms | 0.0002 ms | 0.0002 ms |
+
+- The cost a column is the same at every size, so a tick costs what the area costs: 10 cm is ~2x
+  20 cm a tick (4x the columns, but the budget caps it, which slows its fronts: 5.5 m in 40 s), 40 cm
+  is ~half. All fit a 10 Hz worker by a wide margin; a calm world costs nothing at every size.
+- **20 cm stays the default.** 10 cm saturates the budget in a breach and moves floods at a crawl;
+  40 cm is cheaper and faster but steps 40 cm on 5 cm terrain. The column size stays a setting of
+  `VoxelWater.create` so step 2's shot pass can judge 20 vs 40 by eye.
+- **Finite floods are slow at every size** (13 m in 40 s at 20 cm): without momentum, water spreads
+  like heat. The P5 gate's breach should be a body of sources (section 3.3, fed water moves a column
+  a tick: 2 m/s at 20 cm), or finite water needs flow that remembers its speed (virtual pipes:
+  2 bytes an edge) - to decide at step 5.
+- No column needed a third span in any scenario (`overflow_refused` 0).

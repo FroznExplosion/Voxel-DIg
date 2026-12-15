@@ -3,6 +3,34 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-15: Water step 1 (columns on the CPU); the new PC
+
+Details, the rules as built and the A/B: [WaterPlan.md](WaterPlan.md) section 6.
+
+- **Water columns** (`core/water` WaterSim, `godot/voxel_water` VoxelWater): a sparse layer of
+  20 cm columns (setting: 10 / 20 / 40 cm) with up to 2 spans each, heights in 5 cm voxels, kept in
+  3.2 m tiles only where water has been; ground read as level-0 occupancy through a callback (a box
+  ground for now). Finite water conserved to the unit (falls, flows by head, thins outward to a 5 cm
+  film, films dry in 15-45 s, calm uneven bodies levelled as one); fed water (sources, flowing:
+  Minecraft's strengths, dries back when cut off). Only active columns run (20,000 a tick, nearest
+  first); a calm world costs 0.0002 ms a tick. Ticks run here or on the water's own worker
+  (`start_tick`, then `poll`: never a wait; commands meanwhile are queued).
+- `water_probe` 33 (11 at each size): at 20 cm a bucket dropped 1 m lands in 0.5 s, is a 5 cm film
+  over 3.2 m^2 at 1.8 s and dry at 46 s; a pit fills level (top within one voxel); volume exact every
+  tick in every scenario; ground filled into water deletes it, counted; a calm world does nothing; a
+  stream runs down 10 steps, is calm while fed and dries back in 11 s when cut off; worker ticks give
+  the same water as ticking in place.
+- `water_bench_probe` 9 (one thread): ~380 ns a column at every size; at 20 cm a pond spill
+  (10 x 10 x 1 m) 2.6 ms a tick mean, 5.0 worst; a valley breach 4.0 mean, 14.4 worst. **Taken with
+  the Godot editor open: compare sizes with each other only; a clean run is still to do.**
+- Known: finite floods spread without momentum (13 m in 40 s at 20 cm); water poured beside a pit
+  spreads as film and about a third dries before reaching it; water is not yet on the simulation
+  region, drawn, or woken by edits (steps 2-3).
+- **New PC** (Ryzen 7 7700X, RTX 3070 Ti, 31 GB): the project moved out of OneDrive to
+  `C:\dev\voxel-dig`; Godot 4.8 (console at `C:\dev\godot`), voxcore still built against the 4.6
+  API, loads clean; every headless probe passes on 4.8 (15 probes, 162 checks). Timings from the
+  Legion Go are not comparable: GPU and windowed baselines are still to take.
+
 ## 2026-12-13: Back end B7 (debris) and B8 (island detection on workers)
 
 Details: [BackendPlan.md](BackendPlan.md) B7, B8. All of B1-B8 is now done.
