@@ -12,6 +12,11 @@ extends "res://tools/probes/probe.gd"
 ##     there is none); a pond beside a lower stream drains into it (absorbed, counted); a bucket
 ##     scoops exactly what it asks from a pond, whose level drops evenly, and a spring never runs dry;
 ##     the CPU water raycast finds the pond's surface;
+##   - step 4, the generated sea (a box ground with a sea basin, VoxelWater.ground_sea): nothing is
+##     made until something wakes it; a channel dug from the shore below the level fills to the level
+##     (sea sources) and only the sea next to it is made, not the whole sea; water poured into the sea
+##     is absorbed (counted); a dug sea bed fills down to its new floor; ground built up out of the sea
+##     holds no water; the raycast, a bucket and swimming find the sea where it was never simulated;
 ##   - ticks on the worker: start_tick returns at once, commands given meanwhile are queued, and the
 ##     result is the same water as ticking here.
 ##     godot --headless --path . --script res://tools/probes/water_probe.gd
@@ -255,6 +260,74 @@ func _scoop(c: int) -> void:
 	check("%d cm: scooping keeps the count (and the pond settles calm)" % cm, vol_err == 0 and added > 0, "volume error %d" % vol_err)
 
 
+func _sea(c: int) -> void:
+	# Land at y = 40 (2 m); a sea basin x in [-256, 0), z in [-128, 128) with its bed at 0 and the sea
+	# level at 30 (1.5 m: half a metre under the land).
+	var cm := c * 5
+	w.ground_reset(40)
+	w.ground_box(Vector3i(-256, 0, -128), Vector3i(0, 40, 128), false)
+	w.ground_sea(30, 0, Vector2i(-256, -128), Vector2i(0, 128))
+	w.create(c, 20000)
+	vol_err = 0
+	for i in 20:
+		_tick_checked()
+	var st: Dictionary = w.get_stats()
+	check("%d cm: sea: nothing is made until something wakes it" % cm, int(st.wet_columns) == 0 and int(st.sea_filled) == 0 and int(st.tiles) == 0,
+			"%d wet, %d filled, %d tiles" % [st.wet_columns, st.sea_filled, st.tiles])
+
+	# A channel 3.2 m long and two columns wide dug from the shore, its floor at 10 (under the level).
+	w.ground_box(Vector3i(0, 10, 0), Vector3i(64, 40, 2 * c), false)
+	var t := _settle(3000)
+	var chan := 0
+	var full := 0
+	for sp in _spans(0, 0, 64, 2 * c):
+		chan += 1
+		full += 1 if sp.kind == 2 and sp.bottom == 10 and sp.bottom + sp.depth == 30 else 0
+	var cols := (64 / c) * 2
+	st = w.get_stats()
+	note("%d cm: sea: channel of %d columns: %d full to the level after %d ticks; %d columns wet in all (%d made sea)" % [
+			cm, cols, full, t, st.wet_columns, st.sea_filled])
+	check("%d cm: sea: a channel dug from the shore fills to the sea level, and calms" % cm, t > 0 and full == cols and chan == cols,
+			"%d of %d full, calm tick %d" % [full, cols, t])
+	check("%d cm: sea: only the sea next to it is made (not the whole sea)" % cm, int(st.wet_columns) <= cols + 12,
+			"%d wet columns" % st.wet_columns)
+
+	# A bucket's worth poured over the sea falls in and is absorbed, counted.
+	var added := w.add_finite(Vector3i(-64, 60, -64), Vector3i(32, 10, 32))
+	_settle(3000)
+	st = w.get_stats()
+	check("%d cm: sea: water poured into the sea is absorbed (counted)" % cm, added > 0 and w.count_finite() == 0 and vol_err == 0,
+			"%d poured, %d left, %d absorbed, volume error %d" % [added, w.count_finite(), st.units_absorbed, vol_err])
+
+	# Dig the sea bed down 1 m: the sea fills it to its new floor. Build ground up out of the sea:
+	# no water there.
+	w.ground_box(Vector3i(-128, -20, -64), Vector3i(-112, 0, -48), false)
+	w.ground_box(Vector3i(-32, 0, 64), Vector3i(-16, 50, 80), true)
+	_settle(3000)
+	var deep := 0
+	var n_deep := 0
+	for sp in _spans(-128, -64, -112, -48):
+		n_deep += 1
+		deep += 1 if sp.kind == 2 and sp.bottom == -20 and sp.bottom + sp.depth == 30 else 0
+	var built := _spans(-32, 64, -16, 80).size()
+	check("%d cm: sea: a dug sea bed fills to its new floor; ground built out of the sea holds no water" % cm,
+			n_deep > 0 and deep == n_deep and built == 0, "%d of %d dug columns full, %d spans in the built block" % [deep, n_deep, built])
+
+	# Never simulated there: the raycast, a bucket and swimming find the sea anyway.
+	var h0 := w.state_hash()
+	var r: Dictionary = w.raycast(Vector3(-8.0, 4.0, 3.0), Vector3(0.1, -1.0, 0.05), 10.0)
+	var ok_ray: bool = not r.is_empty() and r.get("sea", false) and absf(r.position.y - 1.5) < 0.01
+	var took := -1
+	if ok_ray:
+		took = w.scoop(r.column, r.bottom, 500)
+	var swim := w.surface_at(Vector3(-8.0, 0.4, 3.0), 1.8)
+	var land := w.surface_at(Vector3(2.0, 2.0, -3.0), 1.8)
+	check("%d cm: sea: the raycast, a bucket and swimming find the sea where it was never simulated" % cm,
+			ok_ray and took == 500 and w.state_hash() == h0 and absf(swim - 1.5) < 0.001 and is_nan(land),
+			"ray %s, scooped %d, surface %.2f in the sea, %.2f on land" % [r, took, swim, land])
+	w.ground_sea(0, 0, Vector2i.ZERO, Vector2i.ZERO)
+
+
 func _worker(c: int) -> void:
 	# The same spill ticked here and on the worker (with a command given while a tick runs) must end equal.
 	var hashes := []
@@ -291,6 +364,7 @@ func _run() -> void:
 		_drops(c)
 		_mix(c)
 		_scoop(c)
+		_sea(c)
 		_worker(c)
 	var st: Dictionary = w.get_stats()
 	note("columns refused for want of a third span (last run): %d" % st.overflow_refused)

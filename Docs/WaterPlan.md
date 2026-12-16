@@ -132,8 +132,8 @@ same rules and a table, as brickcity), water in more than 2 spans a column.
    windowed shot pass; GPU ms uncapped.
 3. **Sources and flowing water** (**built** 2026-12-15, section 8), springs, buckets (place, scoop), the player swimming (Jolt
    character in water: slower, floating).
-4. **Generated sea level** (CPU + GLSL bit-exact, `gpu_gen_probe` covers it), far drawing.
-5. **The P5 gate:** a dam breach floods a valley with no frame over 20 ms; heat reported.
+4. **Generated sea level** (**built** 2026-12-16, section 9) (CPU + GLSL bit-exact, `gpu_gen_probe` covers it), far drawing.
+5. **The P5 gate:** a dam breach floods a valley with no frame over 20 ms.
 
 **A/B before committing to 20 cm** (memory: build cheap options behind flags, keep the best):
 columns of 10 cm vs 20 cm vs 40 cm in `water_bench_probe` and by eye in the shot pass, and a
@@ -274,3 +274,55 @@ N (pour 1 m^3, put or take away a spring).
   floats 63% under, 2.3 m/s for 4.5 asked, rises 0.85 m in half a second with Space.
 - Not yet: waterfalls drawn falling (lateral water still lands at once), fed water filling ponds,
   bodies floating, underwater fog and light (inside water the view is only tinted), the bucket drawn.
+
+## 9. Step 4 as built (2026-12-16)
+
+`core/terrain_gen` (+ `shaders/terrain_gen.glslinc`, `gen_bricks.glsl`, `gen_sectors.glsl`): the sea
+level, sand, caves sealed; `core/water` (the sea in the sim, the wet-tile set); VoxelWater (the sea in
+`raycast`, `scoop`, `surface_at`; the tile table and pool); `shaders/voxel_water.glsl` (the sea
+plane, the table, the water's box). Probes: `gen_probe` 18 (2 new), `gpu_gen_probe` 8 (sea bricks
+added to its comparison), `water_probe` 75 (6 new a size), `--water` pass 11 (7 new).
+
+- **Sea level 180 m** (`SEA_LEVEL` 3600 voxels). The spawn is on a 650 m mountain; within 2 km 13% of
+  the land is under the level, within 10 km 57%: sea with islands below the mountains. A voxel is
+  sea when it is open, under the level and at or above its column's generated surface, and that
+  surface is under the level (3.2): basins under the level inland are sea too, at the same level.
+- **Generator** (bit-exact on both sides, `gpu_gen_probe`): the top voxel is sand (two shades) where
+  the surface is under the level + 1.5 m (beaches and the sea bed; steep ground stays cliff rock);
+  no cave voxel is open under the level in a column whose surface is under the level + 3 m, so the
+  sea never meets a cave (3.2's seal, without neighbour reads: slopes are gentle enough that a
+  column 3 m up is several columns from the water).
+- **In the simulation the sea is still a function** until something wakes a column: then
+  `sea_fill` makes the column's open run at the level a SEA source (SOURCE, aux 1) from its floor up
+  to the level, absorbing finite water in that run (counted), **quietly** (its neighbours are not
+  woken, so the sea is never filled in as a whole: a dug channel makes 4 sea columns beside it).
+  Ground open at the level beside the sea, a generated sea column or a sea span (a channel dug from
+  the shore below the level), **joins the sea** a column a tick (20 cm per 100 ms), all the way along:
+  the sea fills a dug channel to its own level rather than 20 cm of flowing water (Minecraft's way
+  would leave a step at the shore). Bounded: only dug ground is open at the level beside the sea.
+  A dry column beside the sea whose ground is being rebuilt after an edit stays active until its
+  ground is there (the `--water` pass's trench found that it was dropped).
+  - Consequences: sea columns are sources, so the sea cannot be drained or pumped out; a channel
+    cut off from the sea stays sea (sources never dry). Sea deeper than the ground scan (51 m) is
+    never simulated, only drawn.
+- **Buckets and swimming** read the sea as the function where it was never simulated: the water
+  raycast hits the plane where the column under it is sea (`"sea": true`), a bucket fills from it and
+  it never runs dry, `surface_at` gives the level over the sea bed (from 10 cm under it), so
+  swimming works in the whole sea.
+- **Drawn as a plane** in the water pass, out to the last ring: where the ray meets the level before
+  what the march drew and the generated column there is under the level at the level of the ring
+  drawing that place (the ring from the distance, the column's top as that ring's voxels make it), so
+  the coast follows the coarse terrain far away. Ripples fade with distance (they shimmer at 1 km).
+  The camera in the sea (a CPU test of the generated bed) tints the view up to the surface or the
+  ground. Simulated sea columns coincide with the plane.
+- **Far drawing of simulated water:** the 16 x 16 slots (25 m) became a 64 x 64 tile table (205 m,
+  the simulation region) whose wet tiles point into a pool of 256 column slots (2 MB as before, plus
+  the 64 KB table): the nearest wet tiles get slots. Ponds and streams are drawn up to 100 m away.
+  Past the table (frozen water beyond the region) nothing is drawn yet: the per-tile top summary
+  of 3.4 is not built.
+- **The water's box:** the CPU uploads the box of every drawn span with the table; rays that miss it
+  skip the column walk, the rest walk only through it. This made the pass far cheaper than step 2's:
+  see Status.md 2026-12-16 for the numbers.
+- Not yet: the per-tile summary for water past 100 m; foam, terrain reflections; underwater fog and
+  light; waves on the sea; a sea under a cave roof (caves are sealed, so only dug ones).
+

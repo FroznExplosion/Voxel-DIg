@@ -87,13 +87,10 @@ with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What 
   dropped-frame counts against vblanks mean nothing there either.
 - Timing runs only with the user's **Godot editor closed** (it inflates frame times
   several-fold). If it is open, do other work and come back later. Never close it yourself.
-- **Heat:** the CPU temperature cannot be read (Windows' thermal zone reports a fixed 16.9 °C), so
-  watch the GPU. During every windowed or long run, log it in the background:
-  `nvidia-smi --query-gpu=timestamp,temperature.gpu,clocks.gr,power.draw,clocks_event_reasons.active --format=csv -lms 1000 -f <scratch>\gpu_heat.csv`,
-  stop that process when the run ends, and report the peak GPU temperature and whether any
-  thermal or power reason (anything other than 0x1 idle / 0x0) held the clocks back. If it was held
-  back, wait until the GPU is under 70 °C before the next windowed run. Do not run windowed passes
-  at the same time as another chat.
+- **Heat:** not logged on this desktop (decided 2026-12-16: its cooling is far better than the
+  Legion Go's, where heat held the clocks back). If a number looks off for no reason, check the GPU
+  then with `nvidia-smi --query-gpu=temperature.gpu,clocks.gr,clocks_event_reasons.active --format=csv`.
+  Do not run windowed passes at the same time as another chat.
 - Report numbers taken with other runs going, or with low RAM, as unreliable.
 - If runs hit low memory, check driver memory before blaming the game (brickcity CLAUDE.md, "Low
   memory that is not the game").

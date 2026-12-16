@@ -3,6 +3,40 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-16: Water step 4 (the generated sea; water drawn across the simulation region)
+
+Details: [WaterPlan.md](WaterPlan.md) section 9.
+
+- **A sea at 180 m.** Valleys and lowlands under it are sea with islands (13% of the land within
+  2 km of the spawn, 57% within 10 km); the spawn mountain stands above it. Beaches and the sea bed
+  are sand; caves are sealed under the sea (generator, CPU and GPU bit-exact: `gpu_gen_probe`).
+- **The sea is a function, not stored:** drawn by the water pass as a plane to the last ring
+  (the coast follows each ring's own terrain), simulated only where something wakes it: digging
+  beside the sea, pouring into it. A trench dug from the shore below the level fills to the level
+  (a column every 100 ms); water poured into the sea is absorbed (counted); a dug sea bed fills to its
+  new floor. Swimming and the bucket work anywhere in the sea (it never runs dry). The sea cannot be
+  drained: its columns are sources.
+- **Simulated water is drawn up to 100 m** (was 25 m): a 64 x 64 tile table (205 m, the simulation
+  region) pointing into a pool of 256 column slots (2 MB, as before). Past it (frozen water outside
+  the region) nothing is drawn yet.
+- **The water pass got cheaper:** the box of all drawn water is uploaded with the table, and rays
+  that miss it skip the walk. 3070 Ti, internal 857 x 536, uncapped: pond in view 0.06 ms from above
+  (was 0.25), 0.08 grazing (was 0.35), 0.02 looking away (was 0.09); the sea from the mountain 0.02,
+  at the coast 0.04. Fly pass: frame mean 1.46 ms (baseline 1.43), p99 2.46 (2.42), GPU frame 1.13
+  (1.10), none over 17.5 ms: the pass now runs every frame for the sea. Taken while another chat's
+  headless probes ran (CPU only; the GPU numbers repeated to the hundredth): close, not clean.
+- Probes: `gen_probe` 18 (sand on beaches, no cave under the sea), `gpu_gen_probe` 8 (sea bricks in
+  its comparison), `water_probe` 75 (6 new a size: nothing made until woken, the channel, only the sea
+  beside it made, poured water absorbed, dug bed and built ground, raycast / bucket / swimming in sea
+  never simulated), `--water` pass 12 (the pond from 65 m, a coast found, the sea drawn and its cost,
+  under the sea, swimming there, the trench, the overlay). Every headless probe passes;
+  `gpu_ring_probe` 49. Found by the pass and fixed: a dry column beside the sea woken while its ground
+  was being rebuilt was dropped (the trench stayed dry).
+- Pictures: shots/water_coast_20cm.png, water_sea_far_20cm.png (from the mountain),
+  water_sea_under_20cm.png, water_sea_trench_20cm.png, water_pond_far_20cm.png.
+- Heat is no longer logged on this desktop (the user, 2026-12-16: its cooling is far better than the
+  Legion Go's): CLAUDE.md.
+
 ## 2026-12-16: Water step 3 (streams seek drops, buckets, swimming)
 
 Details: [WaterPlan.md](WaterPlan.md) section 8.

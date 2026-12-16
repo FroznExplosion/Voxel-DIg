@@ -294,8 +294,8 @@ WaterSpan *WaterSim::add_span(const Col &c, const WaterSpan &v) {
 	}
 	s[before] = v;
 	normalize(s);
-	if (before == 0) {
-		c.t->wet++;
+	if (before == 0 && c.t->wet++ == 0) {
+		wet_tiles_.insert(key(c.t->tx, c.t->tz));
 	}
 	return span_at_bottom(c, v.bottom);
 }
@@ -303,8 +303,8 @@ WaterSpan *WaterSim::add_span(const Col &c, const WaterSpan &v) {
 void WaterSim::remove_span(const Col &c, WaterSpan *x) {
 	*x = WaterSpan();
 	normalize(c.spans());
-	if (span_count(c) == 0) {
-		c.t->wet--;
+	if (span_count(c) == 0 && --c.t->wet == 0) {
+		wet_tiles_.erase(key(c.t->tx, c.t->tz));
 	}
 }
 
@@ -487,6 +487,102 @@ void WaterSim::ground_changed(const int32_t lo[3], const int32_t hi[3]) {
 	}
 }
 
+void WaterSim::set_sea(int32_t level, WaterGenHeight height) {
+	sea_level_ = height ? level : INT32_MIN;
+	sea_height_ = std::move(height);
+	for (auto &kv : tiles_) {
+		kv.second->sea.clear();
+	}
+}
+
+bool WaterSim::sea_column(int32_t cx, int32_t cz, int32_t *surface) const {
+	if (sea_level_ == INT32_MIN) {
+		return false;
+	}
+	const int32_t h = sea_height_(cx * C_ + C_ / 2, cz * C_ + C_ / 2);
+	if (surface) {
+		*surface = h;
+	}
+	return h < sea_level_;
+}
+
+bool WaterSim::gen_sea(const Col &c) {
+	if (sea_level_ == INT32_MIN) {
+		return false;
+	}
+	Tile &t = *c.t;
+	if (t.sea.empty()) {
+		t.sea.resize(size_t(n_) * size_t(n_));
+		for (int lz = 0; lz < n_; ++lz) {
+			for (int lx = 0; lx < n_; ++lx) {
+				t.sea[size_t(lz * n_ + lx)] = sea_column(t.tx * n_ + lx, t.tz * n_ + lz) ? 1 : 0;
+			}
+		}
+	}
+	return t.sea[size_t(c.i)] != 0;
+}
+
+bool WaterSim::has_sea(const Col &c) const {
+	const WaterSpan *s = c.spans();
+	for (int k = 0; s && k < WATER_SPANS; ++k) {
+		if (s[k].depth > 0 && s[k].kind == WATER_SOURCE && s[k].aux == WATER_AUX_SEA) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool WaterSim::sea_fill(const Col &c) {
+	const int32_t L = sea_level_;
+	if (blocked(c, L - 1)) {
+		return false;  // filled in (or its ground not known yet)
+	}
+	const int32_t f = run_floor(c, L - 1);
+	if (f == INT32_MIN || L - f > 65535) {
+		return false;  // deeper than the scan: left to the drawing alone
+	}
+	const int32_t ceil = run_ceil(c, L - 1);
+	bool changed = false;
+	for (bool again = true; again;) {
+		again = false;
+		WaterSpan *s = c.spans();
+		for (int k = 0; s && k < WATER_SPANS; ++k) {
+			WaterSpan &w = s[k];
+			if (w.depth == 0 || w.top() <= f || w.bottom >= ceil) {
+				continue;  // not in the sea's run
+			}
+			if (w.kind == WATER_SOURCE && w.aux == WATER_AUX_SEA && w.bottom == f && w.top() == L) {
+				continue;
+			}
+			if (w.kind == WATER_FINITE) {
+				st_.units_absorbed += w.depth;
+				st_.units_finite -= w.depth;
+			}
+			remove_span(c, &w);
+			changed = again = true;
+			break;
+		}
+	}
+	if (!span_at_bottom(c, f)) {
+		WaterSpan v;
+		v.bottom = f;
+		v.depth = uint16_t(L - f);
+		v.kind = WATER_SOURCE;
+		v.aux = WATER_AUX_SEA;
+		if (add_span(c, v)) {
+			changed = true;
+		} else {
+			st_.overflow_refused++;
+		}
+	}
+	if (changed) {
+		c.t->version++;
+		st_.sea_filled_last++;
+		st_.sea_filled++;
+	}
+	return changed;
+}
+
 void WaterSim::set_focus(int32_t x, int32_t z) {
 	focus_[0] = floor_div(x, C_);
 	focus_[1] = floor_div(z, C_);
@@ -502,6 +598,7 @@ void WaterSim::tick() {
 	st_.changed_last = 0;
 	st_.ground_waits_last = 0;
 	st_.drop_searches_last = 0;
+	st_.sea_filled_last = 0;
 	dirs_.clear();
 	st_.moves_last = 0;
 	cur_.swap(next_);
@@ -526,13 +623,32 @@ void WaterSim::tick() {
 	moves_.clear();
 	feds_.clear();
 	displaces_.clear();
+	seas_.clear();
 	seeds_.clear();
 	auto t1 = Clock::now();
+	// The sea first (before any decision, so every column decides from the same state): a woken sea
+	// column (generated, or one that joined it) is a sea source up to the level. Quietly: its
+	// neighbours are not woken by it.
+	if (sea_level_ != INT32_MIN) {
+		for (const Col &c : cur_) {
+			if (gen_sea(c) || has_sea(c)) {
+				ground_missing_ = false;
+				sea_fill(c);
+				if (ground_missing_) {
+					wake(c);
+					st_.ground_waits_last++;
+				}
+			}
+		}
+	}
 	for (const Col &c : cur_) {
 		ground_missing_ = false;
+		sea_near_ = false;
 		decide(c);
-		if (ground_missing_ && c.spans() && span_count(c) > 0) {
-			wake(c);  // its ground is being worked out again (an edit): look once it is there
+		if (ground_missing_ && ((c.spans() && span_count(c) > 0) || sea_near_)) {
+			// Its ground is being worked out again (an edit): look once it is there. A dry column beside the
+			// sea too (a channel being dug: it may join the sea).
+			wake(c);
 			st_.ground_waits_last++;
 		}
 	}
@@ -767,6 +883,29 @@ void WaterSim::decide(const Col &c) {
 			continue;
 		}
 		feds_.push_back({ c, best[j].floor, best[j].ceil, uint8_t(std::min(best[j].strength, 255)) });
+	}
+
+	// Ground open at the sea level beside the sea (a channel dug from the shore) joins it.
+	if (sea_level_ != INT32_MIN && !gen_sea(c) && !has_sea(c)) {
+		// Only beside the sea (a cached flag or a span: inland this reads no ground at the level).
+		const int32_t L = sea_level_;
+		for (int d = 0; d < 4; ++d) {
+			Col n = nbr(c, d);
+			const WaterSpan *s = n.spans();
+			bool sea = false;
+			for (int k = 0; s && k < WATER_SPANS; ++k) {
+				sea |= s[k].depth > 0 && s[k].kind == WATER_SOURCE && s[k].aux == WATER_AUX_SEA && s[k].top() == L;
+			}
+			// A generated sea column not woken yet counts as it would be.
+			sea_near_ = sea_near_ || sea || gen_sea(n);
+			sea = sea || (gen_sea(n) && !blocked(n, L - 1) && run_floor(n, L - 1) != INT32_MIN);
+			if (sea) {
+				if (!blocked(c, L - 1) && run_floor(c, L - 1) != INT32_MIN) {
+					seas_.push_back(c);
+				}
+				break;
+			}
+		}
 	}
 }
 
@@ -1023,6 +1162,11 @@ void WaterSim::apply() {
 			}
 		}
 		mark_changed(f.c);
+	}
+	for (const Col &c : seas_) {
+		if (sea_fill(c)) {
+			mark_changed(c);  // the next column of the channel looks
+		}
 	}
 }
 
@@ -1434,6 +1578,14 @@ uint64_t WaterSim::state_hash() const {
 		}
 	}
 	return h;
+}
+
+void WaterSim::for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz, uint32_t version)> &fn) const {
+	for (const uint64_t k : wet_tiles_) {
+		if (const Tile *t = tile_c(int32_t(uint32_t(k >> 32)), int32_t(uint32_t(k)))) {
+			fn(t->tx, t->tz, t->version);
+		}
+	}
 }
 
 void WaterSim::tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const {

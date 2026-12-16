@@ -23,6 +23,20 @@ enum GenMaterial : uint32_t {
 	GMAT_SNOW = 8,
 };
 
+// The generated sea (Docs/WaterPlan.md 3.2, step 4): a level-0 voxel is sea water when it is open, under
+// SEA_LEVEL and at or above its column's generated surface, and that surface is under SEA_LEVEL. Water
+// is a function: stored nowhere, drawn by the water pass, and made source water by WaterSim only where
+// something wakes it. Beaches and the sea bed are sand up to SEA_BEACH above the level; no cave is
+// open under the level where the surface is under SEA_LEVEL + SEA_SEAL (the sea never meets a cave).
+constexpr int32_t SEA_LEVEL = 3600;  // 180 m
+constexpr int32_t SEA_BEACH = 30;    // 1.5 m
+constexpr int32_t SEA_SEAL = 60;     // 3 m
+
+// A cave voxel whose centre is at y, `depth` under its column's surface, stays solid near the sea.
+inline bool sea_sealed(int32_t y, int32_t depth) {
+	return y < SEA_LEVEL && y + depth < SEA_LEVEL + SEA_SEAL;
+}
+
 class TerrainGen {
 public:
 	explicit TerrainGen(uint32_t seed = 1) :
@@ -38,6 +52,8 @@ public:
 	// `level` drops octaves finer than twice that level's voxel (filtering by omission), so far rings
 	// do not alias; level 0 has every octave.
 	int32_t height(int32_t x, int32_t z, int level = 0) const;
+	// Is level-0 column (x, z) generated sea (its surface under SEA_LEVEL)?
+	bool sea_column(int32_t x, int32_t z) const { return height(x, z, 0) < SEA_LEVEL; }
 
 	// The heights a brick column needs at `level`: 18 x 18 level-L columns (the brick's 16 x 16 and a
 	// border of one for slopes), sampled at level-L column centres.

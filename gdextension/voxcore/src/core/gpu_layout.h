@@ -58,23 +58,31 @@
 //                16*(c.z&15)); its heights at r * heights_layout(16,16).total. heights_layout() gives the sizes and offsets. Voxel v of a leaf with
 //                occupancy m is at byte offset popcount(m & ((1 << v) - 1)) (x3 when DIRECT).
 //
-// Water (Docs/WaterPlan.md step 2; core/water; mirrored in shaders/voxel_water.glsl), two buffers of
-// the water pass, apart from the world's:
-//   water tiles  uvec4 per WATER_TILE_SLOTS slot {tx, tz, flags, column_vox}: the water tile (a
-//                sector footprint, 64 x 64 level-0 voxels) held in the slot; flags bit 0: it has water.
-//                Slot = (tx & 15) + 16 * (tz & 15): a 16 x 16 window of tiles around the camera, as
-//                ring 0's. A slot whose tx, tz is not the tile asked for is no water there.
-//   water cols   WATER_SLOT_UINTS uints per slot: the tile's columns (n = 64 / column_vox per edge),
-//                column (lx, lz) at (lz * n + lx) * 2, its two spans lowest first, each packed as
-//                water_pack_span (core/water.h): bits 0-19 bottom (signed, level-0 voxels), 20-29
-//                depth (voxels, at most 1023), 30-31 kind (1 finite, 2 source, 3 flowing); 0 = none.
+// Water (Docs/WaterPlan.md steps 2 and 4; core/water; mirrored in shaders/voxel_water.glsl), two
+// buffers of the water pass, apart from the world's:
+//   water tiles  a table of WATER_TABLE_EDGE^2 uvec4 {tx, tz, flags, column_vox}: the water tile (a
+//                sector footprint, 64 x 64 level-0 voxels) held in entry (tx & 63) + 64 * (tz & 63): a
+//                64 x 64 window of tiles around the camera (205 m: the simulation region). flags bit 0:
+//                it has water; bits 8-31: its slot in the column pool. An entry whose tx, tz is not the
+//                tile asked for is no water there.
+//   water cols   WATER_POOL_SLOTS slots of WATER_SLOT_UINTS uints, the wet tiles' columns (n = 64 /
+//                column_vox per edge), column (lx, lz) at (lz * n + lx) * 2, its two spans lowest
+//                first, each packed as water_pack_span (core/water.h): bits 0-19 bottom (signed,
+//                level-0 voxels), 20-29 depth (voxels, at most 1023), 30-31 kind (1 finite, 2 source,
+//                3 flowing); 0 = none. The nearest wet tiles get slots; past WATER_POOL_SLOTS the rest
+//                are not drawn.
+//                After the table, two more uvec4: the box of every drawn span (level-0 voxels: lo.xyz,
+//                then hi.xyz, as ints; lo > hi: none), so rays that miss it skip the walk.
 #pragma once
 
 #include <cstdint>
 
 namespace vox {
 
-constexpr uint32_t WATER_TILE_SLOTS = 256;
+constexpr uint32_t WATER_TABLE_EDGE = 64;
+constexpr uint32_t WATER_TABLE = WATER_TABLE_EDGE * WATER_TABLE_EDGE;
+constexpr uint32_t WATER_POOL_SLOTS = 256;
+constexpr uint32_t WATER_TABLE_UVEC4 = WATER_TABLE + 2;  // the table and the water's box
 constexpr uint32_t WATER_SLOT_UINTS = 32u * 32u * 2u;  // 10 cm columns (the finest) x 2 spans
 
 constexpr float VOXEL_SIZE_M = 0.05f;  // one constant, so it can change later (SystemDesign.md 0)

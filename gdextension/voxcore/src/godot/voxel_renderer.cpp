@@ -1,5 +1,7 @@
 #include "godot/voxel_renderer.h"
 
+#include "core/terrain_gen.h"
+
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/framebuffer_cache_rd.hpp>
 #include <godot_cpp/classes/rd_framebuffer_pass.hpp>
@@ -453,9 +455,9 @@ bool VoxelRenderer::ensure_init() {
 	water_shader_ = compile("res://shaders/voxel_water.glsl", "VoxelWater");
 	if (water_shader_.is_valid()) {
 		water_pipeline_ = rd_->compute_pipeline_create(water_shader_);
-		water_tiles_buf_ = rd_->storage_buffer_create(vox::WATER_TILE_SLOTS * 16u);
-		water_cols_buf_ = rd_->storage_buffer_create(vox::WATER_TILE_SLOTS * vox::WATER_SLOT_UINTS * 4u);
-		rd_->buffer_clear(water_tiles_buf_, 0, vox::WATER_TILE_SLOTS * 16u);
+		water_tiles_buf_ = rd_->storage_buffer_create(vox::WATER_TABLE_UVEC4 * 16u);
+		water_cols_buf_ = rd_->storage_buffer_create(vox::WATER_POOL_SLOTS * vox::WATER_SLOT_UINTS * 4u);
+		rd_->buffer_clear(water_tiles_buf_, 0, vox::WATER_TABLE_UVEC4 * 16u);
 	}
 	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
 	if (sample_shader_.is_valid()) {
@@ -948,6 +950,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		}
 		rp.cam[3] = rg->get_ring_count();
 		rp.cam_frac[3] = float(vs);
+		water_seed_ = uint32_t(rg->get_seed());
 		std::memcpy(rp.sun_dir, pc.sun_dir, sizeof(rp.sun_dir));
 		std::memcpy(rp.sun_color, pc.sun_color, sizeof(rp.sun_color));
 		std::memcpy(rp.sky_color, pc.sky_color, sizeof(rp.sky_color));
@@ -1115,6 +1118,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	uint32_t with = 0;
 	water->take_uploads(water_ups_, with);
 	const int column_vox = water->get_column_voxels();
+	const int32_t sea_level = water->sea_level_voxels();
 	water = Ref<VoxelWater>();
 	uint64_t bytes = 0;
 	for (const vox::WaterUpload &u : water_ups_) {
@@ -1123,27 +1127,43 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 		std::memcpy(h.ptrw(), u.header, 16);
 		rd_->buffer_update(water_tiles_buf_, u.slot * 16u, 16, h);
 		bytes += 16;
-		if (!u.cols.empty() && u.cols.size() <= vox::WATER_SLOT_UINTS) {
+		const uint32_t pool = u.header[2] >> 8;
+		if (!u.cols.empty() && u.cols.size() <= vox::WATER_SLOT_UINTS && pool < vox::WATER_POOL_SLOTS) {
 			PackedByteArray c;
 			c.resize(int64_t(u.cols.size() * 4));
 			std::memcpy(c.ptrw(), u.cols.data(), u.cols.size() * 4);
-			rd_->buffer_update(water_cols_buf_, u.slot * vox::WATER_SLOT_UINTS * 4u, uint32_t(c.size()), c);
+			rd_->buffer_update(water_cols_buf_, pool * vox::WATER_SLOT_UINTS * 4u, uint32_t(c.size()), c);
 			bytes += uint64_t(c.size());
 		}
 	}
 	water_upload_bytes_ = bytes;
 	water_slots_ = with;
-	if (with == 0) {
+	const bool sea = sea_level != INT32_MIN;
+	if (with == 0 && !sea) {
 		return false;
 	}
 	// The ring march's push constants; cam.w the column width, sun_dir.w the time, ground_color.w how
-	// far water is looked for (ring 0's half width and a half: the uploaded tiles' reach).
+	// far simulated water is looked for (the tile table's window), then the sea (WaterPlan step 4).
 	PackedByteArray push = rings_push;
+	int32_t cam[4];
+	std::memcpy(cam, push.ptr(), 16);  // cam.w: the ring count
+	// The sea (WaterPlan step 4): its level, the terrain's seed, the rings, flags (bit 0 slots with
+	// water, bit 1 the sea, bit 2 the camera in the sea: under the level over the generated bed).
+	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], with > 0 ? 1 : 0 };
+	if (sea) {
+		sea_push[3] |= 2;
+		const int32_t bed = vox::TerrainGen(water_seed_).height(cam[0], cam[2], 0);
+		if (cam[1] < sea_level && bed < sea_level && cam[1] >= bed - 2) {
+			sea_push[3] |= 4;
+		}
+	}
+	push.resize(int64_t(sizeof(RingsPush) + 16));
+	std::memcpy(push.ptrw() + sizeof(RingsPush), sea_push, 16);
 	const int32_t c = column_vox;
 	std::memcpy(push.ptrw() + 12, &c, 4);
 	const float time = float(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 3600.0));
 	std::memcpy(push.ptrw() + 44, &time, 4);
-	const float reach = 8.0f * 64.0f * 1.5f;
+	const float reach = float(vox::WATER_TABLE_EDGE / 2 - 1) * 64.0f;  // the table's window (gpu_layout.h)
 	std::memcpy(push.ptrw() + 92, &reach, 4);
 	TypedArray<Ref<RDUniform>> u;
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));

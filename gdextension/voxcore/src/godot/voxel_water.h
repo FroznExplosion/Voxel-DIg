@@ -46,6 +46,14 @@ public:
 	// The box ground: solid below floor_y, then boxes in order (voxels, [lo, hi)).
 	void ground_reset(int floor_y);
 	void ground_box(Vector3i lo, Vector3i hi, bool solid);
+	// A generated sea on the box ground (probes): columns whose middle voxel is in the rect [lo, hi)
+	// (x, z voxels) have their generated surface at `bed`, under the sea `level`; the rest is land.
+	// hi <= lo: no sea. (With the rings the sea is the generator's: terrain_gen.h SEA_LEVEL.)
+	void ground_sea(int level, int bed, Vector2i lo, Vector2i hi);
+	// The sea level in metres (NAN: no sea).
+	float get_sea_level() const;
+	// The same in level-0 voxels for the render thread (INT32_MIN: no sea).
+	int32_t sea_level_voxels() const { return sea_vox_.load(); }
 	// The ground is the rings' simulation region (a sector it does not hold reads as a wall: the water
 	// next to it waits). The water starts empty. Edit ops of the rings wake the water they touch
 	// (through `frame`). Null: back to the box ground.
@@ -105,6 +113,13 @@ public:
 
 private:
 	std::shared_ptr<vox::WaterBoxGround> ground_;
+	struct BoxSea {
+		int32_t level = 0, bed = 0, lo[2] = { 0, 0 }, hi[2] = { 0, 0 };
+	};
+	BoxSea box_sea_;
+	std::atomic<int32_t> sea_vox_{ INT32_MIN };
+	// The sea at the column holding level-0 voxel (x, z): its generated surface, or false.
+	bool sea_at(int32_t x, int32_t z, int32_t &surface) const;
 	std::unique_ptr<vox::WaterSim> sim_;
 	std::unique_ptr<vox::JobPool> pool_;
 	std::atomic<bool> busy_{ false };
@@ -119,14 +134,28 @@ private:
 	double tick_interval_ms_ = 100.0;
 	uint64_t last_tick_usec_ = 0;
 
-	// What each GPU slot holds (main thread), and the packed uploads waiting for the renderer.
-	struct Resident {
-		bool valid = false;  // false: unknown, upload the slot
-		int32_t tx = 0, tz = 0;
+	// What each GPU table entry and pool slot holds (main thread, gpu_layout.h "Water"), and the packed
+	// uploads waiting for the renderer.
+	struct Entry {
+		int32_t tx = INT32_MIN, tz = INT32_MIN;
 		uint32_t version = 0;
-		bool has = false;
+		int32_t pool = -1;  // its pool slot while it has water
+		int32_t ylo = 0, yhi = 0;  // its spans' lowest bottom and highest top
 	};
-	Resident resident_[vox::WATER_TILE_SLOTS];
+	struct Want {
+		int64_t d2;
+		int32_t tx, tz;
+		uint32_t version;
+	};
+	Entry table_[vox::WATER_TABLE];
+	uint32_t want_stamp_[vox::WATER_TABLE] = {};
+	int32_t want_tx_[vox::WATER_TABLE] = {}, want_tz_[vox::WATER_TABLE] = {};
+	uint32_t stamp_ = 0;
+	std::vector<uint32_t> pool_free_;
+	std::vector<uint32_t> wet_entries_;  // entries holding a pool slot
+	std::vector<Want> want_;
+	int32_t box_[6] = { 1, 1, 1, 0, 0, 0 };  // the box last uploaded (gpu_layout.h)
+	bool clear_all_ = true;  // after a reset: every entry is written once (the GPU may hold old water)
 	uint32_t slots_with_water_ = 0;
 	void pack(int32_t cam_tx, int32_t cam_tz, int upload_cap);
 	mutable std::mutex up_mutex_;

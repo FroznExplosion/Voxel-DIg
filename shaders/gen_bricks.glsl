@@ -149,7 +149,7 @@ uint cv_flags(int level, int bx, int by, int bz, int hmin, int hmax) {
 
 // As tg_cave_at, from the shared corners.
 bool cv_cave(uint flags, ivec3 p, int depth) {
-	if ((flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
+	if (tg_sea_sealed(p.y, depth) || (flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
 		return false;
 	}
 	if ((flags & 1u) != 0u) {

@@ -1,5 +1,7 @@
 #include "godot/voxel_water.h"
 
+#include "core/terrain_gen.h"
+
 #include <godot_cpp/core/class_db.hpp>
 
 #include <algorithm>
@@ -38,6 +40,8 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("pour_units", "at", "units"), &VoxelWater::pour_units);
 	ClassDB::bind_method(D_METHOD("get_bucket_units"), &VoxelWater::get_bucket_units);
 	ClassDB::bind_method(D_METHOD("surface_at", "feet", "height"), &VoxelWater::surface_at);
+	ClassDB::bind_method(D_METHOD("ground_sea", "level", "bed", "lo", "hi"), &VoxelWater::ground_sea);
+	ClassDB::bind_method(D_METHOD("get_sea_level"), &VoxelWater::get_sea_level);
 }
 
 VoxelWater::VoxelWater() {
@@ -64,13 +68,29 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 		sim_ = std::make_unique<vox::WaterSim>(cfg, [reg, need](const vox::IVec3s &s, vox::SectorOccupancy &out) {
 			return reg != nullptr && reg->get_current(s, need->load(), out);
 		});
+		const vox::TerrainGen gen(uint32_t(rings_->get_seed()));
+		sim_->set_sea(vox::SEA_LEVEL, [gen](int32_t x, int32_t z) { return gen.height(x, z, 0); });
 	} else {
 		std::shared_ptr<vox::WaterBoxGround> g = ground_;
 		sim_ = std::make_unique<vox::WaterSim>(cfg, [g](const vox::IVec3s &s, vox::SectorOccupancy &out) { return g->sector(s, out); });
+		const BoxSea b = box_sea_;
+		if (b.hi[0] > b.lo[0] && b.hi[1] > b.lo[1]) {
+			sim_->set_sea(b.level, [b](int32_t x, int32_t z) {
+				return x >= b.lo[0] && x < b.hi[0] && z >= b.lo[1] && z < b.hi[1] ? b.bed : INT32_MAX;
+			});
+		}
 	}
-	for (Resident &r : resident_) {
-		r.valid = false;  // every slot is uploaded again (a new column size, new water)
+	sea_vox_.store(sim_->sea_level());
+	// Every entry is written again (a new column size, new water).
+	for (Entry &e : table_) {
+		e = Entry();
 	}
+	pool_free_.clear();
+	for (uint32_t i = vox::WATER_POOL_SLOTS; i-- > 0;) {
+		pool_free_.push_back(i);
+	}
+	wet_entries_.clear();
+	clear_all_ = true;
 }
 
 void VoxelWater::attach_rings(const Ref<VoxelRings> &rings) {
@@ -109,6 +129,31 @@ void VoxelWater::ground_reset(int floor_y) {
 		ground_->boxes.clear();
 		reset(sim_->column_vox(), sim_->config().budget_columns);  // every cached mask is stale
 	});
+}
+
+void VoxelWater::ground_sea(int level, int bed, Vector2i lo, Vector2i hi) {
+	run([this, level, bed, lo, hi]() {
+		box_sea_.level = level;
+		box_sea_.bed = bed;
+		box_sea_.lo[0] = lo.x;
+		box_sea_.lo[1] = lo.y;
+		box_sea_.hi[0] = hi.x;
+		box_sea_.hi[1] = hi.y;
+		if (!rings_.is_valid()) {
+			reset(sim_->column_vox(), sim_->config().budget_columns);
+		}
+	});
+}
+
+float VoxelWater::get_sea_level() const {
+	const int32_t l = sim_->sea_level();
+	return l == INT32_MIN ? NAN : float(l * vox::VOXEL_SIZE_M);
+}
+
+bool VoxelWater::sea_at(int32_t x, int32_t z, int32_t &surface) const {
+	const int C = sim_->column_vox();
+	const int32_t cx = x >= 0 ? x / C : -((-x + C - 1) / C), cz = z >= 0 ? z / C : -((-z + C - 1) / C);
+	return sim_->sea_column(cx, cz, &surface);
 }
 
 void VoxelWater::ground_box(Vector3i lo, Vector3i hi, bool solid) {
@@ -169,68 +214,123 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 }
 
 void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
-	// The 16 x 16 tiles around the camera (one per slot), nearest first.
-	static std::vector<std::pair<int, int>> order;
-	if (order.empty()) {
-		for (int dz = -8; dz < 8; ++dz) {
-			for (int dx = -8; dx < 8; ++dx) {
-				order.emplace_back(dx, dz);
-			}
-		}
-		std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
-			return a.first * a.first + a.second * a.second < b.first * b.first + b.second * b.second;
-		});
-	}
 	const int n = sim_->columns_per_tile();
 	const size_t uints = size_t(n) * size_t(n) * vox::WATER_SPANS;
 	const uint32_t C = uint32_t(sim_->column_vox());
+	constexpr int32_t E = int32_t(vox::WATER_TABLE_EDGE), HALF = E / 2;
+	auto entry = [](int32_t tx, int32_t tz) { return uint32_t(tx & (E - 1)) + uint32_t(E) * uint32_t(tz & (E - 1)); };
 	std::vector<vox::WaterUpload> ups;
 	uint64_t bytes = 0;
-	for (const auto &o : order) {
-		const int32_t tx = cam_tx + o.first, tz = cam_tz + o.second;
-		const uint32_t slot = uint32_t(tx & 15) + 16u * uint32_t(tz & 15);
-		uint32_t ver = 0, wet = 0;
-		sim_->tile_info(tx, tz, ver, wet);
-		const bool has = wet > 0;
-		Resident &r = resident_[slot];
-		const bool same = r.valid && r.tx == tx && r.tz == tz;
-		if (same && (r.version == ver || (!has && !r.has))) {
-			continue;
-		}
-		if (!has && r.valid && !r.has) {
-			r.tx = tx;  // a dry tile in place of a dry one: the GPU already reads no water there
-			r.tz = tz;
-			r.version = ver;
-			continue;
-		}
-		if (bytes >= uint64_t(std::max(upload_cap, 0))) {
-			break;  // the rest next frame
-		}
+	auto header = [&](uint32_t e, int32_t tx, int32_t tz, uint32_t flags) {
 		vox::WaterUpload u;
-		u.slot = slot;
+		u.slot = e;
 		u.header[0] = uint32_t(tx);
 		u.header[1] = uint32_t(tz);
-		u.header[2] = has ? 1u : 0u;
+		u.header[2] = flags;
 		u.header[3] = C;
-		if (has) {
-			u.cols.resize(uints);
-			sim_->pack_tile(tx, tz, u.cols.data());
-			bytes += uints * 4;
-		}
 		bytes += 16;
-		ups.push_back(std::move(u));
-		r.valid = true;
-		r.tx = tx;
-		r.tz = tz;
-		r.version = ver;
-		r.has = has;
+		return u;
+	};
+	if (clear_all_) {
+		clear_all_ = false;
+		for (uint32_t e = 0; e < vox::WATER_TABLE; ++e) {
+			ups.push_back(header(e, INT32_MAX, INT32_MAX, 0));
+		}
+		box_[0] = INT32_MIN;  // differs from any box: written below
 	}
-	uint32_t with = 0;
-	for (const Resident &r : resident_) {
-		with += (r.valid && r.has) ? 1u : 0u;
+	// The wet tiles in the 64 x 64 window around the camera, nearest first, as many as the pool holds.
+	want_.clear();
+	sim_->for_each_wet_tile([&](int32_t tx, int32_t tz, uint32_t version) {
+		const int32_t dx = tx - cam_tx, dz = tz - cam_tz;
+		if (dx >= -HALF && dx < HALF && dz >= -HALF && dz < HALF) {
+			want_.push_back({ int64_t(dx) * dx + int64_t(dz) * dz, tx, tz, version });
+		}
+	});
+	std::sort(want_.begin(), want_.end(), [](const Want &a, const Want &b) { return a.d2 < b.d2; });
+	if (want_.size() > vox::WATER_POOL_SLOTS) {
+		want_.resize(vox::WATER_POOL_SLOTS);
+	}
+	stamp_++;
+	for (const Want &w : want_) {
+		const uint32_t e = entry(w.tx, w.tz);
+		want_stamp_[e] = stamp_;
+		want_tx_[e] = w.tx;
+		want_tz_[e] = w.tz;
+	}
+	// Entries whose tile dried or left the window (or another tile takes the entry): their slot is free.
+	size_t keep = 0;
+	for (const uint32_t e : wet_entries_) {
+		Entry &t = table_[e];
+		if (want_stamp_[e] == stamp_ && want_tx_[e] == t.tx && want_tz_[e] == t.tz) {
+			wet_entries_[keep++] = e;
+			continue;
+		}
+		pool_free_.push_back(uint32_t(t.pool));
+		t.pool = -1;
+		if (want_stamp_[e] != stamp_) {
+			ups.push_back(header(e, t.tx, t.tz, 0));  // no water there now
+		}
+		t.version = 0;
+	}
+	wet_entries_.resize(keep);
+	// The wanted tiles that changed (or are new), within the byte cap; the rest next frame.
+	for (const Want &w : want_) {
+		const uint32_t e = entry(w.tx, w.tz);
+		Entry &t = table_[e];
+		if (t.pool >= 0 && t.tx == w.tx && t.tz == w.tz && t.version == w.version) {
+			continue;
+		}
+		if (bytes >= uint64_t(std::max(upload_cap, 0)) || (t.pool < 0 && pool_free_.empty())) {
+			break;
+		}
+		if (t.pool < 0) {
+			t.pool = int32_t(pool_free_.back());
+			pool_free_.pop_back();
+			wet_entries_.push_back(e);
+		}
+		t.tx = w.tx;
+		t.tz = w.tz;
+		t.version = w.version;
+		vox::WaterUpload u = header(e, w.tx, w.tz, 1u | (uint32_t(t.pool) << 8));
+		u.cols.resize(uints);
+		sim_->pack_tile(w.tx, w.tz, u.cols.data());
+		t.ylo = INT32_MAX;
+		t.yhi = INT32_MIN;
+		for (const uint32_t sp : u.cols) {
+			if (sp != 0) {
+				const int32_t b = int32_t(sp << 12) >> 12;  // water_pack_span: bits 0-19 signed
+				t.ylo = std::min(t.ylo, b);
+				t.yhi = std::max(t.yhi, b + int32_t((sp >> 20) & 0x3FFu));
+			}
+		}
+		bytes += uints * 4;
+		ups.push_back(std::move(u));
+	}
+	// The box of the drawn water (rays that miss it skip the walk).
+	int32_t box[6] = { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN, INT32_MIN };
+	for (const uint32_t e : wet_entries_) {
+		const Entry &t = table_[e];
+		box[0] = std::min(box[0], t.tx * vox::WATER_TILE_VOX);
+		box[1] = std::min(box[1], t.ylo);
+		box[2] = std::min(box[2], t.tz * vox::WATER_TILE_VOX);
+		box[3] = std::max(box[3], (t.tx + 1) * vox::WATER_TILE_VOX);
+		box[4] = std::max(box[4], t.yhi);
+		box[5] = std::max(box[5], (t.tz + 1) * vox::WATER_TILE_VOX);
+	}
+	if (wet_entries_.empty()) {
+		box[0] = box[1] = box[2] = 1;
+		box[3] = box[4] = box[5] = 0;
+	}
+	if (std::memcmp(box, box_, sizeof(box)) != 0) {
+		std::memcpy(box_, box, sizeof(box));
+		vox::WaterUpload a = header(vox::WATER_TABLE, box[0], box[1], uint32_t(box[2]));
+		vox::WaterUpload b = header(vox::WATER_TABLE + 1, box[3], box[4], uint32_t(box[5]));
+		a.header[3] = b.header[3] = 0;
+		ups.push_back(std::move(a));
+		ups.push_back(std::move(b));
 	}
 	std::lock_guard<std::mutex> lock(up_mutex_);
-	slots_with_water_ = with;
+	slots_with_water_ = uint32_t(wet_entries_.size());
 	upload_bytes_last_ = bytes;
 	upload_bytes_total_ += bytes;
 	uploads_total_ += ups.size();
@@ -275,7 +375,33 @@ Dictionary VoxelWater::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 	int32_t cx = 0, cz = 0, bottom = 0;
 	int kind = 0;
 	double t = 0.0;
-	if (!sim_->raycast(o, dv, max_dist / vs, cx, cz, bottom, kind, t)) {
+	bool hit = sim_->raycast(o, dv, max_dist / vs, cx, cz, bottom, kind, t);
+	// The generated sea: its surface plane where the column under it is sea (the caller stops the ray
+	// at the ground, so a filled-in sea is not hit), or the ray starting in it.
+	const int32_t L = sim_->sea_level();
+	if (L != INT32_MIN) {
+		double ts = -1.0;
+		int32_t surf = 0;
+		if (o[1] < L && sea_at(int32_t(std::floor(o[0])), int32_t(std::floor(o[2])), surf) && o[1] >= surf - 1) {
+			ts = 0.0;
+		} else if (o[1] >= L && dv[1] < -1e-9) {
+			ts = (L - o[1]) / dv[1];
+		}
+		if (ts >= 0.0 && ts <= max_dist / vs && (!hit || ts < t)) {
+			const int32_t x = int32_t(std::floor(o[0] + dv[0] * ts)), z = int32_t(std::floor(o[2] + dv[2] * ts));
+			if (ts == 0.0 || sea_at(x, z, surf)) {
+				const int C = sim_->column_vox();
+				hit = true;
+				t = ts;
+				cx = x >= 0 ? x / C : -((-x + C - 1) / C);
+				cz = z >= 0 ? z / C : -((-z + C - 1) / C);
+				bottom = surf;
+				kind = vox::WATER_SOURCE;
+				d["sea"] = true;
+			}
+		}
+	}
+	if (!hit) {
 		return d;
 	}
 	d["position"] = origin + n * real_t(t * vs);
@@ -290,7 +416,9 @@ int64_t VoxelWater::scoop(Vector2i column, int bottom, int64_t units) {
 	if (busy_.load()) {
 		return -1;
 	}
-	return sim_->take_finite(column.x, column.y, bottom, units);
+	const int64_t got = sim_->take_finite(column.x, column.y, bottom, units);
+	// The generated sea where it is not simulated: never used up.
+	return got == 0 && sim_->sea_column(column.x, column.y) ? units : got;
 }
 
 int64_t VoxelWater::pour_units(Vector3 at, int64_t units) {
@@ -324,13 +452,22 @@ float VoxelWater::surface_at(Vector3 feet, float height) {
 	const int32_t x = int32_t(std::floor(feet.x / vs)), z = int32_t(std::floor(feet.z / vs));
 	const int C = sim_->column_vox();
 	const int32_t cx = x >= 0 ? x / C : -((-x + C - 1) / C), cz = z >= 0 ? z / C : -((-z + C - 1) / C);
+	const double f = feet.y / vs, h = (feet.y + height) / vs;
+	// The generated sea (simulated or not): from its bed up to the level, over the feet. The sea is a
+	// function, so this needs no tick to be finished.
+	float sea = NAN;
+	int32_t surf = 0;
+	const int32_t L = sim_->sea_level();
+	if (L != INT32_MIN && f < L && sim_->sea_column(cx, cz, &surf) && f >= surf - 2) {
+		sea = float(L * vs);
+	}
 	if (busy_.load()) {
-		return (cx == surf_cx_ && cz == surf_cz_) ? surf_last_ : NAN;
+		const float last = (cx == surf_cx_ && cz == surf_cz_) ? surf_last_ : NAN;
+		return std::isnan(last) ? sea : (std::isnan(sea) ? last : std::max(last, sea));
 	}
 	vox::WaterSpan sp[vox::WATER_SPANS];
 	const int n = sim_->column_spans_c(cx, cz, sp);
-	const double f = feet.y / vs, h = (feet.y + height) / vs;
-	float best = NAN;
+	float best = sea;
 	for (int k = 0; k < n; ++k) {
 		// Water from below the feet (a little: standing on its floor) up past them, under the head.
 		if (sp[k].bottom <= h && sp[k].top() >= f - 0.5) {
@@ -430,6 +567,8 @@ Dictionary VoxelWater::get_stats() const {
 	d["ground_waits_last"] = int64_t(s.ground_waits_last);
 	d["drop_searches_last"] = int64_t(s.drop_searches_last);
 	d["units_scooped"] = s.units_scooped;
+	d["sea_filled"] = s.sea_filled;
+	d["sea_filled_last"] = int64_t(s.sea_filled_last);
 	d["moves_last"] = int64_t(s.moves_last);
 	d["processed_total"] = int64_t(s.processed_total);
 	d["tick_ms_last"] = s.tick_ms_last;
