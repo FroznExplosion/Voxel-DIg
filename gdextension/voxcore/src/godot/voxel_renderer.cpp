@@ -179,6 +179,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_rings"), &VoxelRenderer::get_rings);
 	ClassDB::bind_method(D_METHOD("set_physics", "physics"), &VoxelRenderer::set_physics);
 	ClassDB::bind_method(D_METHOD("get_physics"), &VoxelRenderer::get_physics);
+	ClassDB::bind_method(D_METHOD("set_water", "water"), &VoxelRenderer::set_water);
+	ClassDB::bind_method(D_METHOD("get_water"), &VoxelRenderer::get_water);
 	ClassDB::bind_method(D_METHOD("set_step_cap", "steps"), &VoxelRenderer::set_step_cap);
 	ClassDB::bind_method(D_METHOD("get_step_cap"), &VoxelRenderer::get_step_cap);
 	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &VoxelRenderer::set_debug_view);
@@ -214,7 +216,7 @@ void VoxelRenderer::_notification(int p_what) {
 	Array rids;
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
-				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_,
+				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_ }) {
 		rids.push_back(r);
 	}
@@ -261,6 +263,16 @@ Ref<VoxelPhysics> VoxelRenderer::get_physics() const {
 	return physics_;
 }
 
+void VoxelRenderer::set_water(const Ref<VoxelWater> &w) {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	water_ = w;
+}
+
+Ref<VoxelWater> VoxelRenderer::get_water() const {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	return water_;
+}
+
 void VoxelRenderer::set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground) {
 	std::lock_guard<std::mutex> lock(settings_mutex_);
 	sun_dir_ = sun_dir.normalized();
@@ -279,6 +291,10 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["objects_drawn"] = int64_t(objects_drawn_);
 	d["objects_skipped"] = int64_t(objects_skipped_);
 	d["objects_pool_uints"] = int64_t(pool_used_);
+	d["water_gpu_ms"] = water_gpu_ms_;
+	d["water_slots"] = int64_t(water_slots_);
+	d["water_upload_bytes"] = int64_t(water_upload_bytes_);
+	d["water_pipeline"] = water_pipeline_.is_valid();
 	d["callback_cpu_ms"] = callback_cpu_ms_;
 	d["upload_cpu_ms"] = upload_cpu_ms_;
 	d["upload_bytes"] = int64_t(upload_bytes_);
@@ -433,6 +449,13 @@ bool VoxelRenderer::ensure_init() {
 		objects_buf_ = rd_->storage_buffer_create(OBJECTS_MAX * sizeof(ObjectRow));
 		pool_buf_ = rd_->storage_buffer_create(POOL_UINTS * 4u);
 		pool_free_.push_back({ 0, POOL_UINTS });
+	}
+	water_shader_ = compile("res://shaders/voxel_water.glsl", "VoxelWater");
+	if (water_shader_.is_valid()) {
+		water_pipeline_ = rd_->compute_pipeline_create(water_shader_);
+		water_tiles_buf_ = rd_->storage_buffer_create(vox::WATER_TILE_SLOTS * 16u);
+		water_cols_buf_ = rd_->storage_buffer_create(vox::WATER_TILE_SLOTS * vox::WATER_SLOT_UINTS * 4u);
+		rd_->buffer_clear(water_tiles_buf_, 0, vox::WATER_TILE_SLOTS * 16u);
 	}
 	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
 	if (sample_shader_.is_valid()) {
@@ -777,7 +800,7 @@ void VoxelRenderer::on_samples(const PackedByteArray &data) {
 
 void VoxelRenderer::read_timestamps() {
 	const uint32_t n = rd_->get_captured_timestamps_count();
-	uint64_t t_begin = 0, t_march = 0, t_obj = 0, t_comp = 0, g_begin = 0, g_end = 0;
+	uint64_t t_begin = 0, t_march = 0, t_obj = 0, t_water = 0, t_comp = 0, g_begin = 0, g_end = 0;
 	int64_t g_sectors = 0;
 	double pass_ms[8] = {};
 	uint64_t prev = 0;
@@ -807,6 +830,8 @@ void VoxelRenderer::read_timestamps() {
 			t_march = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelObjects end") {
 			t_obj = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == "VoxelWater end") {
+			t_water = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelComposite end") {
 			t_comp = rd_->get_captured_timestamp_gpu_time(i);
 		}
@@ -823,7 +848,9 @@ void VoxelRenderer::read_timestamps() {
 	if (t_begin && t_march >= t_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
 		march_gpu_ms_ = double(t_march - t_begin) / 1.0e6;  // nanoseconds
-		const uint64_t t_before_comp = t_obj >= t_march ? t_obj : t_march;
+		const uint64_t t_before_water = t_obj >= t_march ? t_obj : t_march;
+		water_gpu_ms_ = t_water >= t_before_water ? double(t_water - t_before_water) / 1.0e6 : 0.0;
+		const uint64_t t_before_comp = t_water >= t_before_water ? t_water : t_before_water;
 		objects_gpu_ms_ = t_obj >= t_march ? double(t_obj - t_march) / 1.0e6 : 0.0;
 		if (t_comp >= t_before_comp) {
 			composite_gpu_ms_ = double(t_comp - t_before_comp) / 1.0e6;
@@ -1011,6 +1038,9 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		if (drawn > 0) {
 			rd_->capture_timestamp("VoxelObjects end");
 		}
+		if (run_water(sd, push, size)) {
+			rd_->capture_timestamp("VoxelWater end");
+		}
 	}
 
 	// Composite into Godot's own framebuffer: colour, velocity, depth.
@@ -1066,6 +1096,71 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	callback_cpu_ms_ = ms_since(t0);
 	internal_size_ = size;
 	status_ = velocity.is_valid() ? "ok" : "ok (no velocity buffer)";
+}
+
+// The water pass (Docs/WaterPlan.md step 2): the water's packed tile uploads (buffer_update: uploads,
+// never a read-back), then shaders/voxel_water.glsl over the march's images when any slot near the
+// camera holds water. Returns true when it dispatched.
+bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size) {
+	Ref<VoxelWater> water;
+	{
+		std::lock_guard<std::mutex> lock(settings_mutex_);
+		water = water_;
+	}
+	if (water.is_null() || !water_pipeline_.is_valid()) {
+		water_slots_ = 0;
+		return false;
+	}
+	water_ups_.clear();
+	uint32_t with = 0;
+	water->take_uploads(water_ups_, with);
+	const int column_vox = water->get_column_voxels();
+	water = Ref<VoxelWater>();
+	uint64_t bytes = 0;
+	for (const vox::WaterUpload &u : water_ups_) {
+		PackedByteArray h;
+		h.resize(16);
+		std::memcpy(h.ptrw(), u.header, 16);
+		rd_->buffer_update(water_tiles_buf_, u.slot * 16u, 16, h);
+		bytes += 16;
+		if (!u.cols.empty() && u.cols.size() <= vox::WATER_SLOT_UINTS) {
+			PackedByteArray c;
+			c.resize(int64_t(u.cols.size() * 4));
+			std::memcpy(c.ptrw(), u.cols.data(), u.cols.size() * 4);
+			rd_->buffer_update(water_cols_buf_, u.slot * vox::WATER_SLOT_UINTS * 4u, uint32_t(c.size()), c);
+			bytes += uint64_t(c.size());
+		}
+	}
+	water_upload_bytes_ = bytes;
+	water_slots_ = with;
+	if (with == 0) {
+		return false;
+	}
+	// The ring march's push constants; cam.w the column width, sun_dir.w the time, ground_color.w how
+	// far water is looked for (ring 0's half width and a half: the uploaded tiles' reach).
+	PackedByteArray push = rings_push;
+	const int32_t c = column_vox;
+	std::memcpy(push.ptrw() + 12, &c, 4);
+	const float time = float(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 3600.0));
+	std::memcpy(push.ptrw() + 44, &time, 4);
+	const float reach = 8.0f * 64.0f * 1.5f;
+	std::memcpy(push.ptrw() + 92, &reach, 4);
+	TypedArray<Ref<RDUniform>> u;
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 2, img_depth_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 3, img_normal_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, water_tiles_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, water_cols_buf_));
+	const RID set0 = UniformSetCacheRD::get_cache(water_shader_, 0, u);
+	const int64_t cl = rd_->compute_list_begin();
+	rd_->compute_list_bind_compute_pipeline(cl, water_pipeline_);
+	rd_->compute_list_bind_uniform_set(cl, set0, 0);
+	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
+	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
+	rd_->compute_list_end();
+	return true;
 }
 
 bool VoxelRenderer::pool_alloc(uint32_t len, uint32_t &off) {

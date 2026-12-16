@@ -81,6 +81,10 @@ with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What 
   taken on this desktop.
 - **Check which GPU Godot used**: the run's first lines name the Vulkan device. A run on the Radeon
   iGPU is not a measurement of the game.
+- **Windowed passes run uncapped (`--no-vsync`).** A test window is parked off the screen; with vsync
+  on, Windows gives it about 4 presents a second and the GPU drops to idle clocks (fly pass: 3.9 fps,
+  march "5 ms" instead of 0.7). A vsync-on run in a test window measures nothing on this PC, and
+  dropped-frame counts against vblanks mean nothing there either.
 - Timing runs only with the user's **Godot editor closed** (it inflates frame times
   several-fold). If it is open, do other work and come back later. Never close it yourself.
 - **Heat:** the CPU temperature cannot be read (Windows' thermal zone reports a fixed 16.9 °C), so

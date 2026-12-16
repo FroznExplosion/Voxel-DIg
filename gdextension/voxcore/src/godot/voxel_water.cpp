@@ -3,6 +3,9 @@
 #include <godot_cpp/core/class_db.hpp>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
 
 using namespace godot;
 
@@ -24,12 +27,18 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("count_finite"), &VoxelWater::count_finite);
 	ClassDB::bind_method(D_METHOD("state_hash"), &VoxelWater::state_hash);
 	ClassDB::bind_method(D_METHOD("spans_in", "x0", "z0", "x1", "z1"), &VoxelWater::spans_in);
+	ClassDB::bind_method(D_METHOD("attach_rings", "rings"), &VoxelWater::attach_rings);
+	ClassDB::bind_method(D_METHOD("pour_box", "lo", "hi"), &VoxelWater::pour_box);
+	ClassDB::bind_method(D_METHOD("frame", "camera", "upload_cap"), &VoxelWater::frame);
+	ClassDB::bind_method(D_METHOD("set_tick_interval_ms", "ms"), &VoxelWater::set_tick_interval_ms);
+	ClassDB::bind_method(D_METHOD("get_tick_interval_ms"), &VoxelWater::get_tick_interval_ms);
+	ClassDB::bind_method(D_METHOD("debug_take_uploads"), &VoxelWater::debug_take_uploads);
 }
 
 VoxelWater::VoxelWater() {
 	ground_ = std::make_shared<vox::WaterBoxGround>();
 	pool_ = std::make_unique<vox::JobPool>(1);
-	create(4, 20000);
+	reset(4, 20000);
 }
 
 VoxelWater::~VoxelWater() {
@@ -37,15 +46,39 @@ VoxelWater::~VoxelWater() {
 }
 
 void VoxelWater::create(int column_vox, int budget_columns) {
-	if (busy_.load()) {
-		return;
-	}
+	run([this, column_vox, budget_columns]() { reset(column_vox, budget_columns); });
+}
+
+void VoxelWater::reset(int column_vox, int budget_columns) {
 	vox::WaterConfig cfg;
 	cfg.column_vox = column_vox;
 	cfg.budget_columns = budget_columns;
-	std::shared_ptr<vox::WaterBoxGround> g = ground_;
-	sim_ = std::make_unique<vox::WaterSim>(cfg, [g](const vox::IVec3s &s, vox::SectorOccupancy &out) { return g->sector(s, out); });
-	queued_.clear();
+	if (rings_.is_valid()) {
+		const vox::SimRegion *reg = rings_->sim_region();
+		std::shared_ptr<std::atomic<size_t>> need = ops_needed_;
+		sim_ = std::make_unique<vox::WaterSim>(cfg, [reg, need](const vox::IVec3s &s, vox::SectorOccupancy &out) {
+			return reg != nullptr && reg->get_current(s, need->load(), out);
+		});
+	} else {
+		std::shared_ptr<vox::WaterBoxGround> g = ground_;
+		sim_ = std::make_unique<vox::WaterSim>(cfg, [g](const vox::IVec3s &s, vox::SectorOccupancy &out) { return g->sector(s, out); });
+	}
+	for (Resident &r : resident_) {
+		r.valid = false;  // every slot is uploaded again (a new column size, new water)
+	}
+}
+
+void VoxelWater::attach_rings(const Ref<VoxelRings> &rings) {
+	run([this, rings]() {
+		rings_ = rings;
+		ops_seen_ = 0;
+		if (rings_.is_valid() && rings_->ring_set()) {
+			// The water starts with the world as it is: ops before now need no wake.
+			ops_seen_ = rings_->ring_set()->edits().size();
+		}
+		ops_needed_->store(ops_seen_);
+		reset(sim_->column_vox(), sim_->config().budget_columns);
+	});
 }
 
 int VoxelWater::get_column_voxels() const {
@@ -69,7 +102,7 @@ void VoxelWater::ground_reset(int floor_y) {
 	run([this, floor_y]() {
 		ground_->floor_y = floor_y;
 		ground_->boxes.clear();
-		create(sim_->column_vox(), sim_->config().budget_columns);  // every cached mask is stale
+		reset(sim_->column_vox(), sim_->config().budget_columns);  // every cached mask is stale
 	});
 }
 
@@ -86,6 +119,143 @@ void VoxelWater::ground_box(Vector3i lo, Vector3i hi, bool solid) {
 		ground_->boxes.push_back(b);
 		sim_->ground_changed(b.lo, b.hi);
 	});
+}
+
+int64_t VoxelWater::pour_box(Vector3 lo, Vector3 hi) {
+	const double vs = vox::VOXEL_SIZE_M;
+	const Vector3i a(int(std::floor(lo.x / vs)), int(std::floor(lo.y / vs)), int(std::floor(lo.z / vs)));
+	const Vector3i b(int(std::floor(hi.x / vs)), int(std::floor(hi.y / vs)), int(std::floor(hi.z / vs)));
+	return add_finite(a, b - a);
+}
+
+double VoxelWater::frame(Vector3 camera, int upload_cap) {
+	const auto t0 = std::chrono::steady_clock::now();
+	const double vs = vox::VOXEL_SIZE_M;
+	const int32_t cx = int32_t(std::floor(camera.x / vs)), cz = int32_t(std::floor(camera.z / vs));
+	// New edit ops wake the water they touch. The region serves a sector again only once it shows them
+	// (ops_needed_), so the water reads the new ground or waits for it, never the old one.
+	if (rings_.is_valid() && rings_->ring_set()) {
+		const vox::EditLog &elog = rings_->ring_set()->edits();
+		const size_t n = elog.size();
+		if (n > ops_seen_) {
+			const std::shared_ptr<const vox::EditList> snap = elog.snapshot();
+			const size_t m = snap ? std::min(n, snap->size()) : 0;
+			for (size_t i = ops_seen_; i < m; ++i) {
+				std::array<int32_t, 6> b;
+				(*snap)[i].bounds(b.data(), b.data() + 3);
+				run([this, b]() { sim_->ground_changed(b.data(), b.data() + 3); });
+			}
+			ops_woken_ += m - ops_seen_;
+			ops_seen_ = m;
+			ops_needed_->store(m);
+		}
+	}
+	run([this, cx, cz]() { sim_->set_focus(cx, cz); });
+	if (poll()) {
+		pack(cx >> 6, cz >> 6, upload_cap);
+		const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		if (now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
+			last_tick_usec_ = now;
+			start_tick();
+		}
+	}
+	frame_ms_last_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return frame_ms_last_;
+}
+
+void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
+	// The 16 x 16 tiles around the camera (one per slot), nearest first.
+	static std::vector<std::pair<int, int>> order;
+	if (order.empty()) {
+		for (int dz = -8; dz < 8; ++dz) {
+			for (int dx = -8; dx < 8; ++dx) {
+				order.emplace_back(dx, dz);
+			}
+		}
+		std::stable_sort(order.begin(), order.end(), [](const auto &a, const auto &b) {
+			return a.first * a.first + a.second * a.second < b.first * b.first + b.second * b.second;
+		});
+	}
+	const int n = sim_->columns_per_tile();
+	const size_t uints = size_t(n) * size_t(n) * vox::WATER_SPANS;
+	const uint32_t C = uint32_t(sim_->column_vox());
+	std::vector<vox::WaterUpload> ups;
+	uint64_t bytes = 0;
+	for (const auto &o : order) {
+		const int32_t tx = cam_tx + o.first, tz = cam_tz + o.second;
+		const uint32_t slot = uint32_t(tx & 15) + 16u * uint32_t(tz & 15);
+		uint32_t ver = 0, wet = 0;
+		sim_->tile_info(tx, tz, ver, wet);
+		const bool has = wet > 0;
+		Resident &r = resident_[slot];
+		const bool same = r.valid && r.tx == tx && r.tz == tz;
+		if (same && (r.version == ver || (!has && !r.has))) {
+			continue;
+		}
+		if (!has && r.valid && !r.has) {
+			r.tx = tx;  // a dry tile in place of a dry one: the GPU already reads no water there
+			r.tz = tz;
+			r.version = ver;
+			continue;
+		}
+		if (bytes >= uint64_t(std::max(upload_cap, 0))) {
+			break;  // the rest next frame
+		}
+		vox::WaterUpload u;
+		u.slot = slot;
+		u.header[0] = uint32_t(tx);
+		u.header[1] = uint32_t(tz);
+		u.header[2] = has ? 1u : 0u;
+		u.header[3] = C;
+		if (has) {
+			u.cols.resize(uints);
+			sim_->pack_tile(tx, tz, u.cols.data());
+			bytes += uints * 4;
+		}
+		bytes += 16;
+		ups.push_back(std::move(u));
+		r.valid = true;
+		r.tx = tx;
+		r.tz = tz;
+		r.version = ver;
+		r.has = has;
+	}
+	uint32_t with = 0;
+	for (const Resident &r : resident_) {
+		with += (r.valid && r.has) ? 1u : 0u;
+	}
+	std::lock_guard<std::mutex> lock(up_mutex_);
+	slots_with_water_ = with;
+	upload_bytes_last_ = bytes;
+	upload_bytes_total_ += bytes;
+	uploads_total_ += ups.size();
+	for (auto &u : ups) {
+		pending_.push_back(std::move(u));
+	}
+}
+
+void VoxelWater::take_uploads(std::vector<vox::WaterUpload> &out, uint32_t &slots_with_water) {
+	std::lock_guard<std::mutex> lock(up_mutex_);
+	for (auto &u : pending_) {
+		out.push_back(std::move(u));
+	}
+	pending_.clear();
+	slots_with_water = slots_with_water_;
+}
+
+Dictionary VoxelWater::debug_take_uploads() {
+	std::vector<vox::WaterUpload> ups;
+	uint32_t with = 0;
+	take_uploads(ups, with);
+	int64_t bytes = 0;
+	for (const auto &u : ups) {
+		bytes += 16 + int64_t(u.cols.size()) * 4;
+	}
+	Dictionary d;
+	d["uploads"] = int64_t(ups.size());
+	d["bytes"] = bytes;
+	d["slots_with_water"] = int64_t(with);
+	return d;
 }
 
 int64_t VoxelWater::add_finite(Vector3i lo, Vector3i size) {
@@ -171,6 +341,7 @@ Dictionary VoxelWater::get_stats() const {
 	d["processed_last"] = int64_t(s.processed_last);
 	d["carried_last"] = int64_t(s.carried_last);
 	d["changed_last"] = int64_t(s.changed_last);
+	d["ground_waits_last"] = int64_t(s.ground_waits_last);
 	d["moves_last"] = int64_t(s.moves_last);
 	d["processed_total"] = int64_t(s.processed_total);
 	d["tick_ms_last"] = s.tick_ms_last;
@@ -187,6 +358,13 @@ Dictionary VoxelWater::get_stats() const {
 	d["ground_ms_total"] = s.ground_ms_total;
 	d["wet_columns"] = int64_t(wet);
 	d["fed_columns"] = int64_t(fed);
+	d["ground"] = rings_.is_valid() ? "rings" : "boxes";
+	d["ops_woken"] = int64_t(ops_woken_);
+	d["frame_ms_last"] = frame_ms_last_;
+	d["upload_bytes_last"] = int64_t(upload_bytes_last_);
+	d["upload_bytes_total"] = int64_t(upload_bytes_total_);
+	d["uploads_total"] = int64_t(uploads_total_);
+	d["slots_with_water"] = int64_t(slots_with_water_);
 	return d;
 }
 

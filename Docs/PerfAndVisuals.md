@@ -96,7 +96,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | V12 | **Volumetric light shafts** (froxels, shadowed by coarse occupancy) | God rays through dust after destruction | P6 | High+ | — |
 | V13 | **Emissive voxels + bloom** (light lists; ReSTIR DI later) | Lamps, lava, fire | P6 | All / High+ | — |
 | V14 | **Blue-noise dithered transparency + TAA** for glass and leaves | Transparency without sorting | P6 | All | [Teardown breakdown](https://juandiegomontoya.github.io/teardown_breakdown.html) |
-| V15 | **Water voxels**: animated top-face normals, ray-marched reflections, depth tint, edge foam | Blocky but alive | P5 | All | — |
+| V15 | **Water voxels**: animated top-face normals, ray-marched reflections, depth tint, edge foam | Blocky but alive | P5; **Built** in part (WaterPlan step 2, 2026-12-15): a water pass over ring-0 water, animated normals, fresnel sky, depth tint, glint, 0.30-0.39 ms; no foam, no terrain reflections yet | All | — |
 | V16 | **Short reflection rays** for wet and metal voxels | Puddles and steel catch light | P6 | High+ | — |
 | V17 | **Clouds + cloud shadows** (2D layer first) | Moving light over a far landscape | P6 | Medium+ | — |
 | V18 | **Per-voxel-face radiance cache GI** | Real bounce light and interiors | P6 | High, Ultra | See R20 |

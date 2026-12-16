@@ -11,7 +11,8 @@ extends Node3D
 ## bodies in the same Jolt world (setting "islands", Docs/IslandPlan.md).
 ##
 ## Passes (flags after `--`): `--fly` runs tools/shots/fly_pass.gd (the Phase 1 gate flight),
-## `--walk` runs tools/shots/walk_pass.gd (the player walking, with timings), `--edit` runs
+## `--walk` runs tools/shots/walk_pass.gd (the player walking, with timings), `--water` runs
+## tools/shots/water_pass.gd (a pond, a spill and a spring, drawn), `--edit` runs
 ## tools/shots/edit_pass.gd (the editing gate), `--fall` runs tools/shots/fall_pass.gd (a cut tower
 ## falls as a body and is drawn). `--cpu-gen` /
 ## `--gpu-gen` override the "terrain_gen" setting for the run (in memory, never saved): rings 1+
@@ -42,6 +43,10 @@ const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view"
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
 var physics: VoxelPhysics
+## Water (Docs/WaterPlan.md step 2): columns on the simulation region, ticked on its own worker at
+## 10 Hz, drawn by the renderer's water pass. A rebuilt world starts with no water.
+var water: VoxelWater
+const WATER_UPLOAD_CAP := 256 << 10
 var player: PlayerController
 var edit_tool: EditTool
 var overlay: DebugOverlay
@@ -69,6 +74,8 @@ func _ready() -> void:
 		if a.begins_with("--rings="):  # a pass on fewer LOD rings (in memory, never saved)
 			Settings.set_value(&"lod_rings", clampi(int(a.substr(8)) - 4, 0, RINGS - 4))
 	renderer = VoxelRenderer.new()
+	water = VoxelWater.new()
+	renderer.set_water(water)
 	_create_world(_gen_is_gpu(Settings.get_value(&"terrain_gen")))
 	var comp := Compositor.new()
 	comp.compositor_effects = [renderer]
@@ -106,6 +113,8 @@ func _ready() -> void:
 		_start_pass("res://tools/shots/fall_pass.gd")
 	elif "--faredit" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/far_edit_pass.gd")
+	elif "--water" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/water_pass.gd")
 	elif "--options" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/options_shot.gd")
 
@@ -116,6 +125,7 @@ func _exit_tree() -> void:
 	if renderer != null:
 		renderer.set_physics(null)
 		renderer.set_rings(null)
+		renderer.set_water(null)
 
 
 ## A new ring set (and the collision reading its ring 0). The old ones go when their last reference
@@ -136,6 +146,7 @@ func _create_world(gpu: bool, edits_in: Variant = null) -> void:
 	physics = VoxelPhysics.new()
 	physics.create(world)
 	renderer.set_physics(physics)
+	water.attach_rings(world)
 	loading = true
 	_gpu_checked = not gpu
 
@@ -240,6 +251,8 @@ func _process(delta: float) -> void:
 	renderer.set_lighting(dir, sun.light_color * sun.light_energy, Color(0.36, 0.44, 0.58), Color(0.2, 0.18, 0.16))
 	world.update(camera.global_position, COMMIT_MS_LOADING if loading else COMMIT_MS_PLAY,
 			UPLOAD_CAP_LOADING if loading else UPLOAD_CAP_PLAY)
+	# Water: edits wake it, its worker ticks at 10 Hz (polled, never waited on), changed tiles upload.
+	water.frame(camera.global_position, WATER_UPLOAD_CAP)
 	# Voxel bodies (pieces cut loose): add the ready ones, step them, read their poses.
 	physics.step_bodies(delta)
 	if not _gpu_checked and Engine.get_process_frames() > 10:

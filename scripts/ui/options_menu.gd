@@ -19,6 +19,7 @@ const KEYS := [
 	["Left / right / middle button", "dig / place / paint (mouse captured); hold to repeat"],
 	["Mouse wheel", "edit radius (0.25 - 16 m; big ones take a few frames)"],
 	["1 - 4", "material: dirt, rock, sand, snow"],
+	["B, N", "pour 1 m^3 of water where you aim; put (or take away) a spring there"],
 	["F8, F9", "save, load the edits"],
 	["F1", "stats overlay"],
 	["F2, F3, F4", "cycle the debug view, upscaler, step cap"],

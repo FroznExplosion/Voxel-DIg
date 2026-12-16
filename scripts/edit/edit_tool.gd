@@ -64,6 +64,24 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		if f != null:
 			f.store_buffer(scene.world.save_edits())
 			last_action = "saved %d ops" % scene.world.get_edit_count()
+	elif (k.keycode == KEY_B or k.keycode == KEY_N) and "water" in scene and scene.water != null:
+		# Water (Docs/WaterPlan.md step 2): B pours 1 m^3 of water 1 m above the aimed point; N puts a
+		# spring (a source) there, or takes away the one in that column.
+		var t := target()
+		if t.is_empty():
+			return
+		var at: Vector3 = t.position
+		if k.keycode == KEY_B:
+			var units: int = scene.water.pour_box(at + Vector3(-0.5, 1.0, -0.5), at + Vector3(0.5, 2.0, 0.5))
+			last_action = "poured %.2f m^3 of water" % (units * scene.water.get_unit_m3()) if units >= 0 else "pouring water"
+		else:
+			var x := floori(at.x / 0.05)
+			var z := floori(at.z / 0.05)
+			if scene.water.remove_source(x, z) > 0:
+				last_action = "spring removed"
+			else:
+				var ok: bool = scene.water.add_source(x, z, floori(at.y / 0.05) + 5)
+				last_action = "spring placed" if ok else "no room for a spring here"
 	elif k.keycode == KEY_F9 and FileAccess.file_exists(SAVE_PATH):
 		var data := PackedByteArray()
 		var f := FileAccess.open_compressed(SAVE_PATH, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)

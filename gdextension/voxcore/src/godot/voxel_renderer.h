@@ -4,6 +4,7 @@
 #include "core/gpu_packer.h"
 #include "godot/voxel_physics.h"
 #include "godot/voxel_rings.h"
+#include "godot/voxel_water.h"
 #include "godot/voxel_world.h"
 
 #include <godot_cpp/classes/compositor_effect.hpp>
@@ -54,6 +55,10 @@ public:
 	// physics.objects_snapshot(), uploads a body's grid once (by id) and frees it when the id is gone.
 	void set_physics(const Ref<VoxelPhysics> &p);
 	Ref<VoxelPhysics> get_physics() const;
+	// Water (Docs/WaterPlan.md step 2): each frame the render thread takes its packed tile uploads and,
+	// when a tile near the camera holds water, draws it over the march (shaders/voxel_water.glsl).
+	void set_water(const Ref<VoxelWater> &w);
+	Ref<VoxelWater> get_water() const;
 	void set_step_cap(int v) { step_cap_ = v; }
 	int get_step_cap() const { return step_cap_; }
 	void set_debug_view(int v) { debug_view_ = v; }
@@ -131,6 +136,13 @@ private:
 	std::vector<vox::ObjectView> obj_views_;
 	uint32_t objects_drawn_ = 0, objects_skipped_ = 0, pool_used_ = 0;
 	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);
+	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
+	Ref<VoxelWater> water_;
+	RID water_shader_, water_pipeline_, water_tiles_buf_, water_cols_buf_;
+	std::vector<vox::WaterUpload> water_ups_;
+	uint32_t water_slots_ = 0;
+	uint64_t water_upload_bytes_ = 0;
+	bool run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);
 	bool pool_alloc(uint32_t len, uint32_t &off);
 	void pool_free(PoolRange r);
 	int64_t comp_fb_format_ = -1;
@@ -161,7 +173,7 @@ private:
 
 	// Results.
 	mutable std::mutex stats_mutex_;
-	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
 	double gen_gpu_ms_ = 0.0;
 	double gen_cost_ms_ = 0.0;        // render thread: the last measured generation frame, for the rings' budget
 	uint32_t gen_cost_sectors_ = 0;

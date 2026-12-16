@@ -63,6 +63,24 @@ struct WaterSpan {
 };
 static_assert(sizeof(WaterSpan) == 8, "WaterSpan is 8 bytes");
 
+// A span as the GPU reads it (gpu_layout.h, water buffers): bits 0-19 bottom (signed, level-0 voxels:
+// +-26 km), 20-29 depth (voxels; deeper water is drawn 1023 deep, 51 m), 30-31 kind; 0 = no span.
+inline uint32_t water_pack_span(const WaterSpan &s) {
+	if (s.depth == 0) {
+		return 0u;
+	}
+	const uint32_t d = s.depth > 1023 ? 1023u : s.depth;
+	return (uint32_t(s.bottom) & 0xFFFFFu) | (d << 20) | (uint32_t(s.kind & 3u) << 30);
+}
+
+// One water tile slot's upload (gpu_layout.h, water buffers): the slot's header and, when it has
+// water, its packed columns (empty: only the header is written).
+struct WaterUpload {
+	uint32_t slot = 0;
+	uint32_t header[4] = { 0, 0, 0, 0 };
+	std::vector<uint32_t> cols;
+};
+
 // The level-0 occupancy of a sector; false when it is not available (water next to it waits).
 using WaterGround = std::function<bool(const IVec3s &sector, SectorOccupancy &out)>;
 
@@ -90,6 +108,7 @@ struct WaterStats {
 	uint32_t processed_last = 0;   // columns processed by the last tick
 	uint32_t carried_last = 0;     // columns over the budget, carried to the next tick
 	uint32_t changed_last = 0;     // columns whose water changed in the last tick
+	uint32_t ground_waits_last = 0;  // wet columns whose ground was not available (kept active)
 	uint64_t moves_last = 0;       // finite transfers in the last tick
 	uint64_t processed_total = 0;
 	double tick_ms_last = 0.0;
@@ -143,6 +162,13 @@ public:
 	uint64_t state_hash() const;
 	// Every wet column: cx, cz, and its spans.
 	void for_each_column(const std::function<void(int32_t cx, int32_t cz, const WaterSpan *spans, int n)> &fn) const;
+	// A tile (sector footprint tx, tz): its version (bumped whenever its water changes; 0 when the tile
+	// does not exist) and how many columns hold water.
+	void tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const;
+	// The tile's spans packed for the GPU (water_pack_span), n*n*WATER_SPANS uints, column (lx, lz) at
+	// (lz * n + lx) * WATER_SPANS. False when the tile has no water.
+	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out) const;
+	int columns_per_tile() const { return n_; }
 
 private:
 	struct Ground {
@@ -158,6 +184,7 @@ private:
 		std::vector<uint8_t> edist;     // per column: columns to the spill's dry edge (relax_edge)
 		std::vector<Ground> ground;     // a few sector layers
 		uint32_t wet = 0;               // columns holding a span
+		uint32_t version = 1;           // bumped on every change (uploads compare it)
 	};
 	struct Col {
 		Tile *t = nullptr;
@@ -182,6 +209,7 @@ private:
 	int32_t focus_[2] = { 0, 0 };
 	WaterStats st_;
 	std::unique_ptr<SectorOccupancy> scratch_;
+	bool ground_missing_ = false;  // set by masks() when the ground callback had no sector
 	std::vector<Fall> falls_;
 	std::vector<Move> moves_;
 	std::vector<Fed> feds_;
