@@ -127,7 +127,8 @@ same rules and a table, as brickcity), water in more than 2 spans a column.
    thins to 5 cm and dries; a pit fills level; volume conserved to the unit; a cut-off stream dries
    back; nothing moves in a calm world); `water_bench_probe` (rules ns a column, busy-tick ms for a
    pond spill and a valley breach, a calm tick).
-2. **Drawing ring-0 water in the march** (surface, see-through, depth tint) and an upload budget;
+2. **Drawing ring-0 water in the march** (**built** 2026-12-15 as a pass after the march, section 7)
+   (surface, see-through, depth tint) and an upload budget;
    windowed shot pass; GPU ms uncapped.
 3. **Sources and flowing water**, springs, buckets (place, scoop), the player swimming (Jolt
    character in water: slower, floating).
@@ -176,27 +177,63 @@ bit-row 3D variant for cave pools if spans prove too limited.
   below it, not dropped a column a tick (only water left in the air by a carve, or a bucket, falls).
   A waterfall to draw is step 3's.
 
-**A/B (water_bench_probe, one thread, 20,000 columns a tick).** Taken with the Godot editor open
-(Status.md 2026-12-15): compare the sizes with each other, not with later runs.
+**A/B (water_bench_probe, one thread, 20,000 columns a tick).** Clean run 2026-12-15 21:05 (no other
+Godot running). The first table was taken with the editor open, and before step 1's last rule change
+(deep water never thins outward), so its fronts were slower; it is replaced.
 
 | | 10 cm | **20 cm** | 40 cm |
 |---|---|---|---|
-| rules, ns a column | 405 | 366-384 | 377-383 |
-| pond spill (10 x 10 x 1 m), tick mean / worst | 5.6 / 10.3 ms | 2.6 / 5.0 ms | 1.4 / 2.7 ms |
-| valley breach, tick mean / p95 / worst | 7.0 / 10.5 / 27.2 ms | 4.0 / 8.4 / 14.4 ms | 1.9 / 3.2 / 5.3 ms |
-| breach: columns over the budget (carried) | 8,522 | 1,101 | 0 |
-| breach: flood front at 20 s / 40 s | 3.1 / 5.5 m | 8.0 / 13.0 m | 18.4 / 28.0 m |
-| bucket: lands / all 5 cm / dry | 1.0 / 4.4 / 49 s | 0.5 / 1.8 / 46 s | 0.3 / 0.7 / 36 s |
+| rules, ns a column (spill / breach) | 344 / 308 | 341 / 305 | 350 / 330 |
+| pond spill (10 x 10 x 1 m), tick mean / worst | 5.7 / 7.8 ms | 3.3 / 5.1 ms | 1.9 / 3.1 ms |
+| valley breach, tick mean / p95 / worst | 5.4 / 6.9 / 19.3 ms | 3.4 / 4.8 / 7.5 ms | 1.8 / 2.8 / 4.7 ms |
+| breach: columns over the budget (carried) | 6,111 | 0 | 0 |
+| breach: flood front at 20 s / 40 s | 4.4 / 5.3 m | 12.0 / 20.4 m | 24.0 / 29.6 m |
+| bucket: lands / all 5 cm / dry | 1.0 / 4.4 / 50 s | 0.5 / 1.8 / 46 s | 0.3 / 0.7 / 36 s |
 | a calm tick (settled pond, full lake) | 0.0002 ms | 0.0002 ms | 0.0002 ms |
+| water pass GPU, pond in view (step 2) | - | 0.30 / 0.39 ms | 0.18 / 0.27 ms |
 
-- The cost a column is the same at every size, so a tick costs what the area costs: 10 cm is ~2x
-  20 cm a tick (4x the columns, but the budget caps it, which slows its fronts: 5.5 m in 40 s), 40 cm
+- The cost a column is the same at every size, so a tick costs what the area costs: 10 cm is ~1.7x
+  20 cm a tick (4x the columns, but the budget caps it, which slows its fronts: 5.3 m in 40 s), 40 cm
   is ~half. All fit a 10 Hz worker by a wide margin; a calm world costs nothing at every size.
 - **20 cm stays the default.** 10 cm saturates the budget in a breach and moves floods at a crawl;
-  40 cm is cheaper and faster but steps 40 cm on 5 cm terrain. The column size stays a setting of
-  `VoxelWater.create` so step 2's shot pass can judge 20 vs 40 by eye.
-- **Finite floods are slow at every size** (13 m in 40 s at 20 cm): without momentum, water spreads
+  40 cm is cheaper and faster, but by eye (step 2's shot pass, shots/water_above_40cm.png) a stream
+  breaks into coarse blocks, edge columns straddling a pit's wall leave water on its rim, and a
+  pond's one-voxel level steps show as stair-shaped highlights. The column size stays a setting of
+  `VoxelWater.create`.
+- **Finite floods are slow at every size** (20 m in 40 s at 20 cm): without momentum, water spreads
   like heat. The P5 gate's breach should be a body of sources (section 3.3, fed water moves a column
   a tick: 2 m/s at 20 cm), or finite water needs flow that remembers its speed (virtual pipes:
   2 bytes an edge) - to decide at step 5.
 - No column needed a third span in any scenario (`overflow_refused` 0).
+
+## 7. Step 2 as built (2026-12-15)
+
+`godot/voxel_water` (`attach_rings`, `frame`, uploads), `shaders/voxel_water.glsl`, the renderer's
+water pass, `water_ring_probe` 7, the `--water` shot pass 4 (`tools/shots/water_pass.gd`), keys B and
+N (pour 1 m^3, put or take away a spring).
+
+- **The ground is the simulation region** (`SimRegion::get_current` with the log's size): a sector an
+  edit touched is not served until the region has worked it out again, so water never reads the old
+  ground. A wet column whose ground (or a neighbour's) is not served stays active and looks again next
+  tick; water poured where the ground is not known yet is placed and settles once it is (falls,
+  rests, or is displaced and counted). Without a region (setting `sim_region` off) water waits
+  everywhere: it needs the region.
+- **Edits wake water:** `frame` reads the ops appended since the last frame and calls
+  `ground_changed` with each op's box (queued behind a running tick).
+- **The worker:** `frame` starts a tick every 100 ms and polls it; commands given meanwhile queue.
+  Main thread: 0.004 ms a frame (`water_ring_probe`).
+- **Uploads:** a 16 x 16 window of water tiles around the camera, one GPU slot each
+  (`gpu_layout.h`, "Water"): a tile whose version changed is packed (2 KB at 20 cm) nearest first,
+  256 KB a frame at most; a calm world uploads nothing.
+- **Drawing is a pass of its own, not in the march** (3.4 put it in the march): after the march and
+  the objects pass, before the composite, it reads their depth, walks the ray over water columns in
+  2D (a dry tile in one step) and shades the first water box nearer than that depth: the terrain
+  behind tinted by the depth travelled, fresnel sky, animated top normals (flowing water scrolls),
+  a sun glint, the march's fog. It writes the water's depth, normal and velocity. The march is
+  unchanged, and a frame with no water near the camera skips the pass.
+- **Span packing:** bottom 20 bits (signed: the terrain near the spawn is ~645 m high, voxel 12,900,
+  past 16 bits' 1,638 m), depth 10 bits (deeper water drawn 51 m deep), kind 2 bits.
+- **Cost** (RTX 3070 Ti, test window 1280 x 800, internal 857 x 536, uncapped): the water pass 0.30 ms
+  with a pond below the camera, 0.39 ms grazing, 0.09 ms with no water in view (target 0.5 ms).
+- Not yet: far water (past the uploaded 16 x 16 tiles: ~25 m), foam at edges, waterfalls drawn
+  falling, underwater fog and light (inside water the view is only tinted), reflections of terrain.

@@ -110,7 +110,8 @@ const uint64_t *WaterSim::masks(Tile &t, int32_t sy) {
 	}
 	const auto t0 = Clock::now();
 	if (!ground_ || !ground_(IVec3s{ { t.tx, sy, t.tz } }, *scratch_)) {
-		return nullptr;  // not available: read as blocked, asked again next time
+		ground_missing_ = true;
+		return nullptr;  // not available: read as blocked, asked again next tick
 	}
 	Ground g;
 	g.sy = sy;
@@ -245,6 +246,7 @@ void WaterSim::mark_changed(const Col &c) {
 		c.t->changed[c.i] = tick_;
 		st_.changed_last++;
 	}
+	c.t->version++;
 	wake_around(c);
 }
 
@@ -334,10 +336,16 @@ int64_t WaterSim::add_finite(int32_t x0, int32_t z0, int32_t x1, int32_t z1, int
 	for (int32_t cz = cz0; cz <= cz1; ++cz) {
 		for (int32_t cx = cx0; cx <= cx1; ++cx) {
 			Col c = col(cx, cz);
-			if (blocked(c, y)) {
+			// Ground not known yet (the region is working out a sector an edit touched): pour anyway; the
+			// column waits for its ground, then falls, rests or is displaced (counted) as it must.
+			ground_missing_ = false;
+			if (blocked(c, y) && !ground_missing_) {
 				continue;
 			}
-			const int32_t ceil = run_ceil(c, y);
+			int32_t ceil = run_ceil(c, y);
+			if (ground_missing_) {
+				ceil = INT32_MAX / 4;
+			}
 			// On top of a finite span this water reaches or touches; else a new span (it may fall).
 			WaterSpan *on = nullptr;
 			bool clash = false;
@@ -475,6 +483,7 @@ void WaterSim::tick() {
 	tick_++;
 	visit_stamp_++;
 	st_.changed_last = 0;
+	st_.ground_waits_last = 0;
 	st_.moves_last = 0;
 	cur_.swap(next_);
 	next_.clear();
@@ -501,7 +510,12 @@ void WaterSim::tick() {
 	seeds_.clear();
 	auto t1 = Clock::now();
 	for (const Col &c : cur_) {
+		ground_missing_ = false;
 		decide(c);
+		if (ground_missing_ && c.spans() && span_count(c) > 0) {
+			wake(c);  // its ground is being worked out again (an edit): look once it is there
+			st_.ground_waits_last++;
+		}
 	}
 	st_.decide_ms_total += ms_since(t1);
 	t1 = Clock::now();
@@ -1168,6 +1182,24 @@ uint64_t WaterSim::state_hash() const {
 		}
 	}
 	return h;
+}
+
+void WaterSim::tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const {
+	const Tile *t = tile_c(tx, tz);
+	version = t ? t->version : 0u;
+	wet = t ? t->wet : 0u;
+}
+
+bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out) const {
+	const Tile *t = tile_c(tx, tz);
+	if (!t || t->wet == 0 || t->spans.empty()) {
+		return false;
+	}
+	const size_t n = size_t(n_) * size_t(n_) * WATER_SPANS;
+	for (size_t k = 0; k < n; ++k) {
+		out[k] = water_pack_span(t->spans[k]);
+	}
+	return true;
 }
 
 // ---------------------------------------------------------------------------------------------

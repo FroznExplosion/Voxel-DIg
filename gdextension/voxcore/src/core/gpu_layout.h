@@ -57,11 +57,25 @@
 //                toroidal slots: sector c of ring r lives in slot r*4096 + (c.x&15) + 16*((c.y&15) +
 //                16*(c.z&15)); its heights at r * heights_layout(16,16).total. heights_layout() gives the sizes and offsets. Voxel v of a leaf with
 //                occupancy m is at byte offset popcount(m & ((1 << v) - 1)) (x3 when DIRECT).
+//
+// Water (Docs/WaterPlan.md step 2; core/water; mirrored in shaders/voxel_water.glsl), two buffers of
+// the water pass, apart from the world's:
+//   water tiles  uvec4 per WATER_TILE_SLOTS slot {tx, tz, flags, column_vox}: the water tile (a
+//                sector footprint, 64 x 64 level-0 voxels) held in the slot; flags bit 0: it has water.
+//                Slot = (tx & 15) + 16 * (tz & 15): a 16 x 16 window of tiles around the camera, as
+//                ring 0's. A slot whose tx, tz is not the tile asked for is no water there.
+//   water cols   WATER_SLOT_UINTS uints per slot: the tile's columns (n = 64 / column_vox per edge),
+//                column (lx, lz) at (lz * n + lx) * 2, its two spans lowest first, each packed as
+//                water_pack_span (core/water.h): bits 0-19 bottom (signed, level-0 voxels), 20-29
+//                depth (voxels, at most 1023), 30-31 kind (1 finite, 2 source, 3 flowing); 0 = none.
 #pragma once
 
 #include <cstdint>
 
 namespace vox {
+
+constexpr uint32_t WATER_TILE_SLOTS = 256;
+constexpr uint32_t WATER_SLOT_UINTS = 32u * 32u * 2u;  // 10 cm columns (the finest) x 2 spans
 
 constexpr float VOXEL_SIZE_M = 0.05f;  // one constant, so it can change later (SystemDesign.md 0)
 

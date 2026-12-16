@@ -3,6 +3,35 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-15: Water step 2 (drawn, on the real ground); first baselines on the desktop
+
+Details: [WaterPlan.md](WaterPlan.md) section 7 (step 2), section 6 (the A/B, now a clean run).
+
+- **Water is in the game:** VoxelWater reads its ground from the simulation region, edits wake it,
+  it ticks on its own worker at 10 Hz (polled, never waited on), and changed tiles near the camera
+  upload (256 KB a frame at most, nothing when calm). **B** pours 1 m^3 where you aim, **N** puts a
+  spring there (or takes it away); the F1 overlay has a water line.
+- **Drawn** by a pass of its own after the march (`shaders/voxel_water.glsl`): see-through with a
+  depth tint, fresnel sky, animated normals, a sun glint, fogged; it writes depth, normal and
+  velocity. 0.30 ms with a pond in view, 0.39 grazing, 0.09 with none in view (3070 Ti, internal
+  857 x 536, uncapped). Pictures: shots/water_*_20cm.png and _40cm.png.
+- `water_ring_probe` 7 (rings on the CPU, headless): a pit dug in the generated terrain fills level
+  on its carved floor; volume exact; a fill into the water displaces it and a carve under it drains
+  it, both through the op's wake; uploads only when water changes; `frame` 0.004 ms. `--water` shot
+  pass 4. Two bugs found by it and fixed: a column whose ground was being rebuilt after an edit was
+  dropped from the active list and never looked at again; span bottoms in 16 bits would wrap at
+  1,638 m (the spawn is at ~645 m): now 20 bits.
+- **A/B rerun clean** (nothing else running): ~305-350 ns a column at every size; at 20 cm a pond
+  spill 3.3 ms a tick mean, 5.1 worst; a breach 3.4 mean, 7.5 worst; front 20 m in 40 s. By eye 40 cm
+  is too coarse: **20 cm stays**.
+- **Desktop baselines** (RTX 3070 Ti, test window, `--no-vsync`): fly 1000 m in 20 s, 14,024 frames,
+  frame mean 1.43 ms, p99 2.42, none over 17.5 ms; march 0.70 ms mean, GPU frame 1.10. Edit pass
+  1,024 frames of ~100k-voxel ops: frame mean 9.77 ms, p99 21.2, 41 over 20 ms. `gpu_ring_probe` 49,
+  `gpu_gen_probe` 8. GPU peak 48.7 C, no thermal slowdown.
+- **On this PC a test window must run uncapped:** parked off the screen with vsync on, Windows gives
+  it ~4 presents a second and the GPU idles (fly: 3.9 fps, march "5 ms"). Vsync-on passes in a test
+  window measure nothing here (CLAUDE.md).
+
 ## 2026-12-15: Water step 1 (columns on the CPU); the new PC
 
 Details, the rules as built and the A/B: [WaterPlan.md](WaterPlan.md) section 6.
@@ -21,8 +50,8 @@ Details, the rules as built and the A/B: [WaterPlan.md](WaterPlan.md) section 6.
   stream runs down 10 steps, is calm while fed and dries back in 11 s when cut off; worker ticks give
   the same water as ticking in place.
 - `water_bench_probe` 9 (one thread): ~380 ns a column at every size; at 20 cm a pond spill
-  (10 x 10 x 1 m) 2.6 ms a tick mean, 5.0 worst; a valley breach 4.0 mean, 14.4 worst. **Taken with
-  the Godot editor open: compare sizes with each other only; a clean run is still to do.**
+  (10 x 10 x 1 m) 2.6 ms a tick mean, 5.0 worst; a valley breach 4.0 mean, 14.4 worst. Taken with
+  the Godot editor open: superseded by the clean run in the entry above.
 - Known: finite floods spread without momentum (13 m in 40 s at 20 cm); water poured beside a pit
   spreads as film and about a third dries before reaching it; water is not yet on the simulation
   region, drawn, or woken by edits (steps 2-3).

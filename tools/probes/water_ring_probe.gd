@@ -1,0 +1,152 @@
+extends "res://tools/probes/probe.gd"
+## Water on the real ground (Docs/WaterPlan.md step 2): VoxelWater attached to the rings' simulation
+## region, ticked by `frame` on its worker as the game does, edits waking it. All rings on the CPU,
+## headless.
+##   - water poured over a pit dug in the generated terrain falls into it and fills it level on the
+##     carved floor (the ground is the region's, edits included);
+##   - volume is conserved to the unit while it does;
+##   - an edit filling ground into the water deletes that water (counted), through the op's wake;
+##   - an edit carving a hole under it lets the water drain into the hole;
+##   - uploads: the tiles with water are packed for the renderer; a calm pit uploads nothing more;
+##   - the main thread's part of `frame` is small.
+##     godot --headless --path . --script res://tools/probes/water_ring_probe.gd
+
+const RINGS := 4
+const SEED := 7
+const SIM := 40
+
+var rings: VoxelRings
+var water: VoxelWater
+var cam := Vector3.ZERO
+var frame_ms := PackedFloat64Array()
+
+
+func _frames(n: int, cond := Callable()) -> int:
+	for i in n:
+		rings.update(cam, 8.0, 64 << 20)
+		frame_ms.append(water.frame(cam, 256 << 10))
+		await process_frame
+		if cond.is_valid() and cond.call():
+			return i + 1
+	return -1
+
+
+func _volume_ok() -> bool:
+	var s: Dictionary = water.get_stats()
+	if s.busy:
+		return true
+	return water.count_finite() + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) == int(s.units_added)
+
+
+## Spans in the footprint (metres) as dictionaries; waits for the worker to be idle.
+func _spans(lo: Vector3, hi: Vector3) -> Array:
+	while not water.poll():
+		OS.delay_usec(100)
+	var a := water.spans_in(floori(lo.x / 0.05), floori(lo.z / 0.05), ceili(hi.x / 0.05), ceili(hi.z / 0.05))
+	var out := []
+	for k in range(0, a.size(), 6):
+		out.append({cx = a[k], cz = a[k + 1], bottom = a[k + 2], depth = a[k + 3], kind = a[k + 4]})
+	return out
+
+
+func _run() -> void:
+	rings = VoxelRings.new()
+	rings.gpu_from_ring = 0
+	rings.sim_sectors = SIM
+	rings.create(RINGS, SEED, 0)
+	cam = Vector3(20.0, 0.0, 15.0)
+	cam.y = rings.terrain_height(cam.x, cam.z) + 2.0
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 180000:
+		rings.update(cam, 8.0, 64 << 20)
+		if rings.is_settled() and bool(rings.get_sim_stats().ready):
+			break
+		await process_frame
+	if not check("the rings and the region build", bool(rings.get_sim_stats().ready)):
+		return
+	water = VoxelWater.new()
+	water.attach_rings(rings)
+	water.set_tick_interval_ms(0.0)  # a tick every frame: the probe runs faster than real time
+
+	# A pit 3.2 x 3.2 m, 1.5 m deep, on a solid slab (no cave under it), 6 m from the camera.
+	var rock := VoxelRings.make_value(Color(0.5, 0.48, 0.45), 3)
+	var p := Vector3(25.6, 0.0, 19.2)  # sector-aligned corner (64 voxels = 3.2 m)
+	var h := rings.terrain_height(p.x + 1.6, p.z + 1.6)
+	var floor_y := floorf((h - 1.5) / 0.05) * 0.05
+	rings.edit_box(Vector3(p.x - 0.5, floor_y - 1.0, p.z - 0.5), Vector3(p.x + 3.7, floor_y, p.z + 3.7), 1, rock)
+	rings.edit_box(Vector3(p.x, floor_y, p.z), Vector3(p.x + 3.2, h + 4.0, p.z + 3.2), 0, 0)
+	await _frames(30)
+	note("pit at %s, floor %.2f m (voxel %d), surface %.2f m" % [p, floor_y, roundi(floor_y / 0.05), h])
+
+	# 1 m^3 poured 0.5 m above the pit's middle.
+	var added := water.pour_box(Vector3(p.x + 1.1, h + 0.5, p.z + 1.1), Vector3(p.x + 2.1, h + 1.5, p.z + 2.1))
+	var vol_ok := true
+	var calm := await _frames(3000, func() -> bool:
+		vol_ok = vol_ok and _volume_ok()
+		var s: Dictionary = water.get_stats()
+		return not s.busy and int(s.ticks) > 20 and int(s.active) == 0)
+	var sp := _spans(p - Vector3(1, 0, 1), p + Vector3(4.2, 0, 4.2))
+	var fv := roundi(floor_y / 0.05)
+	var on_floor := sp.size() > 0
+	var tmin := 1 << 30
+	var tmax := -(1 << 30)
+	for s in sp:
+		on_floor = on_floor and s.bottom == fv
+		tmin = mini(tmin, s.bottom + s.depth)
+		tmax = maxi(tmax, s.bottom + s.depth)
+	var st: Dictionary = water.get_stats()
+	note("%d units (%.2f m^3) poured; calm after %d frames; %d columns, top %d..%d; %d ops woken" % [
+			added, added * water.get_unit_m3(), calm, sp.size(), tmin, tmax, st.ops_woken])
+	check("water poured over a pit falls in and fills it level on the carved floor",
+			added > 0 and calm > 0 and on_floor and tmax - tmin <= 1 and sp.size() == 256,
+			"%d columns, all on voxel %d: %s, top %d..%d" % [sp.size(), fv, on_floor, tmin, tmax])
+	check("volume conserved to the unit every frame", vol_ok and _volume_ok())
+
+	# Uploads: the pit's tile is packed; once calm nothing more is.
+	var up: Dictionary = water.debug_take_uploads()
+	await _frames(20)
+	var up2: Dictionary = water.debug_take_uploads()
+	check("the tiles with water are packed for the renderer; a calm pit uploads nothing more",
+			int(up.slots_with_water) >= 1 and int(up2.bytes) == 0,
+			"%d slots with water; then %d bytes in 20 frames" % [up.slots_with_water, up2.bytes])
+
+	# Fill ground into the water: a block on the pit floor, 1.6 x 0.5 x 1.6 m (32 x 10 x 32 voxels).
+	# (Its voxel edges depend on how the op rounds metres; the columns well inside it are checked, and
+	# the count by the volume: held + dried + displaced must still equal what was poured.)
+	var d0 := int(water.get_stats().units_displaced)
+	var w0 := int(water.get_stats().ops_woken)
+	rings.edit_box(Vector3(p.x, floor_y, p.z), Vector3(p.x + 1.6, floor_y + 0.5, p.z + 1.6), 1, rock)
+	await _frames(3000, func() -> bool:
+		var s: Dictionary = water.get_stats()
+		return not s.busy and int(s.units_displaced) > d0 and int(s.active) == 0)
+	var disp := int(water.get_stats().units_displaced) - d0
+	var inside := 0
+	for s in _spans(p + Vector3(0.25, 0, 0.25), p + Vector3(1.35, 0, 1.35)):
+		inside += maxi(0, mini(s.bottom + s.depth, fv + 10) - maxi(s.bottom, fv))
+	check("an edit filling ground into the water deletes it, counted (the op wakes the water)",
+			disp > 0 and inside == 0 and int(water.get_stats().ops_woken) > w0 and _volume_ok(),
+			"displaced %d, %d units left inside the block" % [disp, inside])
+
+	# Carve a hole 1 m deep under the water's far corner: the water drains into it.
+	var low0 := 1 << 30
+	for s in _spans(p, p + Vector3(3.2, 0, 3.2)):
+		low0 = mini(low0, s.bottom)
+	rings.edit_box(Vector3(p.x + 2.4, floor_y - 1.0, p.z + 2.4), Vector3(p.x + 3.2, floor_y, p.z + 3.2), 0, 0)
+	var drained := await _frames(3000, func() -> bool:
+		var s: Dictionary = water.get_stats()
+		if s.busy:
+			return false
+		for x in _spans(p + Vector3(2.4, 0, 2.4), p + Vector3(3.2, 0, 3.2)):
+			if x.bottom < fv - 10:
+				return true
+		return false)
+	check("an edit carving under the water lets it drain into the hole", drained > 0 and _volume_ok(), "%d frames" % drained)
+
+	var sorted := frame_ms.duplicate()
+	sorted.sort()
+	var mean := 0.0
+	for v in frame_ms:
+		mean += v
+	mean /= maxi(frame_ms.size(), 1)
+	note("frame(): mean %.3f ms, p99 %.3f, max %.3f over %d frames" % [mean, sorted[int(sorted.size() * 0.99)], sorted[-1], sorted.size()])
+	check("the main thread's part is small (frame() mean under 0.3 ms)", mean < 0.3, "%.3f ms" % mean)

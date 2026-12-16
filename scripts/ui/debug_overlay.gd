@@ -107,6 +107,13 @@ func text() -> String:
 		var cst: Dictionary = scene.world.get_compaction_stats()
 		lines.append("edit log: %d live ops (of %d), %d compactions%s" % [cst.live_ops, cst.ops, cst.done,
 				(", Delta %.1f MB" % (int(cst.delta_uints) * 4 / 1e6)) if int(cst.delta_uints) > 0 else ""])
+	if "water" in scene and scene.water != null:
+		var ws: Dictionary = scene.water.get_stats()
+		if not ws.busy:
+			var r2: Dictionary = scene.renderer.get_stats() if "renderer" in scene else {}
+			lines.append("water: %d columns (%d fed), %d active, tick %.2f ms, %.0f units held, %d dried; frame %.3f ms; GPU %.2f ms, %d tiles   [B pour, N spring]" % [
+					ws.wet_columns, ws.fed_columns, ws.active, ws.tick_ms_last, ws.units_finite, ws.units_dried,
+					ws.frame_ms_last, r2.get("water_gpu_ms", 0.0), r2.get("water_slots", 0)])
 	if "edit_tool" in scene and scene.edit_tool != null:
 		lines.append(scene.edit_tool.status())
 	if "player" in scene and scene.player != null:
