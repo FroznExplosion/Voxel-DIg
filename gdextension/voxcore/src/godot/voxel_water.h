@@ -81,6 +81,21 @@ public:
 	// Every span in the voxel footprint [x0, x1) x [z0, z1), six ints each: cx, cz, bottom, depth, kind,
 	// aux (kind: 1 finite, 2 source, 3 flowing).
 	PackedInt32Array spans_in(int x0, int z0, int x1, int z1) const;
+	// Buckets (between ticks only: -1 / empty while a worker tick runs; try again next frame).
+	// The first water along a ray (metres): {position, column: Vector2i, bottom, kind, distance}, or {}.
+	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist) const;
+	// Take up to `units` finite units from the body of water holding that span (fed water: all of them,
+	// it is never used up). Returns the units taken.
+	int64_t scoop(Vector2i column, int bottom, int64_t units);
+	// Pour `units` finite units centred on `at` (metres), over a square of columns about a metre
+	// across, landing where they can. Returns the units poured (the rest found no room).
+	int64_t pour_units(Vector3 at, int64_t units);
+	// The units in one bucket (1 m^3).
+	int64_t get_bucket_units() const;
+	// Swimming: the water surface (metres) over a body standing at `feet` (metres) `height` tall: the
+	// top of the highest span in its column that reaches the body; NAN when none. While a worker tick
+	// runs, the last answer for the same column.
+	float surface_at(Vector3 feet, float height);
 	// PROBES: take the queued uploads as the renderer would: {uploads, bytes, slots_with_water}.
 	Dictionary debug_take_uploads();
 
@@ -119,6 +134,8 @@ private:
 	uint64_t upload_bytes_last_ = 0, upload_bytes_total_ = 0, uploads_total_ = 0;
 	double frame_ms_last_ = 0.0;
 	uint64_t ops_woken_ = 0;
+	int32_t surf_cx_ = INT32_MIN, surf_cz_ = INT32_MIN;
+	float surf_last_ = 0.0f;
 };
 
 } // namespace godot

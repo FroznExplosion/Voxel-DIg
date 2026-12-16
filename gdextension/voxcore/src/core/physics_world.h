@@ -20,6 +20,7 @@
 #include "core/occupancy.h"
 #include "core/rings.h"
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -120,6 +121,15 @@ struct PlayerParams {
 	float max_slope_deg = 50.0f;
 	float ground_accel = 12.0f;    // 1/s: how fast velocity reaches the wish on the ground
 	float air_accel = 2.0f;
+	// Swimming (Docs/WaterPlan.md step 3), by the share of the body under water s (0..1): gravity
+	// times (1 - buoyancy * s), so the body floats at s = 1 / buoyancy (chest deep); vertical drag;
+	// horizontal speed times (1 - water_slow * s); jump held deeper than swim_depth swims up.
+	float buoyancy = 1.6f;
+	float water_drag = 3.0f;       // 1/s at s = 1
+	float water_slow = 0.5f;
+	float water_accel = 4.0f;      // 1/s, horizontal, at s = 1
+	float swim_depth = 0.3f;
+	float swim_up_speed = 2.5f;    // m/s
 };
 
 class PlayerCharacter {
@@ -137,6 +147,10 @@ public:
 	// no longer penetrates the terrain. Needs the collision around it built. False if no free spot.
 	bool unstick(float max_up);
 	// One update: `wish` is the horizontal velocity the player asks for (m/s).
+	// The water surface over the player (metres; NAN: no water), from the water layer each frame.
+	void set_water_surface(float y) { water_y_ = y; }
+	// The share of the body under water at the last step (0: dry).
+	float submerged() const { return submerged_; }
 	void step(float dt, float wish_x, float wish_z, bool jump);
 	double last_step_ms() const { return last_ms_; }
 	// The deepest penetration among current contacts (m, >= 0).
@@ -147,6 +161,8 @@ private:
 	std::unique_ptr<Impl> impl_;
 	PhysicsWorld &world_;
 	PlayerParams params_;
+	float water_y_ = NAN;
+	float submerged_ = 0.0f;
 	double last_ms_ = 0.0;
 };
 

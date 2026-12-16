@@ -130,7 +130,7 @@ same rules and a table, as brickcity), water in more than 2 spans a column.
 2. **Drawing ring-0 water in the march** (**built** 2026-12-15 as a pass after the march, section 7)
    (surface, see-through, depth tint) and an upload budget;
    windowed shot pass; GPU ms uncapped.
-3. **Sources and flowing water**, springs, buckets (place, scoop), the player swimming (Jolt
+3. **Sources and flowing water** (**built** 2026-12-15, section 8), springs, buckets (place, scoop), the player swimming (Jolt
    character in water: slower, floating).
 4. **Generated sea level** (CPU + GLSL bit-exact, `gpu_gen_probe` covers it), far drawing.
 5. **The P5 gate:** a dam breach floods a valley with no frame over 20 ms; heat reported.
@@ -237,3 +237,40 @@ N (pour 1 m^3, put or take away a spring).
   with a pond below the camera, 0.39 ms grazing, 0.09 ms with no water in view (target 0.5 ms).
 - Not yet: far water (past the uploaded 16 x 16 tiles: ~25 m), foam at edges, waterfalls drawn
   falling, underwater fog and light (inside water the view is only tinted), reflections of terrain.
+
+## 8. Step 3 as built (2026-12-15)
+
+`core/water` (flow_dirs, take_finite, raycast, finite water into fed), `core/physics_world`
+(swimming), VoxelWater (`raycast`, `scoop`, `pour_units`, `surface_at`), VoxelPhysics
+(`set_water`, `get_player_submerged`), the bucket on **B** and springs on **N** (EditTool).
+`water_probe` 57 (step 3 adds 8 a size), `water_ring_probe` 10 (swimming 3).
+
+- **Toward the nearest drop** (Minecraft; brickcity's 8 studs): fed water on the level (or a step
+  up) pours into a neighbour only if that neighbour is on a shortest way to the nearest drop within
+  reach (R_ columns, 2 m), found by a breadth-first search over the columns open on the same floor,
+  each labelled with the first step(s) that reached it; no drop within reach: all round. A drop is a
+  neighbour open at the water's floor whose own floor is lower (any step down). Worked out once per
+  (column, floor) a tick, only for fed water that pours (a calm stream asks nothing). An edit wakes
+  fed water up to R_ columns around it, since a new hole or wall changes the way.
+  - Consequence: a spring on a ledge runs off the nearest edge, not the one the player meant; the
+    step-1 staircase in `water_probe` needed walls for its stream to go down the steps.
+- **Finite into fed:** finite water higher than a neighbour's fed water runs into it (the usual
+  head-driven share, no thin moves) and is gone, counted in `units_absorbed`: a pond beside a lower
+  stream drains into it; a bucket poured into a stream is lost in it. **Fed into finite is not
+  built:** a stream stops at a pond's edge, and a spring does not fill a pit (it spreads 20 cm deep
+  over the pit's floor, as Minecraft's). Topping a pond up to the stream's level was considered and
+  left out: where the pond overflows, it would make finite water without end, a world that never
+  goes calm and uploads every tick.
+- **Buckets:** one bucket is 1 m^3 (500 units at 20 cm). `take_finite` takes exactly what it asks
+  from the whole connected body, from the top down (the cut level by binary search, then one unit a
+  column until exact), so the level drops evenly; counted in `units_scooped`. Fed water fills the
+  bucket and is never used up. Pouring puts the units over a square about 1 m across, 1 m above the
+  aimed point (it falls). The CPU water raycast walks columns in 2D as the water pass does.
+- **Swimming** (in `PlayerCharacter::step`, so no script changes): s = the share of the 1.8 m body
+  under the surface over the player's column (`surface_at`, read between ticks, else the last answer
+  for that column). Gravity times (1 - 1.6 s): the body floats at s = 0.625 (chest deep, eyes 0.5 m
+  out); vertical drag 3 s per second; walking speed times (1 - 0.5 s), steering at 4/s; Space held
+  past s = 0.3 swims up at 2.5 m/s; afloat, nothing sticks it to the floor. Measured in a 2 m pool:
+  floats 63% under, 2.3 m/s for 4.5 asked, rises 0.85 m in half a second with Space.
+- Not yet: waterfalls drawn falling (lateral water still lands at once), fed water filling ponds,
+  bodies floating, underwater fog and light (inside water the view is only tinted), the bucket drawn.

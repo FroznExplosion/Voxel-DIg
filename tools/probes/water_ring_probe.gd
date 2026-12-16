@@ -8,6 +8,7 @@ extends "res://tools/probes/probe.gd"
 ##   - an edit filling ground into the water deletes that water (counted), through the op's wake;
 ##   - an edit carving a hole under it lets the water drain into the hole;
 ##   - uploads: the tiles with water are packed for the renderer; a calm pit uploads nothing more;
+##   - swimming (step 3): in a 2 m pool the player floats chest deep, moves slower, swims up;
 ##   - the main thread's part of `frame` is small.
 ##     godot --headless --path . --script res://tools/probes/water_ring_probe.gd
 
@@ -35,7 +36,7 @@ func _volume_ok() -> bool:
 	var s: Dictionary = water.get_stats()
 	if s.busy:
 		return true
-	return water.count_finite() + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) == int(s.units_added)
+	return water.count_finite() + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) + int(s.units_scooped) == int(s.units_added)
 
 
 ## Spans in the footprint (metres) as dictionaries; waits for the worker to be idle.
@@ -47,6 +48,75 @@ func _spans(lo: Vector3, hi: Vector3) -> Array:
 	for k in range(0, a.size(), 6):
 		out.append({cx = a[k], cz = a[k + 1], bottom = a[k + 2], depth = a[k + 3], kind = a[k + 4]})
 	return out
+
+
+## Swimming (step 3): a pool 3.2 m square and 2 m deep dug beside the pit; the player (VoxelPhysics on
+## the same rings, the water attached) is put on its floor and floats up chest deep, moves slower than
+## on land, and swims up with jump held.
+func _swim(rock: int) -> void:
+	var q := Vector3(32.0, 0.0, 19.2)
+	var h := rings.terrain_height(q.x + 1.6, q.z + 1.6)
+	var fy := floorf((h - 3.0) / 0.05) * 0.05
+	# A rock basin 0.5 m thick up to 3 m over the floor: the ground here slopes, its rim alone may be low.
+	rings.edit_box(Vector3(q.x - 0.5, fy - 1.0, q.z - 0.5), Vector3(q.x + 3.7, fy + 3.0, q.z + 3.7), 1, rock)
+	rings.edit_box(Vector3(q.x, fy, q.z), Vector3(q.x + 3.2, maxf(h, fy + 3.0) + 4.0, q.z + 3.2), 0, 0)
+	await _frames(30)
+	while not water.poll():
+		OS.delay_usec(100)
+	var added := water.add_finite(Vector3i(roundi(q.x / 0.05), roundi(fy / 0.05), roundi(q.z / 0.05)), Vector3i(64, 40, 64))
+	await _frames(3000, func() -> bool:
+		var s: Dictionary = water.get_stats()
+		return not s.busy and int(s.active) == 0)
+	var ps := _spans(q, q + Vector3(3.2, 0, 3.2))
+	var pt0 := 1 << 30
+	var pt1 := -(1 << 30)
+	var pb := 1 << 30
+	for s in ps:
+		pt0 = mini(pt0, s.bottom + s.depth)
+		pt1 = maxi(pt1, s.bottom + s.depth)
+		pb = mini(pb, s.bottom)
+	note("pool: %d columns, bottom voxel %d, top %d..%d (floor asked %d)" % [ps.size(), pb, pt0, pt1, roundi(fy / 0.05)])
+	var phys := VoxelPhysics.new()
+	phys.create(rings)
+	phys.set_water(water)
+	var mid := Vector3(q.x + 1.6, fy + 0.1, q.z + 1.6)
+	phys.player_set_position(mid)
+	var waited := 0
+	while not phys.player_step(1.0 / 60.0, Vector3.ZERO, false) and waited < 600:
+		await _pframe(phys)
+		waited += 1
+	var surface := fy + 2.0
+	for i in 240:
+		await _pframe(phys)
+		phys.player_step(1.0 / 60.0, Vector3.ZERO, false)
+	var feet := phys.get_player_position().y
+	var sub := phys.get_player_submerged()
+	var vy := phys.get_player_velocity().y
+	note("pool %d units, surface %.2f m; after 4 s: feet %.2f m (%.2f under the surface), %.0f%% under, vy %.2f" % [
+			added, surface, feet, surface - feet, sub * 100.0, vy])
+	check("in deep water the player floats up and rests chest deep", sub > 0.5 and sub < 0.75 and absf(vy) < 0.3 and feet > fy + 0.3,
+			"%.0f%% under, feet %.2f m over the floor, vy %.2f" % [sub * 100.0, feet - fy, vy])
+	var top_speed := 0.0
+	for i in 24:
+		await _pframe(phys)
+		phys.player_step(1.0 / 60.0, Vector3(4.5, 0, 0), false)
+		var v := phys.get_player_velocity()
+		top_speed = maxf(top_speed, Vector2(v.x, v.z).length())
+	check("swimming is slower than walking (4.5 m/s asked)", top_speed > 1.0 and top_speed < 3.6, "%.2f m/s" % top_speed)
+	var rest := phys.get_player_position().y
+	var high := rest
+	for i in 30:
+		await _pframe(phys)
+		phys.player_step(1.0 / 60.0, Vector3.ZERO, true)
+		high = maxf(high, phys.get_player_position().y)
+	check("jump held swims up", high > rest + 0.15, "%.2f m up" % (high - rest))
+
+
+func _pframe(phys: VoxelPhysics) -> void:
+	rings.update(cam, 8.0, 64 << 20)
+	phys.update(phys.get_player_position(), true, 2.0)
+	frame_ms.append(water.frame(cam, 256 << 10))
+	await process_frame
 
 
 func _run() -> void:
@@ -141,6 +211,8 @@ func _run() -> void:
 				return true
 		return false)
 	check("an edit carving under the water lets it drain into the hole", drained > 0 and _volume_ok(), "%d frames" % drained)
+
+	await _swim(rock)
 
 	var sorted := frame_ms.duplicate()
 	sorted.sort()

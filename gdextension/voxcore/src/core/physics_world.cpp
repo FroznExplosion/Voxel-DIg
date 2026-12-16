@@ -408,17 +408,35 @@ void PlayerCharacter::step(float dt, float wish_x, float wish_z, bool jump) {
 	} else {
 		vy = v.GetY();  // in the air, or sliding down a slope too steep to stand on
 	}
-	vy -= p.gravity * dt;
-	const float accel = ch.IsSupported() ? p.ground_accel : p.air_accel;
+	// Swimming: the share of the body under the water's surface.
+	float s = 0.0f;
+	if (!std::isnan(water_y_)) {
+		const float feet = float(ch.GetPosition().GetY());
+		s = std::clamp((water_y_ - feet) / p.height, 0.0f, 1.0f);
+	}
+	submerged_ = s;
+	const float g = p.gravity * (1.0f - p.buoyancy * s);  // negative past 1 / buoyancy: it floats up
+	vy -= g * dt;
+	float accel = ch.IsSupported() ? p.ground_accel : p.air_accel;
+	if (s > 0.0f) {
+		vy *= std::exp(-p.water_drag * s * dt);
+		if (jump && s > p.swim_depth) {
+			vy = std::max(vy, p.swim_up_speed);
+		}
+		wish_x *= 1.0f - p.water_slow * s;
+		wish_z *= 1.0f - p.water_slow * s;
+		accel = accel + (p.water_accel - accel) * s;  // swimming steers the same on the floor or off it
+	}
 	const float k = std::min(1.0f, accel * dt);
 	const float hx = v.GetX() + (wish_x - v.GetX()) * k;
 	const float hz = v.GetZ() + (wish_z - v.GetZ()) * k;
 	ch.SetLinearVelocity(JPH::Vec3(hx, vy, hz));
 
 	JPH::CharacterVirtual::ExtendedUpdateSettings ups;
-	ups.mStickToFloorStepDown = JPH::Vec3(0.0f, -p.step_down, 0.0f);
+	// Afloat, nothing pulls it back down onto the floor.
+	ups.mStickToFloorStepDown = s > p.swim_depth ? JPH::Vec3::sZero() : JPH::Vec3(0.0f, -p.step_down, 0.0f);
 	ups.mWalkStairsStepUp = JPH::Vec3(0.0f, p.step_up, 0.0f);
-	ch.ExtendedUpdate(dt, JPH::Vec3(0.0f, -p.gravity, 0.0f), ups, w.system.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
+	ch.ExtendedUpdate(dt, JPH::Vec3(0.0f, -std::max(g, 0.0f), 0.0f), ups, w.system.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
 			w.system.GetDefaultLayerFilter(Layers::MOVING), {}, {}, w.temp);
 	last_ms_ = ms_since(t0);
 }

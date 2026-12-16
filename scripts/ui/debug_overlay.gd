@@ -111,9 +111,11 @@ func text() -> String:
 		var ws: Dictionary = scene.water.get_stats()
 		if not ws.busy:
 			var r2: Dictionary = scene.renderer.get_stats() if "renderer" in scene else {}
-			lines.append("water: %d columns (%d fed), %d active, tick %.2f ms, %.0f units held, %d dried; frame %.3f ms; GPU %.2f ms, %d tiles   [B pour, N spring]" % [
+			lines.append("water: %d columns (%d fed), %d active, tick %.2f ms, %.0f units held, %d dried; frame %.3f ms; GPU %.2f ms, %d tiles; bucket %.2f m^3%s   [B bucket, N spring]" % [
 					ws.wet_columns, ws.fed_columns, ws.active, ws.tick_ms_last, ws.units_finite, ws.units_dried,
-					ws.frame_ms_last, r2.get("water_gpu_ms", 0.0), r2.get("water_slots", 0)])
+					ws.frame_ms_last, r2.get("water_gpu_ms", 0.0), r2.get("water_slots", 0),
+					(scene.edit_tool.bucket_units * scene.water.get_unit_m3()) if "edit_tool" in scene and scene.edit_tool != null else 0.0,
+					("; swimming (%.0f%% under)" % (scene.physics.get_player_submerged() * 100.0)) if "physics" in scene and scene.physics != null and scene.physics.get_player_submerged() > 0.05 else ""])
 	if "edit_tool" in scene and scene.edit_tool != null:
 		lines.append(scene.edit_tool.status())
 	if "player" in scene and scene.player != null:

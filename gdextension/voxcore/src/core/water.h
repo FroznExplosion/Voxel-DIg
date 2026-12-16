@@ -101,7 +101,8 @@ struct WaterStats {
 	int64_t units_finite = 0;      // finite units held now (kept as they change)
 	int64_t units_dried = 0;       // films that dried
 	int64_t units_displaced = 0;   // finite water ground was filled into
-	int64_t units_absorbed = 0;    // finite water fed water took over
+	int64_t units_absorbed = 0;    // finite water fed water took over (a source placed on it, a spill into a stream)
+	int64_t units_scooped = 0;     // finite units taken out (buckets: take_finite)
 	int64_t overflow_refused = 0;  // a third span was needed in a column: not moved
 	uint64_t ticks = 0;
 	uint32_t active = 0;           // columns waiting for the next tick
@@ -109,6 +110,7 @@ struct WaterStats {
 	uint32_t carried_last = 0;     // columns over the budget, carried to the next tick
 	uint32_t changed_last = 0;     // columns whose water changed in the last tick
 	uint32_t ground_waits_last = 0;  // wet columns whose ground was not available (kept active)
+	uint32_t drop_searches_last = 0;  // flow_dirs searches run in the last tick (fed water on the level)
 	uint64_t moves_last = 0;       // finite transfers in the last tick
 	uint64_t processed_total = 0;
 	double tick_ms_last = 0.0;
@@ -141,6 +143,14 @@ public:
 	bool add_source(int32_t x, int32_t z, int32_t top);
 	// Remove the sources of that column. Returns how many.
 	int remove_source(int32_t x, int32_t z);
+	// A bucket: take up to `units` finite units from the body of water holding the span at `bottom` in
+	// column (cx, cz), from the top down over the whole connected body (its level drops evenly). Fed
+	// water (a spring, a stream) is never used up: `units` is returned and nothing changes. Returns the
+	// units taken (0: no water there).
+	int64_t take_finite(int32_t cx, int32_t cz, int32_t bottom, int64_t units);
+	// The first water box along a ray (level-0 voxels, from o along d, at most max_t voxels): true and
+	// its column, span bottom and kind, and the distance t.
+	bool raycast(const double o[3], const double d[3], double max_t, int32_t &cx, int32_t &cz, int32_t &bottom, int &kind, double &t) const;
 	// The ground changed inside the voxel box [lo, hi): drop its cached masks, wake the columns there.
 	void ground_changed(const int32_t lo[3], const int32_t hi[3]);
 	// Where the player is (voxels): over budget, the nearest columns go first.
@@ -216,6 +226,13 @@ private:
 	std::vector<Displace> displaces_;
 	std::vector<Col> seeds_;
 	std::vector<Col> fill_;
+	// Fed water on the level (Minecraft): the directions toward the nearest drop within reach, per
+	// (column, floor), worked out once a tick (flow_dirs).
+	std::unordered_map<uint64_t, uint8_t> dirs_;
+	struct Probe { Col c; uint8_t first; };
+	std::vector<Probe> bfs_a_, bfs_b_;
+	std::vector<uint16_t> bfs_dist_;
+	std::vector<uint8_t> bfs_first_;
 
 	static uint64_t key(int32_t a, int32_t b) { return (uint64_t(uint32_t(a)) << 32) | uint32_t(b); }
 	Tile *tile(int32_t tx, int32_t tz, bool create);
@@ -237,6 +254,8 @@ private:
 	// The highest blocked voxel in [lo, hi); INT32_MIN when none.
 	int32_t highest_blocked(const Col &c, int32_t lo, int32_t hi);
 
+	// Bit d set: fed water at floor f in c flows to nbr(c, d) on the level (the drop directions, or all).
+	uint8_t flow_dirs(const Col &c, int32_t f);
 	void wake(const Col &c);
 	void wake_around(const Col &c);
 	void mark_changed(const Col &c);

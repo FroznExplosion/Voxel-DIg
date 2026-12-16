@@ -3,6 +3,29 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-16: Water step 3 (streams seek drops, buckets, swimming)
+
+Details: [WaterPlan.md](WaterPlan.md) section 8.
+
+- **Streams find their way down:** fed water on the level flows only toward the nearest drop within
+  2 m (Minecraft's rule, a breadth-first search per stream column a tick while it moves; all round
+  when there is none). A spring on a slope now runs downhill as a stream instead of a 2 m puddle.
+- **Ponds drain into lower streams** (absorbed, counted). A stream does not fill a pond or a pit
+  (left out on purpose: it would make water without end where the pond overflows).
+- **Bucket on B:** empty, it scoops 1 m^3 from the water aimed at (within 6 m), taking it evenly
+  off the whole pond; full, it pours it where you aim. A spring fills it and never runs dry.
+  Conserved: `units_scooped` joins the count.
+- **Swimming** (C++, `PlayerCharacter`; no script change): buoyancy by the share of the body under
+  water, floating chest deep; slower (half speed fully under); Space held swims up. In a 2 m pool:
+  floats 63% under, 2.3 m/s for 4.5 asked.
+- Probes: `water_probe` 57 (8 new a column size: drops, all round, dry back, pond into stream,
+  bucket exact and even, spring, raycast, count), `water_ring_probe` 10 (swimming 3). Every
+  headless probe passes. The step-1 stream check's staircase got walls: its stream now (rightly) ran
+  off the nearer back edge.
+- Not measured: the bench rerun read 392-465 ns a column (was 341) with the same water, Steam and the
+  Godot editor running: unreliable, the clean table stands. No windowed pass this step yet (the
+  editor was open).
+
 ## 2026-12-15: Water step 2 (drawn, on the real ground); first baselines on the desktop
 
 Details: [WaterPlan.md](WaterPlan.md) section 7 (step 2), section 6 (the A/B, now a clean run).
