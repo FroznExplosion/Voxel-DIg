@@ -24,7 +24,8 @@ terrain back end does now) and Docs/WaterPlan.md (the plan; **sections 6, 7, 8 a
   renderer's water pass (`shaders/voxel_water.glsl`: simulated water up to 100 m clipped to its box,
   the sea plane to the last ring; 0.02-0.08 ms), swimming in `PlayerCharacter`. **Sea level 180 m**
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
-  (scoop / pour 1 m^3), **N** spring. Probes `water_probe` 75, `water_ring_probe` 10,
+  (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
+  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 75, `water_ring_probe` 10,
   `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot pass `--water` 12.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
 - **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.46 with the sea pass), march

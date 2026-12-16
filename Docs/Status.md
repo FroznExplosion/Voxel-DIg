@@ -34,6 +34,11 @@ Details: [WaterPlan.md](WaterPlan.md) section 9.
   was being rebuilt was dropped (the trench stayed dry).
 - Pictures: shots/water_coast_20cm.png, water_sea_far_20cm.png (from the mountain),
   water_sea_under_20cm.png, water_sea_trench_20cm.png, water_pond_far_20cm.png.
+- **Finding the sea:** **T** takes you to the nearest beach (searched to 4 km; from the spawn it
+  is 1.2 km away, at x -344, z 1128), standing on the sand facing the water. A position readout at
+  the bottom left (x, y, z, heading, ground height, sea level) is always on, except in test windows
+  (`--hud` shows it there). The default spawn stays on the mountain (the fly pass and its baseline
+  start there).
 - Heat is no longer logged on this desktop (the user, 2026-12-16: its cooling is far better than the
   Legion Go's): CLAUDE.md.
 
