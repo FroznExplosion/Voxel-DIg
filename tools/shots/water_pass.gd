@@ -119,6 +119,15 @@ func _run() -> void:
 		await _frame()
 	_shot("grazing")
 	var gpu_grazing := await _measure(120)
+	# Step 3: under the pond's surface, and the spring's stream (it runs toward the nearest drop).
+	scene.camera.look_from(Vector3(t.x - 2.0, floor_y + 0.5, t.z), Vector3(t.x + 3.0, floor_y + 0.4, t.z))
+	for i in 10:
+		await _frame()
+	_shot("under")
+	scene.camera.look_from(g + Vector3(-3.0, 4.0, -3.0), g + Vector3(1.0, -1.0, 1.0))
+	for i in 10:
+		await _frame()
+	_shot("spring")
 	scene.renderer.set_debug_view(2)
 	for i in 4:
 		await _frame()

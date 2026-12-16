@@ -39,7 +39,7 @@ Generated sea level (CPU + GLSL bit-exact, `gpu_gen_probe` covers it), far drawi
   changed water past the window as a per-tile top summary (WaterPlan 3.4).
 - Left from step 3 (WaterPlan section 8): waterfalls drawn falling, fed water filling ponds (left out
   on purpose: unbounded), bodies floating, underwater fog, the bucket drawn.
-- **Not yet run for step 3:** the windowed `--water` pass (the editor was open). Run it first.
+- The `--water` pass now also shoots under the pond and the spring's stream (no checks on them).
 
 What the water gives the next steps:
 - `VoxelWater.frame(camera, cap)` once a frame does everything (wake, poll, pack, tick); between ticks

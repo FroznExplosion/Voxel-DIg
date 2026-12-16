@@ -23,8 +23,11 @@ Details: [WaterPlan.md](WaterPlan.md) section 8.
   headless probe passes. The step-1 stream check's staircase got walls: its stream now (rightly) ran
   off the nearer back edge.
 - Not measured: the bench rerun read 392-465 ns a column (was 341) with the same water, Steam and the
-  Godot editor running: unreliable, the clean table stands. No windowed pass this step yet (the
-  editor was open).
+  Godot editor running: unreliable, the clean table stands.
+- `--water` pass 4 (3070 Ti, uncapped): water pass 0.25 ms above, 0.35 grazing, 0.09 looking away;
+  new pictures shots/water_spring_20cm.png (the spring runs downhill as a stream) and
+  water_under_20cm.png (under the surface: tinted only). No heat reading: the GPU logger wrote nothing
+  this run (a 10 s pass).
 
 ## 2026-12-15: Water step 2 (drawn, on the real ground); first baselines on the desktop
 
