@@ -13,6 +13,7 @@ extends Node
 const SAVE_PATH := "user://edits.bin"
 const REACH := 2000.0
 const REPEAT_S := 0.12
+const BUCKET_REACH := 6.0  ## metres: how far the bucket reaches for water
 const RADII := [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
 ## [name, colour, material id] (terrain_gen.h material ids).
 const MATERIALS := [
@@ -27,6 +28,9 @@ var radius_index := 3
 var material_index := 0
 var last_ms := 0.0
 var last_action := ""
+## Finite water units in the bucket (VoxelWater: one bucket is get_bucket_units(), 1 m^3).
+var bucket_units := 0
+var _bucket_pending := false
 var last_target := {}
 var _held := -1
 var _repeat := 0.0
@@ -65,23 +69,25 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			f.store_buffer(scene.world.save_edits())
 			last_action = "saved %d ops" % scene.world.get_edit_count()
 	elif (k.keycode == KEY_B or k.keycode == KEY_N) and "water" in scene and scene.water != null:
-		# Water (Docs/WaterPlan.md step 2): B pours 1 m^3 of water 1 m above the aimed point; N puts a
-		# spring (a source) there, or takes away the one in that column.
+		# Water (Docs/WaterPlan.md steps 2-3): B is the bucket (empty: scoop the water aimed at; full:
+		# pour it 1 m above the aimed point); N puts a spring (a source) there, or takes it away.
+		if k.keycode == KEY_B:
+			_bucket()
+			return
 		var t := target()
 		if t.is_empty():
 			return
 		var at: Vector3 = t.position
-		if k.keycode == KEY_B:
-			var units: int = scene.water.pour_box(at + Vector3(-0.5, 1.0, -0.5), at + Vector3(0.5, 2.0, 0.5))
-			last_action = "poured %.2f m^3 of water" % (units * scene.water.get_unit_m3()) if units >= 0 else "pouring water"
+		var x := floori(at.x / 0.05)
+		var z := floori(at.z / 0.05)
+		var removed: int = scene.water.remove_source(x, z)
+		if removed > 0:
+			last_action = "spring removed"
+		elif removed < 0:
+			last_action = "spring: try again (water busy)"
 		else:
-			var x := floori(at.x / 0.05)
-			var z := floori(at.z / 0.05)
-			if scene.water.remove_source(x, z) > 0:
-				last_action = "spring removed"
-			else:
-				var ok: bool = scene.water.add_source(x, z, floori(at.y / 0.05) + 5)
-				last_action = "spring placed" if ok else "no room for a spring here"
+			var ok: bool = scene.water.add_source(x, z, floori(at.y / 0.05) + 5)
+			last_action = "spring placed" if ok else "no room for a spring here"
 	elif k.keycode == KEY_F9 and FileAccess.file_exists(SAVE_PATH):
 		var data := PackedByteArray()
 		var f := FileAccess.open_compressed(SAVE_PATH, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
@@ -123,8 +129,37 @@ func _mode_of(button: int) -> int:
 	return 0 if button == MOUSE_BUTTON_LEFT else (1 if button == MOUSE_BUTTON_RIGHT else 2)
 
 
+## The bucket (B): scoops 1 m^3 from the water aimed at when empty, pours what it holds when not.
+## Water is touched between its worker's ticks only: a press during a tick waits for the next frame.
+func _bucket() -> void:
+	var water: VoxelWater = scene.water
+	if water.is_busy():
+		_bucket_pending = true
+		return
+	_bucket_pending = false
+	var cam: Camera3D = scene.camera
+	var dir := -cam.global_basis.z
+	var t := target()
+	var ground_d := cam.global_position.distance_to(t.position) if not t.is_empty() else INF
+	if bucket_units == 0:
+		var w: Dictionary = water.raycast(cam.global_position, dir, minf(BUCKET_REACH, ground_d + 0.1))
+		if w.is_empty():
+			last_action = "the bucket is empty: aim at water within %.0f m (N makes a spring)" % BUCKET_REACH
+			return
+		bucket_units = maxi(0, water.scoop(w.column, w.bottom, water.get_bucket_units()))
+		last_action = "scooped %.2f m^3%s" % [bucket_units * water.get_unit_m3(), " from a spring" if int(w.kind) != 1 else ""]
+	elif t.is_empty():
+		last_action = "aim at the ground to pour"
+	else:
+		var poured: int = water.pour_units(t.position + Vector3(0, 1.0, 0), bucket_units)
+		bucket_units -= maxi(poured, 0)
+		last_action = "poured %.2f m^3%s" % [poured * water.get_unit_m3(), "" if bucket_units == 0 else " (no room for the rest)"]
+
+
 func _process(delta: float) -> void:
 	_crosshair.visible = scene.camera != null and scene.camera.is_captured()
+	if _bucket_pending:
+		_bucket()
 	if _held < 0:
 		return
 	_repeat -= delta

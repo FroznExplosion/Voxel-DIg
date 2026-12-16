@@ -24,6 +24,9 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_player_position"), &VoxelPhysics::get_player_position);
 	ClassDB::bind_method(D_METHOD("get_player_velocity"), &VoxelPhysics::get_player_velocity);
 	ClassDB::bind_method(D_METHOD("is_player_on_ground"), &VoxelPhysics::is_player_on_ground);
+	ClassDB::bind_method(D_METHOD("set_water", "water"), &VoxelPhysics::set_water);
+	ClassDB::bind_method(D_METHOD("get_water"), &VoxelPhysics::get_water);
+	ClassDB::bind_method(D_METHOD("get_player_submerged"), &VoxelPhysics::get_player_submerged);
 	ClassDB::bind_method(D_METHOD("get_player_eye_height"), &VoxelPhysics::get_player_eye_height);
 	ClassDB::bind_method(D_METHOD("get_player_height"), &VoxelPhysics::get_player_height);
 	ClassDB::bind_method(D_METHOD("get_player_radius"), &VoxelPhysics::get_player_radius);
@@ -188,6 +191,11 @@ bool VoxelPhysics::player_step(float delta, Vector3 wish, bool jump) {
 	last_step_ran_ = false;
 	if (!player_ || !is_ready_at(get_player_position())) {
 		return false;
+	}
+	if (water_.is_valid()) {
+		player_->set_water_surface(water_->surface_at(get_player_position(), player_->params().height));
+	} else {
+		player_->set_water_surface(NAN);
 	}
 	player_->step(delta, wish.x, wish.z, jump);
 	last_step_ran_ = true;

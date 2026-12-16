@@ -147,6 +147,7 @@ func _create_world(gpu: bool, edits_in: Variant = null) -> void:
 	physics.create(world)
 	renderer.set_physics(physics)
 	water.attach_rings(world)
+	physics.set_water(water)  # the player wades and swims in it
 	loading = true
 	_gpu_checked = not gpu
 

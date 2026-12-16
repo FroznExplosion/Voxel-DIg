@@ -6,6 +6,7 @@
 #include "core/far_terrain.h"
 #include "core/physics_world.h"
 #include "godot/voxel_rings.h"
+#include "godot/voxel_water.h"
 
 #include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
@@ -43,6 +44,12 @@ public:
 	Vector3 get_player_position() const;
 	Vector3 get_player_velocity() const;
 	bool is_player_on_ground() const;
+	// Swimming (Docs/WaterPlan.md step 3): the water layer the player wades and floats in (null: none).
+	// player_step asks it for the surface over the player each step.
+	void set_water(const Ref<VoxelWater> &w) { water_ = w; }
+	Ref<VoxelWater> get_water() const { return water_; }
+	// The share of the player under water at the last step (0 dry, 1 under).
+	float get_player_submerged() const { return player_ ? player_->submerged() : 0.0f; }
 	float get_player_eye_height() const { return 1.65f; }
 	float get_player_height() const { return player_ ? player_->params().height : 1.8f; }
 	float get_player_radius() const { return player_ ? player_->params().radius : 0.3f; }
@@ -90,6 +97,7 @@ private:
 	std::vector<vox::IVec3s> far_changed_;
 	std::vector<vox::IVec3s> sim_changed_;
 	Ref<VoxelRings> rings_;
+	Ref<VoxelWater> water_;
 	std::unique_ptr<vox::PhysicsWorld> world_;
 	std::unique_ptr<vox::TerrainCollision> terrain_;
 	std::unique_ptr<vox::PlayerCharacter> player_;

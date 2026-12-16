@@ -33,6 +33,11 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_tick_interval_ms", "ms"), &VoxelWater::set_tick_interval_ms);
 	ClassDB::bind_method(D_METHOD("get_tick_interval_ms"), &VoxelWater::get_tick_interval_ms);
 	ClassDB::bind_method(D_METHOD("debug_take_uploads"), &VoxelWater::debug_take_uploads);
+	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelWater::raycast);
+	ClassDB::bind_method(D_METHOD("scoop", "column", "bottom", "units"), &VoxelWater::scoop);
+	ClassDB::bind_method(D_METHOD("pour_units", "at", "units"), &VoxelWater::pour_units);
+	ClassDB::bind_method(D_METHOD("get_bucket_units"), &VoxelWater::get_bucket_units);
+	ClassDB::bind_method(D_METHOD("surface_at", "feet", "height"), &VoxelWater::surface_at);
 }
 
 VoxelWater::VoxelWater() {
@@ -258,6 +263,87 @@ Dictionary VoxelWater::debug_take_uploads() {
 	return d;
 }
 
+Dictionary VoxelWater::raycast(Vector3 origin, Vector3 dir, float max_dist) const {
+	Dictionary d;
+	if (busy_.load() || dir.length_squared() < 1e-12f) {
+		return d;
+	}
+	const double vs = vox::VOXEL_SIZE_M;
+	const Vector3 n = dir.normalized();
+	const double o[3] = { origin.x / vs, origin.y / vs, origin.z / vs };
+	const double dv[3] = { n.x, n.y, n.z };
+	int32_t cx = 0, cz = 0, bottom = 0;
+	int kind = 0;
+	double t = 0.0;
+	if (!sim_->raycast(o, dv, max_dist / vs, cx, cz, bottom, kind, t)) {
+		return d;
+	}
+	d["position"] = origin + n * real_t(t * vs);
+	d["column"] = Vector2i(cx, cz);
+	d["bottom"] = bottom;
+	d["kind"] = kind;
+	d["distance"] = t * vs;
+	return d;
+}
+
+int64_t VoxelWater::scoop(Vector2i column, int bottom, int64_t units) {
+	if (busy_.load()) {
+		return -1;
+	}
+	return sim_->take_finite(column.x, column.y, bottom, units);
+}
+
+int64_t VoxelWater::pour_units(Vector3 at, int64_t units) {
+	if (busy_.load()) {
+		return -1;
+	}
+	// A square of columns about a metre across, as deep as it takes, the remainder one unit each.
+	const int C = sim_->column_vox();
+	const int side = std::max(1, 20 / C);
+	const int64_t cols = int64_t(side) * side;
+	const double vs = vox::VOXEL_SIZE_M;
+	const int32_t x0 = int32_t(std::floor(at.x / vs)) - side * C / 2, z0 = int32_t(std::floor(at.z / vs)) - side * C / 2;
+	const int32_t y = int32_t(std::floor(at.y / vs));
+	int64_t poured = 0;
+	for (int64_t k = 0; k < cols && poured < units; ++k) {
+		const int64_t left = units - poured, slots = cols - k;
+		const int depth = int(std::min<int64_t>(65535, (left + slots - 1) / slots));
+		const int32_t x = x0 + int32_t(k % side) * C, z = z0 + int32_t(k / side) * C;
+		poured += sim_->add_finite(x, z, x + 1, z + 1, y, depth);
+	}
+	return poured;
+}
+
+int64_t VoxelWater::get_bucket_units() const {
+	const double u = get_unit_m3();
+	return int64_t(std::llround(1.0 / u));
+}
+
+float VoxelWater::surface_at(Vector3 feet, float height) {
+	const double vs = vox::VOXEL_SIZE_M;
+	const int32_t x = int32_t(std::floor(feet.x / vs)), z = int32_t(std::floor(feet.z / vs));
+	const int C = sim_->column_vox();
+	const int32_t cx = x >= 0 ? x / C : -((-x + C - 1) / C), cz = z >= 0 ? z / C : -((-z + C - 1) / C);
+	if (busy_.load()) {
+		return (cx == surf_cx_ && cz == surf_cz_) ? surf_last_ : NAN;
+	}
+	vox::WaterSpan sp[vox::WATER_SPANS];
+	const int n = sim_->column_spans_c(cx, cz, sp);
+	const double f = feet.y / vs, h = (feet.y + height) / vs;
+	float best = NAN;
+	for (int k = 0; k < n; ++k) {
+		// Water from below the feet (a little: standing on its floor) up past them, under the head.
+		if (sp[k].bottom <= h && sp[k].top() >= f - 0.5) {
+			const float top = float(sp[k].top() * vs);
+			best = std::isnan(best) ? top : std::max(best, top);
+		}
+	}
+	surf_cx_ = cx;
+	surf_cz_ = cz;
+	surf_last_ = best;
+	return best;
+}
+
 int64_t VoxelWater::add_finite(Vector3i lo, Vector3i size) {
 	if (busy_.load()) {
 		run([this, lo, size]() { sim_->add_finite(lo.x, lo.z, lo.x + size.x, lo.z + size.z, lo.y, size.y); });
@@ -342,6 +428,8 @@ Dictionary VoxelWater::get_stats() const {
 	d["carried_last"] = int64_t(s.carried_last);
 	d["changed_last"] = int64_t(s.changed_last);
 	d["ground_waits_last"] = int64_t(s.ground_waits_last);
+	d["drop_searches_last"] = int64_t(s.drop_searches_last);
+	d["units_scooped"] = s.units_scooped;
 	d["moves_last"] = int64_t(s.moves_last);
 	d["processed_total"] = int64_t(s.processed_total);
 	d["tick_ms_last"] = s.tick_ms_last;

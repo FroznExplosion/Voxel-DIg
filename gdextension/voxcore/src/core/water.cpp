@@ -468,6 +468,23 @@ void WaterSim::ground_changed(const int32_t lo[3], const int32_t hi[3]) {
 			wake(col(cx, cz));
 		}
 	}
+	// Fed water within reach looks again: a new hole or wall changes which way it flows (flow_dirs).
+	for (int32_t cz = cz0 - R_; cz <= cz1 + R_; ++cz) {
+		for (int32_t cx = cx0 - R_; cx <= cx1 + R_; ++cx) {
+			Tile *t = tile(floor_div(cx, n_), floor_div(cz, n_), false);
+			if (!t || t->wet == 0 || t->spans.empty()) {
+				continue;
+			}
+			const int i = (cz - floor_div(cz, n_) * n_) * n_ + (cx - floor_div(cx, n_) * n_);
+			const WaterSpan *s = &t->spans[size_t(i) * WATER_SPANS];
+			for (int k = 0; k < WATER_SPANS; ++k) {
+				if (s[k].depth > 0 && s[k].kind != WATER_FINITE) {
+					wake(col(cx, cz));
+					break;
+				}
+			}
+		}
+	}
 }
 
 void WaterSim::set_focus(int32_t x, int32_t z) {
@@ -484,6 +501,8 @@ void WaterSim::tick() {
 	visit_stamp_++;
 	st_.changed_last = 0;
 	st_.ground_waits_last = 0;
+	st_.drop_searches_last = 0;
+	dirs_.clear();
 	st_.moves_last = 0;
 	cur_.swap(next_);
 	next_.clear();
@@ -587,7 +606,7 @@ void WaterSim::decide(const Col &c) {
 		struct Cand {
 			Col b;
 			int32_t level, floor, ceil;
-			bool wet;
+			bool wet, fed;
 		};
 		Cand cand[4];
 		int nc = 0;
@@ -615,12 +634,13 @@ void WaterSim::decide(const Col &c) {
 			}
 			int32_t level = fb;
 			bool wet = false;
+			bool into_fed = false;
 			if (WaterSpan *rs = span_at_bottom(b, fb)) {
-				if (rs->kind != WATER_FINITE) {
-					continue;  // fed water there: no mixing yet
-				}
+				// Fed water there (a stream): finite water higher than its top runs into it and is absorbed
+				// (apply), so a pond beside a lower stream drains into it.
 				level = rs->top();
 				wet = true;
+				into_fed = rs->kind != WATER_FINITE;
 			} else if (span_count(b) >= WATER_SPANS) {
 				st_.overflow_refused++;
 				continue;
@@ -633,7 +653,7 @@ void WaterSim::decide(const Col &c) {
 			if (ceil - level <= 0) {
 				continue;
 			}
-			cand[nc++] = { b, level, fb, ceil, wet };
+			cand[nc++] = { b, level, fb, ceil, wet, into_fed };
 		}
 		if (nc == 0) {
 			continue;
@@ -655,7 +675,7 @@ void WaterSim::decide(const Col &c) {
 				// Spills thin outward only (brickcity 4.2.6): one unit to a wet neighbour one lower that is
 				// nearer the spill's dry edge (relax_edge), so a 2-deep column among films walks out to the
 				// edge and spills there instead of standing for ever.
-				if (int(a.depth) - out < 2 || self_dist == 0 || self_dist >= EDGE_FAR || int(cand[j].b.t->edist[cand[j].b.i]) >= self_dist) {
+				if (cand[j].fed || int(a.depth) - out < 2 || self_dist == 0 || self_dist >= EDGE_FAR || int(cand[j].b.t->edist[cand[j].b.i]) >= self_dist) {
 					continue;
 				}
 			}
@@ -695,6 +715,11 @@ void WaterSim::decide(const Col &c) {
 			}
 			const int32_t fc = run_floor(c, y);
 			if (fc == INT32_MIN) {
+				continue;
+			}
+			// On the level (or a step up), it comes this way only if this is a way to its nearest drop.
+			// A drop here is always one of them.
+			if (fc >= f.bottom && !((flow_dirs(n, f.bottom) >> (d ^ 1)) & 1u)) {
 				continue;
 			}
 			// A drop at least as high as flowing water is deep restores full strength (falling water
@@ -743,6 +768,82 @@ void WaterSim::decide(const Col &c) {
 		}
 		feds_.push_back({ c, best[j].floor, best[j].ceil, uint8_t(std::min(best[j].strength, 255)) });
 	}
+}
+
+// Minecraft's "toward the nearest drop": a breadth-first search over the columns open on the same
+// floor, out to the reach R_, each column labelled with the first step(s) that reached it at its
+// distance. The first ring where some column is a drop (open at f, its floor lower) gives the
+// directions; none within reach: all four. Walls (blocked at f, or ground not known) stop the search.
+uint8_t WaterSim::flow_dirs(const Col &c, int32_t f) {
+	const uint64_t k = (uint64_t(uint32_t(c.cx) & 0x1FFFFFu) << 43) | (uint64_t(uint32_t(c.cz) & 0x1FFFFFu) << 22) | (uint64_t(uint32_t(f)) & 0x3FFFFFu);
+	if (auto it = dirs_.find(k); it != dirs_.end()) {
+		return it->second;
+	}
+	const int K = std::max(1, R_);
+	const int W = 2 * K + 1;
+	bfs_dist_.assign(size_t(W) * W, 0xFFFF);
+	bfs_first_.assign(size_t(W) * W, 0);
+	const auto at = [&](const Col &b) { return size_t(b.cz - c.cz + K) * W + size_t(b.cx - c.cx + K); };
+	bfs_dist_[at(c)] = 0;
+	// 0 wall, 1 flat, 2 drop.
+	const auto kind = [&](const Col &b) -> int {
+		if (blocked(b, f)) {
+			return 0;
+		}
+		const int32_t fb = run_floor(b, f);
+		if (fb == INT32_MIN) {
+			return 0;
+		}
+		return fb < f ? 2 : 1;
+	};
+	uint8_t found = 0;
+	bfs_a_.clear();
+	for (int d = 0; d < 4; ++d) {
+		Col b = nbr(c, d);
+		const int kb = kind(b);
+		if (kb == 2) {
+			found |= uint8_t(1u << d);
+		} else if (kb == 1) {
+			bfs_dist_[at(b)] = 1;
+			bfs_first_[at(b)] = uint8_t(1u << d);
+			bfs_a_.push_back({ b, uint8_t(1u << d) });
+		}
+	}
+	for (int dist = 2; dist <= K && !found && !bfs_a_.empty(); ++dist) {
+		bfs_b_.clear();
+		for (const Probe &p : bfs_a_) {
+			const uint8_t first = bfs_first_[at(p.c)];  // all the first steps that reached it
+			for (int d = 0; d < 4; ++d) {
+				Col b = nbr(p.c, d);
+				if (std::abs(b.cx - c.cx) > K || std::abs(b.cz - c.cz) > K) {
+					continue;
+				}
+				const size_t i = at(b);
+				if (bfs_dist_[i] < dist) {
+					continue;  // nearer already (or the start)
+				}
+				if (bfs_dist_[i] == dist) {
+					bfs_first_[i] |= first;
+					continue;
+				}
+				const int kb = kind(b);
+				if (kb == 2) {
+					found |= first;
+				} else if (kb == 1) {
+					bfs_dist_[i] = uint16_t(dist);
+					bfs_first_[i] = first;
+					bfs_b_.push_back({ b, first });
+				} else {
+					bfs_dist_[i] = 0;  // a wall: never looked at again
+				}
+			}
+		}
+		bfs_a_.swap(bfs_b_);
+	}
+	const uint8_t r = found ? found : uint8_t(0xF);
+	dirs_.emplace(k, r);
+	st_.drop_searches_last++;
+	return r;
 }
 
 bool WaterSim::is_edge(const Col &c, int32_t top) {
@@ -855,14 +956,17 @@ void WaterSim::apply() {
 		}
 		if (rb) {
 			if (rb->kind != WATER_FINITE) {
-				continue;
+				// Into a stream (fed water): it joins it and is gone, counted.
+				st_.units_absorbed += acc;
+				st_.units_finite -= acc;
+			} else {
+				acc = std::min<int>(acc, std::min<int32_t>(m.b_ceil - rb->top(), 65535 - rb->depth));
+				if (acc <= 0) {
+					continue;
+				}
+				rb->depth = uint16_t(rb->depth + acc);
+				rb->aux = 0;
 			}
-			acc = std::min<int>(acc, std::min<int32_t>(m.b_ceil - rb->top(), 65535 - rb->depth));
-			if (acc <= 0) {
-				continue;
-			}
-			rb->depth = uint16_t(rb->depth + acc);
-			rb->aux = 0;
 		} else {
 			acc = std::min<int>(acc, m.b_ceil - m.b_floor);
 			if (acc <= 0) {
@@ -1077,6 +1181,154 @@ void WaterSim::level_body(const Col &seed) {
 		st_.levelled_columns++;
 	}
 	st_.levelled_bodies++;
+}
+
+int64_t WaterSim::take_finite(int32_t cx, int32_t cz, int32_t bottom, int64_t units) {
+	if (units <= 0) {
+		return 0;
+	}
+	const Col seed = col(cx, cz);
+	const WaterSpan *s0 = span_at_bottom(seed, bottom);
+	if (!s0) {
+		return 0;
+	}
+	if (s0->kind != WATER_FINITE) {
+		return units;  // a spring or a stream: never used up
+	}
+	// The connected body, as level_body finds it (at most level_max_columns).
+	visit_stamp_++;
+	fill_.clear();
+	std::vector<int32_t> bottoms;
+	seed.t->visit[seed.i] = visit_stamp_;
+	fill_.push_back(seed);
+	bottoms.push_back(bottom);
+	for (size_t q = 0; q < fill_.size() && fill_.size() < size_t(cfg_.level_max_columns); ++q) {
+		const Col c = fill_[q];
+		const WaterSpan *w = span_at_bottom(c, bottoms[q]);
+		for (int d = 0; d < 4; ++d) {
+			Col n = nbr(c, d);
+			if (n.t->visit[n.i] == visit_stamp_) {
+				continue;
+			}
+			const WaterSpan *ns = n.spans();
+			for (int j = 0; ns && j < WATER_SPANS; ++j) {
+				const WaterSpan &r = ns[j];
+				if (r.depth == 0 || r.kind != WATER_FINITE || r.bottom >= w->top() || w->bottom >= r.top()) {
+					continue;
+				}
+				n.t->visit[n.i] = visit_stamp_;
+				fill_.push_back(n);
+				bottoms.push_back(r.bottom);
+				break;
+			}
+		}
+	}
+	// From the top down: the cut level H where removing everything above H + 1 is not yet enough and
+	// above H is; then one more unit from columns standing at H + 1 until the count is exact.
+	const size_t n = fill_.size();
+	std::vector<int32_t> tops(n);
+	int64_t total = 0;
+	int32_t lo = INT32_MAX, hi = INT32_MIN;
+	for (size_t q = 0; q < n; ++q) {
+		tops[q] = span_at_bottom(fill_[q], bottoms[q])->top();
+		total += tops[q] - bottoms[q];
+		lo = std::min(lo, bottoms[q]);
+		hi = std::max(hi, tops[q]);
+	}
+	const int64_t need = std::min(units, total);
+	auto removed = [&](int32_t H) {
+		int64_t v = 0;
+		for (size_t q = 0; q < n; ++q) {
+			v += std::max<int64_t>(0, int64_t(tops[q]) - std::max(H, bottoms[q]));
+		}
+		return v;
+	};
+	// The largest H in [lo, hi] with removed(H) >= need (removed(lo) = total >= need).
+	while (lo < hi) {
+		const int32_t mid = lo + (hi - lo + 1) / 2;
+		if (removed(mid) >= need) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+	const int32_t H = lo;
+	int64_t extra = need - removed(H + 1);
+	for (size_t q = 0; q < n; ++q) {
+		const Col &c = fill_[q];
+		WaterSpan *w = span_at_bottom(c, bottoms[q]);
+		int32_t nt = std::min(tops[q], std::max(H + 1, bottoms[q]));
+		if (extra > 0 && nt == H + 1 && nt > bottoms[q]) {
+			nt--;
+			extra--;
+		}
+		if (nt == tops[q]) {
+			continue;
+		}
+		if (nt <= bottoms[q]) {
+			remove_span(c, w);
+		} else {
+			w->depth = uint16_t(nt - bottoms[q]);
+			w->aux = 0;
+		}
+		mark_changed(c);
+	}
+	st_.units_scooped += need;
+	st_.units_finite -= need;
+	return need;
+}
+
+bool WaterSim::raycast(const double o[3], const double d[3], double max_t, int32_t &cx, int32_t &cz, int32_t &bottom, int &kind, double &t) const {
+	// A 2D walk over columns (as shaders/voxel_water.glsl), testing each column's spans as boxes.
+	const double C = C_;
+	int32_t x = int32_t(std::floor(o[0] / C)), z = int32_t(std::floor(o[2] / C));
+	const int sx = d[0] >= 0 ? 1 : -1, sz = d[2] >= 0 ? 1 : -1;
+	const double inv_x = std::abs(d[0]) > 1e-12 ? 1.0 / d[0] : 1e30, inv_z = std::abs(d[2]) > 1e-12 ? 1.0 / d[2] : 1e30;
+	double tx = std::abs(d[0]) > 1e-12 ? ((x + (sx > 0 ? 1 : 0)) * C - o[0]) * inv_x : 1e30;
+	double tz = std::abs(d[2]) > 1e-12 ? ((z + (sz > 0 ? 1 : 0)) * C - o[2]) * inv_z : 1e30;
+	const double dx = std::abs(C * inv_x), dz = std::abs(C * inv_z);
+	double t0 = 0.0;
+	for (int i = 0; i < 100000 && t0 <= max_t; ++i) {
+		WaterSpan sp[WATER_SPANS];
+		const int ns = column_spans_c(x, z, sp);
+		double best = 1e30;
+		for (int k = 0; k < ns; ++k) {
+			// The ray inside this column for t in [t0, t1]: where is it within the span's height?
+			const double t1 = std::min(tx, tz);
+			const double y0 = o[1] + d[1] * t0, y1 = o[1] + d[1] * t1;
+			const double lo = sp[k].bottom, hi = sp[k].top();
+			if (std::max(y0, y1) < lo || std::min(y0, y1) > hi) {
+				continue;
+			}
+			double te = t0;  // the entry: t0 if it starts inside, else where it crosses the top or bottom
+			if (y0 > hi) {
+				te = t0 + (hi - y0) / d[1];
+			} else if (y0 < lo) {
+				te = t0 + (lo - y0) / d[1];
+			}
+			if (te < best) {
+				best = te;
+				bottom = sp[k].bottom;
+				kind = sp[k].kind;
+			}
+		}
+		if (best < 1e29 && best <= max_t) {
+			cx = x;
+			cz = z;
+			t = best;
+			return true;
+		}
+		if (tx < tz) {
+			t0 = tx;
+			tx += dx;
+			x += sx;
+		} else {
+			t0 = tz;
+			tz += dz;
+			z += sz;
+		}
+	}
+	return false;
 }
 
 // ---------------------------------------------------------------------------------------------

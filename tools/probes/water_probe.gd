@@ -8,6 +8,10 @@ extends "res://tools/probes/probe.gd"
 ##   - ground filled into water deletes that water and counts it (displaced);
 ##   - a calm world does nothing: no active columns, the same state, a tick that costs nothing;
 ##   - a stream from a source runs down a staircase, is calm while fed, and dries back when cut off;
+##   - step 3: fed water on the level flows only toward the nearest drop within reach (all round when
+##     there is none); a pond beside a lower stream drains into it (absorbed, counted); a bucket
+##     scoops exactly what it asks from a pond, whose level drops evenly, and a spring never runs dry;
+##     the CPU water raycast finds the pond's surface;
 ##   - ticks on the worker: start_tick returns at once, commands given meanwhile are queued, and the
 ##     result is the same water as ticking here.
 ##     godot --headless --path . --script res://tools/probes/water_probe.gd
@@ -15,13 +19,13 @@ extends "res://tools/probes/probe.gd"
 const SIZES := [2, 4, 8]
 
 var w: VoxelWater
-var vol_err := 0  # worst |held + dried + displaced + absorbed - added| seen on any tick
+var vol_err := 0  # worst |held + dried + displaced + absorbed + scooped - added| seen on any tick
 
 
 func _volume_error() -> int:
 	var s: Dictionary = w.get_stats()
 	var held := w.count_finite()
-	var e := absi(held + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) - int(s.units_added))
+	var e := absi(held + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) + int(s.units_scooped) - int(s.units_added))
 	# units_finite is kept as things change: it must equal the count too.
 	e = maxi(e, absi(int(s.units_finite) - held))
 	return e
@@ -143,10 +147,15 @@ func _pit(c: int) -> void:
 
 
 func _stream(c: int) -> void:
-	# A staircase down +x: 10 steps of 1.6 m, 20 cm high, 3.2 m wide (z in [0, 64)), then the floor.
+	# A staircase down +x: 10 steps of 1.6 m, 20 cm high, 3.2 m wide (z in [0, 64)), then the floor;
+	# walled at the back and the sides, or fed water would run off the nearest edge (step 3: toward the
+	# nearest drop), not down the steps.
 	w.ground_reset(0)
 	for k in 10:
 		w.ground_box(Vector3i(32 * k, 0, 0), Vector3i(32 * k + 32, 4 * (10 - k), 64), true)
+	w.ground_box(Vector3i(-8, 0, -8), Vector3i(0, 60, 72), true)
+	w.ground_box(Vector3i(0, 0, -8), Vector3i(320, 60, 0), true)
+	w.ground_box(Vector3i(0, 0, 64), Vector3i(320, 60, 72), true)
 	w.create(c, 20000)
 	vol_err = 0
 	var ok_src := w.add_source(8, 32, 44)
@@ -162,6 +171,88 @@ func _stream(c: int) -> void:
 	st = w.get_stats()
 	check("%d cm: cut off, the stream dries back" % cm, back > 0 and int(st.fed_columns) == 0 and int(st.wet_columns) == 0,
 			"%d ticks, %d fed columns left" % [back, st.fed_columns])
+
+
+func _drops(c: int) -> void:
+	# Flat floor at 0; a ditch one column wide (10 voxels deep, 80 columns long) three columns east of a
+	# source in column (0, 0); a second source 40 columns west, out of reach of any drop.
+	var cm := c * 5
+	w.ground_reset(0)
+	w.ground_box(Vector3i(3 * c, -10, -40 * c), Vector3i(4 * c, 0, 40 * c), false)
+	w.create(c, 20000)
+	vol_err = 0
+	var ok := w.add_source(1, 1, 4) and w.add_source(-40 * c + 1, 1, 4)
+	var t := _settle(3000)
+	var west := _spans(-c, 0, 0, 1).size()           # column (-1, 0)
+	var side := _spans(0, c, 1, c + 1).size()         # column (0, 1)
+	var east := _spans(c, 0, c + 1, 1).size()         # column (1, 0)
+	var ditch := _spans(3 * c, 0, 3 * c + 1, 1)
+	var far_w := _spans(-41 * c, 0, -41 * c + 1, 1).size()
+	var far_s := _spans(-40 * c, c, -40 * c + 1, c + 1).size()
+	note("%d cm: drops: calm after %d ticks; by the ditch west %d, side %d, east %d, ditch %s; far source west %d, side %d; %d searches last tick" % [
+			cm, t, west, side, east, ditch, far_w, far_s, w.get_stats().drop_searches_last])
+	check("%d cm: fed water on the level flows only toward the nearest drop" % cm,
+			ok and t > 0 and west == 0 and side == 0 and east > 0 and ditch.size() > 0 and ditch[0].bottom == -10,
+			"west %d, side %d, east %d, ditch %d" % [west, side, east, ditch.size()])
+	check("%d cm: with no drop within reach it spreads all round" % cm, far_w > 0 and far_s > 0, "west %d, side %d" % [far_w, far_s])
+	w.remove_source(1, 1)
+	w.remove_source(-40 * c + 1, 1)
+	var back := _settle(3000)
+	check("%d cm: cut off, both dry back" % cm, back > 0 and int(w.get_stats().wet_columns) == 0 and vol_err == 0,
+			"%d ticks, %d columns left" % [back, w.get_stats().wet_columns])
+
+
+func _mix(c: int) -> void:
+	# A channel one column wide, floor -10, with a source in it; east of it on floor 0 a pond 8 deep,
+	# walled on its other sides. The pond runs into the stream and is absorbed, counted.
+	var cm := c * 5
+	w.ground_reset(0)
+	w.ground_box(Vector3i(0, -10, -16 * c), Vector3i(c, 0, 16 * c), false)
+	w.ground_box(Vector3i(6 * c, 0, -3 * c), Vector3i(7 * c, 20, 4 * c), true)
+	w.ground_box(Vector3i(c, 0, -3 * c), Vector3i(6 * c, 20, -2 * c), true)
+	w.ground_box(Vector3i(c, 0, 3 * c), Vector3i(6 * c, 20, 4 * c), true)
+	w.create(c, 20000)
+	vol_err = 0
+	w.add_source(0, 0, -6)
+	_settle(3000)
+	var added := w.add_finite(Vector3i(c, 0, -2 * c), Vector3i(5 * c, 8, 5 * c))
+	_settle(3000)
+	var st: Dictionary = w.get_stats()
+	note("%d cm: pond of %d units beside a stream: %d left, %d absorbed, %d dried" % [cm, added, w.count_finite(), st.units_absorbed, st.units_dried])
+	check("%d cm: a pond beside a lower stream drains into it (absorbed, counted)" % cm,
+			added > 0 and int(st.units_absorbed) > added / 2 and w.count_finite() < added / 10 and vol_err == 0,
+			"%d absorbed of %d, %d left, volume error %d" % [st.units_absorbed, added, w.count_finite(), vol_err])
+
+
+func _scoop(c: int) -> void:
+	# A pit 16 x 16 columns, 20 deep, half full; a source 40 columns away.
+	var cm := c * 5
+	w.ground_reset(0)
+	w.ground_box(Vector3i(0, -20, 0), Vector3i(16 * c, 0, 16 * c), false)
+	w.create(c, 20000)
+	vol_err = 0
+	var added := w.add_finite(Vector3i(0, -20, 0), Vector3i(16 * c, 10, 16 * c))
+	w.add_source(40 * c + 1, 40 * c + 1, 4)
+	_settle(3000)
+	var before := w.count_finite()
+	var took := w.scoop(Vector2i(3, 3), -20, 300)
+	var tmin := 1 << 30
+	var tmax := -(1 << 30)
+	for s in _spans(0, 0, 16 * c, 16 * c):
+		tmin = mini(tmin, s.bottom + s.depth)
+		tmax = maxi(tmax, s.bottom + s.depth)
+	vol_err = maxi(vol_err, _volume_error())
+	check("%d cm: a bucket takes exactly what it asks; the pond's level drops evenly" % cm,
+			took == 300 and w.count_finite() == before - 300 and tmax - tmin <= 1 and vol_err == 0,
+			"took %d, %d -> %d, top %d..%d" % [took, before, w.count_finite(), tmin, tmax])
+	var h0 := w.state_hash()
+	var from_spring := w.scoop(Vector2i(40, 40), 0, 500)
+	check("%d cm: a spring fills the bucket and never runs dry" % cm, from_spring == 500 and w.state_hash() == h0, "%d" % from_spring)
+	var r: Dictionary = w.raycast(Vector3(8 * c * 0.05, 2.0, 8 * c * 0.05), Vector3(0.05, -1.0, 0.03), 10.0)
+	var ok_ray: bool = not r.is_empty() and int(r.kind) == 1 and int(r.bottom) == -20 and absf(r.position.y - tmax * 0.05) <= 0.051
+	check("%d cm: the water raycast finds the pond's surface" % cm, ok_ray, "%s, top %.2f m" % [r, tmax * 0.05])
+	_settle(3000)
+	check("%d cm: scooping keeps the count (and the pond settles calm)" % cm, vol_err == 0 and added > 0, "volume error %d" % vol_err)
 
 
 func _worker(c: int) -> void:
@@ -197,6 +288,9 @@ func _run() -> void:
 		_bucket(c)
 		_pit(c)
 		_stream(c)
+		_drops(c)
+		_mix(c)
+		_scoop(c)
 		_worker(c)
 	var st: Dictionary = w.get_stats()
 	note("columns refused for want of a third span (last run): %d" % st.overflow_refused)
