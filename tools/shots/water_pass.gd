@@ -10,6 +10,11 @@ extends Node
 ##   - the pixel at the pond's middle is water: bluer than the ground there was;
 ##   - the water pass costs under 0.5 ms with the pond in view (WaterPlan risk 2), and the rest of the
 ##     frame is not slowed: looking away it costs next to nothing.
+## Step 4: the pond seen from 65 m is still water (the tile table reaches 100 m). The generated sea (terrain_gen.h SEA_LEVEL): from the spawn's mountain (the sea far below),
+## then at the nearest coast (a teleport; the rings and the simulation region are waited for):
+##   - looking out to sea, the middle of the picture is water, and it costs under 0.5 ms;
+##   - with the camera under the sea level over the sea bed, the picture is tinted (blue-green);
+##   - a trench dug from the shore below the sea level fills with sea water up to the level.
 ## Settings defaults, never saved.
 ##     godot --path . res://scenes/rings.tscn -- --water [--no-vsync] [--water-cols=8]
 ## (worktree with override.cfg).
@@ -24,10 +29,11 @@ func _ready() -> void:
 	_run.call_deferred()
 
 
-func _check(what: String, ok: bool, detail: String = "") -> void:
+func _check(what: String, ok: bool, detail: String = "") -> bool:
 	_checks += 1
 	_failed += 0 if ok else 1
 	print("[water] %2d %s  %s%s" % [_checks, "ok  " if ok else "FAIL", what, ("  (" + detail + ")") if detail != "" else ""])
+	return ok
 
 
 func _frame() -> void:
@@ -61,6 +67,111 @@ func _centre(img: Image) -> Color:
 		for dx in range(-3, 4):
 			c += img.get_pixel(w / 2 + dx, h / 2 + dy)
 	return c / 49.0
+
+
+## Frames until the rings and the simulation region have caught up (or `max_s`).
+func _settle_world(max_s: float) -> float:
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < max_s * 1000.0:
+		await _frame()
+		var rs: Dictionary = scene.world.get_stats()
+		var ss: Dictionary = scene.world.get_sim_stats()
+		if int(rs.rings_ready) == int(rs.rings) and int(rs.jobs_pending) == 0 and bool(ss.get("ready", true)) and int(ss.get("building", 0)) == 0:
+			break
+	return (Time.get_ticks_msec() - t0) / 1000.0
+
+
+## The nearest coast to the spawn: a land column a little over the sea level with sea 40 m on.
+func _find_coast(seed: int, sea: int) -> Array:
+	for r in range(1, 120):
+		for k in 64:
+			var a := TAU * k / 64.0
+			var x := int(cos(a) * r * 400.0)
+			var z := int(sin(a) * r * 400.0)
+			var h := VoxCore.gen_height(seed, x, z, 0)
+			if h < sea + 10 or h > sea + 60:
+				continue
+			for j in 8:
+				var b := TAU * j / 8.0
+				var sx := x + int(cos(b) * 800.0)
+				var sz := z + int(sin(b) * 800.0)
+				if VoxCore.gen_height(seed, sx, sz, 0) < sea - 40:
+					return [Vector3(x, h, z) * 0.05, Vector3(sx, sea, sz) * 0.05]
+	return []
+
+
+func _sea() -> void:
+	var water := scene.water
+	var sea_m: float = water.get_sea_level()
+	print("[water] sea level %.2f m" % sea_m)
+	var coast := _find_coast(scene.SEED, roundi(sea_m / 0.05))
+	if not _check("a coast is found near the spawn", coast.size() == 2):
+		return
+	var land: Vector3 = coast[0]
+	var out: Vector3 = coast[1]
+	# From over the spawn's mountain: the sea far below, toward that coast.
+	var spawn := Vector3(0.0, scene.world.terrain_height(0.0, 0.0) + 40.0, 0.0)
+	scene.camera.look_from(spawn, out)
+	for i in 30:
+		await _frame()
+	_shot("sea_far")
+	var gpu_far := await _measure(120)
+	var eye := Vector3(land.x, maxf(land.y, sea_m) + 3.0, land.z)
+	scene.camera.look_from(eye, Vector3(out.x, sea_m, out.z))
+	var waited := await _settle_world(60.0)
+	print("[water] coast at %s (sea %s): the world caught up in %.1f s" % [land, out, waited])
+	for i in 30:
+		await _frame()
+	var img := _shot("coast")
+	var mid := _centre(img)
+	var gpu_coast := await _measure(120)
+	# Under the sea: 1 m under the level over the sea bed, looking along it.
+	var deep := out
+	deep.y = sea_m - 1.0
+	var dir := (out - land).normalized()
+	scene.camera.look_from(deep, deep + dir * 10.0 + Vector3(0.0, -0.5, 0.0))
+	for i in 30:
+		await _frame()
+	var under := _centre(_shot("sea_under"))
+	var swim: float = water.surface_at(deep - Vector3(0.0, 0.8, 0.0), 1.8)
+	# The shore on the line out to sea: the first generated column under the level.
+	var shore := land
+	for k in 400:
+		shore = land + dir * (0.25 * k)
+		if VoxCore.gen_height(scene.SEED, floori(shore.x / 0.05), floori(shore.z / 0.05), 0) < roundi(sea_m / 0.05):
+			break
+	# A trench along that line, 1.5 m wide, its floor 1 m under the sea level: boxes stepping 1 m from
+	# 6 m inland to 2 m out.
+	for k in range(-6, 3):
+		var c := shore + dir * float(k)
+		scene.world.edit_box(Vector3(c.x - 0.75, sea_m - 1.0, c.z - 0.75), Vector3(c.x + 0.75, sea_m + 8.0, c.z + 0.75), 0, 0)
+	var inland := shore - dir * 4.0
+	scene.camera.look_from(inland + Vector3(-dir.z * 5.0, 5.0, dir.x * 5.0), shore)
+	var t_wait := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t_wait < 8000:
+		await _frame()
+	_shot("sea_trench")
+	var vx := floori(inland.x / 0.05)
+	var vz := floori(inland.z / 0.05)
+	var spans := water.spans_in(vx - 10, vz - 10, vx + 10, vz + 10)
+	var sea_vox := roundi(sea_m / 0.05)
+	var full := 0
+	var n := 0
+	for k in range(0, spans.size(), 6):
+		n += 1
+		full += 1 if spans[k + 4] == 2 and spans[k + 2] + spans[k + 3] == sea_vox else 0
+	print("[water] sea stats %s" % water.get_stats())
+	print("[water] GPU ms (march, water): sea far %.2f, %.3f; coast %.2f, %.3f" % [gpu_far.x, gpu_far.y, gpu_coast.x, gpu_coast.y])
+	_check("looking out to sea, the middle is water (blue over red)", mid.b > mid.r + 0.03, "%s" % mid)
+	_check("the sea costs under 0.5 ms (from the mountain, at the coast)", gpu_far.y < 0.5 and gpu_coast.y < 0.5,
+			"%.3f far, %.3f coast" % [gpu_far.y, gpu_coast.y])
+	_check("under the sea the picture is tinted (blue-green over red)", under.g > under.r and under.b > under.r, "%s" % under)
+	_check("swimming finds the sea's surface there (never simulated)", absf(swim - sea_m) < 0.001, "%.3f m" % swim)
+	_check("a trench dug from the shore fills with sea up to the level", n > 0 and full == n, "%d of %d spans 4 m inland" % [full, n])
+	while not water.poll():
+		await _frame()
+	var ov: String = scene.overlay.text()
+	_check("the F1 overlay's water line shows the sea", ov.contains("sea level 180 m"), ov.substr(ov.find("water:"), 140))
 
 
 func _run() -> void:
@@ -138,6 +249,11 @@ func _run() -> void:
 		await _frame()
 	_shot("away")
 	var gpu_away := await _measure(120)
+	# Step 4: the pond from 65 m (past the old 16 x 16 tile window, ~25 m: now the 205 m table).
+	scene.camera.look_from(t + Vector3(-45.0, 30.0, -35.0), t)
+	for i in 20:
+		await _frame()
+	var far := _centre(_shot("pond_far"))
 	r = scene.renderer.get_stats()
 	print("[water] GPU ms (march, water): above %.2f, %.3f; grazing %.2f, %.3f; away %.2f, %.3f; internal %s" % [
 			gpu_above.x, gpu_above.y, gpu_grazing.x, gpu_grazing.y, gpu_away.x, gpu_away.y, r.internal_size])
@@ -149,5 +265,7 @@ func _run() -> void:
 	_check("the water pass costs under 0.5 ms with the pond in view", gpu_above.y < 0.5 and gpu_grazing.y < 0.5,
 			"%.3f above, %.3f grazing" % [gpu_above.y, gpu_grazing.y])
 	_check("looking away it costs next to nothing (under 0.1 ms)", gpu_away.y < 0.1, "%.3f ms" % gpu_away.y)
+	_check("the pond is drawn from 65 m (simulated water past the old 25 m window)", far.b > far.r + 0.03, "%s" % far)
+	await _sea()
 	print("[water] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
 	get_tree().quit(0 if _failed == 0 else 1)

@@ -11,12 +11,16 @@ extends "res://tools/probes/probe.gd"
 ## a deep uniform one, and columns far out (+-100 km, negative coordinates: floor division and
 ## arithmetic shifts). Levels 0-1 (the levels that carve caves, CAVE_LEVELS) add bricks in their cave band
 ## (ring 0: 4-40 m down; ring 1: the top 5 m, tunnels only) (4-40 m under the surface): a
-## deep brick that comes out mixed has a cave in it (Docs/CavePlan.md), and some must.
+## deep brick that comes out mixed has a cave in it (Docs/CavePlan.md), and some must. Sea bricks
+## (Docs/WaterPlan.md step 4): at levels 0-1, the surface brick and the cave band of columns under the
+## sea level + SEA_SEAL (sand, caves sealed under the sea).
 
 const SEEDS := [7, 1234567]
 const PER_LEVEL := 24
 const CAVE_BRICKS := 192  ## per level that carves caves
 const CAVE_LEVELS := 2    ## CAVE_MAX_LEVEL + 1 (core/terrain_gen.cpp, TG_CAVE_MAX_LEVEL)
+const SEA_BRICKS := 48    ## per cave level, before the cave bricks
+const SEA_TOP := 3660     ## terrain_gen.h SEA_LEVEL + SEA_SEAL
 
 var rd: RenderingDevice
 
@@ -95,6 +99,21 @@ func _pick_bricks(seed: int) -> PackedInt32Array:
 			var dys := [0, 1, -1] if k % 6 != 5 else [0, -40]
 			for dy in dys:
 				out.append_array([bx, by + dy, bz, level])
+	for level in CAVE_LEVELS:
+		var s := 1 << level
+		var found := 0
+		var tries := 0
+		while found < SEA_BRICKS and tries < 20000:
+			tries += 1
+			var span := int(20000 / 0.05) / (16 * s)
+			var bx := rng.randi_range(-span, span)
+			var bz := rng.randi_range(-span, span)
+			var h := VoxCore.gen_height(seed, bx * 16 * s + 8 * s, bz * 16 * s + 8 * s, level)
+			if h >= SEA_TOP:
+				continue
+			found += 1
+			var by := floori(float(h) / (16 * s)) - (0 if found % 2 == 0 else rng.randi_range(1, 20))
+			out.append_array([bx, by, bz, level])
 	for level in CAVE_LEVELS:
 		var s := 1 << level
 		for k in CAVE_BRICKS:

@@ -238,6 +238,7 @@ constexpr uint32_t ROCK_BANDS[6] = {
 };
 constexpr uint32_t CLIFF = rgb565(128, 124, 118);
 constexpr uint32_t SNOW[2] = { rgb565(236, 240, 246), rgb565(222, 228, 238) };
+constexpr uint32_t SAND[2] = { rgb565(204, 186, 140), rgb565(190, 172, 128) };
 
 inline int32_t solid_threshold(int32_t s) {
 	return (3 * s + 7) / 8;  // a coarse voxel is ground when >= 3/8 of its height span is
@@ -246,7 +247,7 @@ inline int32_t solid_threshold(int32_t s) {
 } // namespace
 
 bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const {
-	if (level > cave_max_level_ || depth < 0 || depth > cave_depth_max(level)) {
+	if (level > cave_max_level_ || depth < 0 || depth > cave_depth_max(level) || sea_sealed(py, depth)) {
 		return false;
 	}
 	const int32_t t1 = value_noise3(seed_, px, py, pz, TUNNEL_LOG2, 210) - 32768;
@@ -313,6 +314,9 @@ Value TerrainGen::value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32
 	if (surface || depth2 <= 4) {
 		if (slope * 4 > s * 5) {
 			return make_value(CLIFF, GMAT_ROCK);  // steep: bare rock
+		}
+		if (h < SEA_LEVEL + SEA_BEACH) {
+			return make_value(SAND[hash4(seed_, x >> 3, z >> 3, 12) & 1], GMAT_SAND);
 		}
 		if (h > SNOW_LINE + int32_t(hash4(seed_, x >> 6, z >> 6, 7) & 255) * 4) {
 			return make_value(SNOW[hash4(seed_, x >> 3, z >> 3, 8) & 1], GMAT_SNOW);
@@ -397,7 +401,7 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 		}
 	}
 	auto cave = [&](int x, int y, int z, int32_t depth) {
-		if (depth < 0 || depth > cave_depth_max(col.level)) {
+		if (depth < 0 || depth > cave_depth_max(col.level) || sea_sealed((by * 16 + y) * s + half, depth)) {
 			return false;
 		}
 		const uint8_t b = hit[dense_index(x, y, z)];

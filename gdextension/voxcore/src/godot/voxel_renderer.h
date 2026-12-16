@@ -100,6 +100,7 @@ public:
 private:
 	Ref<VoxelWorld> world_;
 	Ref<VoxelRings> rings_;
+	uint32_t water_seed_ = 0;  // render thread: the rings' terrain seed (the sea in the water pass)
 	mutable std::mutex settings_mutex_;
 	std::atomic<int> step_cap_{ 512 };
 	std::atomic<int> debug_view_{ 0 };

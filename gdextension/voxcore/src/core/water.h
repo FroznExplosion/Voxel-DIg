@@ -21,7 +21,14 @@
 //   - FED (SOURCE, FLOWING): Minecraft's rules. A flowing column takes the strongest fed neighbour
 //     that can pour into it: the same strength going down, one less on the level; its depth follows
 //     its strength. Cut off from its source it dries back one step a tick. Not conserved.
-// Fed and finite water do not mix yet (each stops at the other; WaterPlan step 3).
+// Finite water running into fed water is absorbed (WaterPlan step 3).
+//
+// The generated sea (WaterPlan 3.2, step 4; core/terrain_gen.h SEA_LEVEL): water as a function, stored
+// nowhere. A column whose generated surface is under the sea level is sea; where something wakes it
+// (an edit, water beside it) it becomes a SEA source (SOURCE, aux 1) from the floor of its open run
+// up to the level, quietly (its neighbours are not woken, so the sea is never filled in as a whole).
+// Ground open at the level beside the sea (a channel dug from the shore) becomes sea too, a column a
+// tick. Finite water in a sea column's run is absorbed.
 //
 // Only what changed runs: an active list of columns (a change wakes the column and its 4 neighbours),
 // at most `budget_columns` a tick, nearest the focus first; the rest waits for the next tick. A tick
@@ -40,6 +47,7 @@
 #include <functional>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vox {
@@ -76,13 +84,16 @@ inline uint32_t water_pack_span(const WaterSpan &s) {
 // One water tile slot's upload (gpu_layout.h, water buffers): the slot's header and, when it has
 // water, its packed columns (empty: only the header is written).
 struct WaterUpload {
-	uint32_t slot = 0;
+	uint32_t slot = 0;  // the table entry (gpu_layout.h); its columns go to pool slot header[2] >> 8
 	uint32_t header[4] = { 0, 0, 0, 0 };
 	std::vector<uint32_t> cols;
 };
 
 // The level-0 occupancy of a sector; false when it is not available (water next to it waits).
 using WaterGround = std::function<bool(const IVec3s &sector, SectorOccupancy &out)>;
+// The generated surface height of level-0 column (x, z) (level-0 voxels; TerrainGen::height).
+using WaterGenHeight = std::function<int32_t(int32_t x, int32_t z)>;
+constexpr uint8_t WATER_AUX_SEA = 1;  // a SOURCE span's aux: the sea
 
 struct WaterConfig {
 	int column_vox = 4;            // 2, 4, 8 or 16 voxels (10, 20, 40, 80 cm)
@@ -111,6 +122,8 @@ struct WaterStats {
 	uint32_t changed_last = 0;     // columns whose water changed in the last tick
 	uint32_t ground_waits_last = 0;  // wet columns whose ground was not available (kept active)
 	uint32_t drop_searches_last = 0;  // flow_dirs searches run in the last tick (fed water on the level)
+	uint32_t sea_filled_last = 0;  // columns made (or made again) sea in the last tick
+	int64_t sea_filled = 0;        // ... in all
 	uint64_t moves_last = 0;       // finite transfers in the last tick
 	uint64_t processed_total = 0;
 	double tick_ms_last = 0.0;
@@ -155,6 +168,12 @@ public:
 	void ground_changed(const int32_t lo[3], const int32_t hi[3]);
 	// Where the player is (voxels): over budget, the nearest columns go first.
 	void set_focus(int32_t x, int32_t z);
+	// The generated sea: columns whose generated surface (`height` at the column's middle voxel) is
+	// under `level` are sea where woken. `level` INT32_MIN: no sea (the default).
+	void set_sea(int32_t level, WaterGenHeight height);
+	int32_t sea_level() const { return sea_level_; }
+	// Is column (cx, cz) generated sea, and its generated surface? (Any thread that owns the sim.)
+	bool sea_column(int32_t cx, int32_t cz, int32_t *surface = nullptr) const;
 
 	void tick();
 
@@ -175,6 +194,8 @@ public:
 	// A tile (sector footprint tx, tz): its version (bumped whenever its water changes; 0 when the tile
 	// does not exist) and how many columns hold water.
 	void tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const;
+	// Every tile holding water (any order): its coordinates and version.
+	void for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz, uint32_t version)> &fn) const;
 	// The tile's spans packed for the GPU (water_pack_span), n*n*WATER_SPANS uints, column (lx, lz) at
 	// (lz * n + lx) * WATER_SPANS. False when the tile has no water.
 	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out) const;
@@ -192,6 +213,7 @@ private:
 		std::vector<uint32_t> changed;  // per column: the tick it last changed
 		std::vector<uint32_t> visit;    // per column: levelling fill stamp
 		std::vector<uint8_t> edist;     // per column: columns to the spill's dry edge (relax_edge)
+		std::vector<uint8_t> sea;       // per column: generated sea (empty until first asked)
 		std::vector<Ground> ground;     // a few sector layers
 		uint32_t wet = 0;               // columns holding a span
 		uint32_t version = 1;           // bumped on every change (uploads compare it)
@@ -212,6 +234,7 @@ private:
 	WaterGround ground_;
 	int C_, n_, R_, fall_;
 	std::unordered_map<uint64_t, std::unique_ptr<Tile>> tiles_;
+	std::unordered_set<uint64_t> wet_tiles_;  // tiles with wet > 0
 	std::vector<Col> next_, cur_;
 	uint32_t wake_stamp_ = 1;
 	uint32_t tick_ = 1;
@@ -220,10 +243,14 @@ private:
 	WaterStats st_;
 	std::unique_ptr<SectorOccupancy> scratch_;
 	bool ground_missing_ = false;  // set by masks() when the ground callback had no sector
+	bool sea_near_ = false;        // set by decide() when a neighbour is the sea (a dry column waits for its ground)
 	std::vector<Fall> falls_;
 	std::vector<Move> moves_;
 	std::vector<Fed> feds_;
 	std::vector<Displace> displaces_;
+	std::vector<Col> seas_;  // columns joining the sea (ground open at the level beside it)
+	int32_t sea_level_ = INT32_MIN;
+	WaterGenHeight sea_height_;
 	std::vector<Col> seeds_;
 	std::vector<Col> fill_;
 	// Fed water on the level (Minecraft): the directions toward the nearest drop within reach, per
@@ -256,6 +283,11 @@ private:
 
 	// Bit d set: fed water at floor f in c flows to nbr(c, d) on the level (the drop directions, or all).
 	uint8_t flow_dirs(const Col &c, int32_t f);
+	// The sea (set_sea): is this column generated sea (cached per tile)? Make its run at the level a sea
+	// source (true when it changed; never wakes anything). Does it hold a sea span?
+	bool gen_sea(const Col &c);
+	bool sea_fill(const Col &c);
+	bool has_sea(const Col &c) const;
 	void wake(const Col &c);
 	void wake_around(const Col &c);
 	void mark_changed(const Col &c);

@@ -1,5 +1,6 @@
 #[compute]
 #version 450
+#extension GL_ARB_gpu_shader_int64 : require
 
 // The water pass (Docs/WaterPlan.md step 2, 3.4; PerfAndVisuals V15): ring-0 water drawn over the
 // ring march's output (after the objects pass, before the composite). Per pixel a 2D DDA walks the
@@ -11,14 +12,23 @@
 // become the water surface's, so TAA and the upscaler see it (it does not move: velocity is the
 // camera's, as for terrain).
 //
+// The generated sea (WaterPlan 3.2 and 3.4, step 4): a plane at the sea level, out to the last ring,
+// where the ray meets it before what the march drew and the generated column there is under the level
+// at the level of the ring that drew it (its top as that ring's voxels make it: the coast matches the
+// coarse terrain). Simulated sea columns (sources up to the level) coincide with it. With the camera in
+// the sea (the CPU's test, flag bit 2) the pixel is tinted by the water up to the surface or the ground.
+//
 // Buffers (layout authority: core/gpu_layout.h, "Water"):
-//   tiles[256] uvec4 {tx, tz, flags (bit 0: water), column_vox}, slot (tx & 15) + 16 * (tz & 15);
-//   cols: WATER_SLOT_UINTS uints per slot, column (lx, lz) at (lz * n + lx) * 2, two spans, each
-//         bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none.
+//   tiles[64 * 64] uvec4 {tx, tz, flags (bit 0: water, bits 8-31: pool slot), column_vox}, entry
+//         (tx & 63) + 64 * (tz & 63): a window of 205 m around the camera (the simulation region);
+//         then tiles[4096], tiles[4097]: the box of all drawn water (level-0 voxels, lo.xyz, hi.xyz);
+//   cols: WATER_SLOT_UINTS uints per pool slot, column (lx, lz) at (lz * n + lx) * 2, two spans,
+//         each bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "scene_data.glslinc"
+#include "terrain_gen.glslinc"
 
 layout(set = 0, binding = 0, std140) uniform SceneDataBlock {
 	SceneData data;
@@ -44,6 +54,8 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	uint frame;
 	uint flags;
+	ivec4 sea;           // x: sea level (level-0 voxels), y: terrain seed, z: ring count, w: flags (bit 0
+	                     // simulated water in the slots, bit 1 the sea, bit 2 the camera in the sea)
 } pc;
 
 #define DEBUG_SHADED 0
@@ -71,6 +83,27 @@ float span_hit(vec3 o, vec3 inv_d, vec3 d, ivec2 col, int C, uint s, out int axi
 	return enter <= t_exit ? enter : 1e30;
 }
 
+// Is the plane point p (camera-relative level-0 voxels) generated sea, as the ring drawing it sees the
+// ground? Ring L spans 8 sectors of 64 << L voxels each way from a centre near the camera.
+bool sea_here(vec3 p) {
+	vec3 a = abs(p);
+	float d = max(a.x, max(a.y, a.z));
+	int rings = max(pc.sea.z, 1);
+	if (d >= float(512 << (rings - 1))) {
+		return false;  // past the last ring: nothing is drawn there
+	}
+	int L = 0;
+	while (L < rings - 1 && d >= float(416 << L)) {
+		L++;
+	}
+	int s = 1 << L;
+	ivec2 v = pc.cam.xz + ivec2(floor(p.xz));
+	ivec2 col = ivec2(floor_div(v.x, s), floor_div(v.y, s));
+	int h = tg_height(uint(pc.sea.y), col.x * s + (s >> 1), col.y * s + (s >> 1), L);
+	int top = (floor_div(h - tg_solid_threshold(s), s) + 1) * s;  // above its highest solid voxel
+	return top < pc.sea.x;
+}
+
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	if (px.x >= pc.size.x || px.y >= pc.size.y) {
@@ -92,11 +125,12 @@ void main() {
 	// What the march (and the objects pass) wrote: its distance along this ray.
 	float max_t = pc.ground_color.w;
 	float dz = imageLoad(out_depth, px).r;
-	float t_end = max_t;
+	float t_terrain = 1e30;
 	if (dz > 1e-6) {
 		vec4 pv = inv_proj * vec4(ndc, dz, 1.0);
-		t_end = min((length(pv.xyz / pv.w) - length(vn)) / vs, max_t);
+		t_terrain = (length(pv.xyz / pv.w) - length(vn)) / vs;
 	}
+	float t_end = min(t_terrain, max_t);
 
 	// 2D DDA over columns of C voxels, camera-relative: column = q + floor((p.xz + r) / C).
 	int C = pc.cam.w;
@@ -108,13 +142,28 @@ void main() {
 	ivec2 stp = ivec2(d2.x >= 0.0 ? 1 : -1, d2.y >= 0.0 ? 1 : -1);
 	vec2 t_delta = vec2(float(C)) * abs(inv_d.xz);
 
+	// The box of all drawn water: rays that miss it skip the walk; the rest walk only through it.
 	float t = 0.0;
+	float t_walk = t_end;
+	if ((pc.sea.w & 1) != 0) {
+		ivec3 blo = ivec3(tiles[4096].xyz), bhi = ivec3(tiles[4097].xyz);
+		vec3 lo = vec3(blo - pc.cam.xyz), hi = vec3(bhi - pc.cam.xyz);
+		vec3 b0 = (lo - o) * inv_d, b1 = (hi - o) * inv_d;
+		float enter = max(max(min(b0.x, b1.x), min(b0.y, b1.y)), min(b0.z, b1.z));
+		float leave = min(min(max(b0.x, b1.x), max(b0.y, b1.y)), max(b0.z, b1.z));
+		if (any(greaterThan(blo, bhi)) || enter > leave || leave < 0.0) {
+			t_walk = -1.0;  // no walk
+		} else {
+			t = max(enter, 0.0);
+			t_walk = min(t_end, leave + 1.0);
+		}
+	}
 	bool hit = false;
 	float t_hit = 0.0;
 	float t_out = 0.0;
 	int axis = 1;
 	uint kind = 1u;
-	for (int i = 0; i < 96 && t <= t_end; i++) {
+	for (int i = 0; i < 256 && t <= t_walk && (pc.sea.w & 1) != 0; i++) {
 		vec2 u = (o.xz + d2 * t + r) / float(C);
 		ivec2 col = q + ivec2(floor(u));
 		// Next column boundary along each axis from here.
@@ -123,8 +172,7 @@ void main() {
 		vec2 tm = (next - o.xz) * inv_d.xz;
 		float t_col = max(min(tm.x, tm.y), t);
 		ivec2 tile = ivec2(floor_div(col.x, n), floor_div(col.y, n));
-		uint slot = uint(tile.x & 15) + 16u * uint(tile.y & 15);
-		uvec4 h = tiles[slot];
+		uvec4 h = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
 		bool wet = int(h.x) == tile.x && int(h.y) == tile.y && (h.z & 1u) != 0u && int(h.w) == C;
 		if (!wet) {
 			// Leave the whole tile.
@@ -135,7 +183,7 @@ void main() {
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint base = slot * WATER_SLOT_UINTS + uint(l.y * n + l.x) * 2u;
+		uint base = (h.z >> 8u) * WATER_SLOT_UINTS + uint(l.y * n + l.x) * 2u;
 		float best = 1e30;
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = cols[base + k];
@@ -159,8 +207,31 @@ void main() {
 		}
 		t = t_col + 1e-3;
 	}
-	if (!hit) {
+	// The generated sea.
+	bool sea_under = false;
+	float t_surf = 1e30;
+	if ((pc.sea.w & 2) != 0) {
+		float plane = float(pc.sea.x - pc.cam.y) - o.y;  // the plane over the ray's origin
+		if (abs(rd.y) > 1e-7 && plane / rd.y > 0.0) {
+			t_surf = plane / rd.y;
+		}
+		if ((pc.sea.w & 4) != 0) {
+			sea_under = true;
+		} else if (plane < 0.0 && t_surf < t_terrain && (!hit || t_surf < t_hit) && sea_here(o + rd * t_surf)) {
+			hit = true;
+			t_hit = t_surf;
+			axis = 1;
+			kind = 2u;
+			t_end = t_terrain;
+		}
+	}
+	if (!hit && !sea_under) {
 		return;
+	}
+	if (sea_under) {
+		hit = true;
+		t_hit = 0.0;
+		t_end = min(t_terrain, t_surf);
 	}
 
 	bool under = t_hit <= 0.0;  // the camera is in the water
@@ -175,9 +246,11 @@ void main() {
 	vec3 N = face;
 	if (face.y > 0.5) {
 		float flow = kind == 3u ? 2.5 : 0.0;
+		// Ripples fade with distance (a pixel far away covers many of them: they would shimmer).
+		float fade = 1.0 / (1.0 + length(rel) / 40.0);
 		float nx = 0.045 * sin(wpos.x * 2.3 + time * 1.3 + flow * time) + 0.025 * sin((wpos.x + wpos.z) * 5.9 + time * 2.1);
 		float nz = 0.045 * cos(wpos.z * 2.6 + time * 1.1 + flow * time) + 0.025 * cos((wpos.x - wpos.z) * 4.8 - time * 1.7);
-		N = normalize(vec3(nx, 1.0, nz));
+		N = normalize(vec3(nx * fade, 1.0, nz * fade));
 	}
 
 	vec3 behind = imageLoad(out_color, px).rgb;

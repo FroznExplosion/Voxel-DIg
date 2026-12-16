@@ -10,12 +10,21 @@
 #define TG_GRASS 1u
 #define TG_DIRT 2u
 #define TG_ROCK 3u
+#define TG_SAND 7u
 #define TG_SNOW 8u
 
 #define TG_BASE_HEIGHT 1600
 #define TG_MOUNTAIN_AMP 7000
 #define TG_SNOW_LINE 8400
 #define TG_DIRT_DEPTH 16
+#define TG_SEA_LEVEL 3600  // terrain_gen.h SEA_LEVEL, SEA_BEACH, SEA_SEAL
+#define TG_SEA_BEACH 30
+#define TG_SEA_SEAL 60
+
+// A cave voxel whose centre is at y, `depth` under its column's surface, stays solid near the sea.
+bool tg_sea_sealed(int y, int depth) {
+	return y < TG_SEA_LEVEL && y + depth < TG_SEA_LEVEL + TG_SEA_SEAL;
+}
 
 uint tg_rgb565(uint r8, uint g8, uint b8) {
 	return ((r8 >> 3u) << 11u) | ((g8 >> 2u) << 5u) | (b8 >> 3u);
@@ -114,6 +123,10 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 	if (surface || depth2 <= 4) {
 		if (slope * 4 > s * 5) {
 			return tg_make_value(tg_rgb565(128u, 124u, 118u), TG_ROCK);
+		}
+		if (h < TG_SEA_LEVEL + TG_SEA_BEACH) {
+			const uint sand = (tg_hash4(seed, x >> 3, z >> 3, 12u) & 1u) == 0u ? tg_rgb565(204u, 186u, 140u) : tg_rgb565(190u, 172u, 128u);
+			return tg_make_value(sand, TG_SAND);
 		}
 		if (h > TG_SNOW_LINE + int(tg_hash4(seed, x >> 6, z >> 6, 7u) & 255u) * 4) {
 			const uint snow = (tg_hash4(seed, x >> 3, z >> 3, 8u) & 1u) == 0u ? tg_rgb565(236u, 240u, 246u) : tg_rgb565(222u, 228u, 238u);
@@ -262,7 +275,7 @@ uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int h
 
 // Is the voxel centre p, `depth` under its column's surface, a cave (given the brick's flags)?
 bool tg_cave_at(uint seed, uint flags, ivec3 p, int depth) {
-	if ((flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
+	if (tg_sea_sealed(p.y, depth) || (flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
 		return false;
 	}
 	if ((flags & 1u) != 0u) {

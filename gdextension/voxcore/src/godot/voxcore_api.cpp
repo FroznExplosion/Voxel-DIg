@@ -94,7 +94,7 @@ Dictionary VoxCore::gen_check_bricks(int seed, int level, int count) {
 							if (y < 15 || by == hi) {
 								surface_cols++;
 								const uint32_t m = vox::value_material(v);
-								grass_top += (m == vox::GMAT_GRASS || m == vox::GMAT_SNOW || m == vox::GMAT_ROCK) ? 1 : 0;
+								grass_top += (m == vox::GMAT_GRASS || m == vox::GMAT_SAND || m == vox::GMAT_SNOW || m == vox::GMAT_ROCK) ? 1 : 0;
 							}
 							break;
 						}
@@ -109,7 +109,7 @@ Dictionary VoxCore::gen_check_bricks(int seed, int level, int count) {
 	d["mixed"] = mixed;
 	d["mismatched_voxels"] = bad;
 	d["surface_columns"] = surface_cols;
-	d["surface_grass_snow_or_cliff"] = grass_top;
+	d["surface_grass_sand_snow_or_cliff"] = grass_top;
 	return d;
 }
 
