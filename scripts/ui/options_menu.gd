@@ -22,6 +22,7 @@ const KEYS := [
 	["B", "bucket: scoop 1 m^3 of the water you aim at; press again to pour it where you aim"],
 	["N", "put (or take away) a spring where you aim"],
 	["Space in water", "swim up (you float chest deep)"],
+	["T", "go to the nearest sea shore (within 4 km); your position is at the bottom left"],
 	["F8, F9", "save, load the edits"],
 	["F1", "stats overlay"],
 	["F2, F3, F4", "cycle the debug view, upscaler, step cap"],

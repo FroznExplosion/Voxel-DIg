@@ -59,6 +59,10 @@ var _gpu_checked := true
 ## --cpu-gen / --gpu-gen: the run's terrain generation whatever the setting says (a test window resets
 ## the settings to their defaults a frame after the start, which would undo a set_value).
 var _forced_gen := -1
+var _hud: Label  ## the position readout (bottom left; hidden in passes)
+var _hud_accum := 0.0
+var _hud_note := ""  ## a message after T, shown for a few seconds
+var _hud_note_until := 0
 
 
 func _ready() -> void:
@@ -100,6 +104,16 @@ func _ready() -> void:
 	options = OptionsMenu.new()
 	options.scene = self
 	add_child(options)
+	var hud_layer := CanvasLayer.new()
+	hud_layer.layer = 90
+	add_child(hud_layer)
+	_hud = Label.new()
+	_hud.add_theme_font_size_override("font_size", 14)
+	_hud.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
+	_hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	_hud.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_hud.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 10)
+	hud_layer.add_child(_hud)
 	Settings.changed.connect(_on_setting)
 	for def in Settings.all_defs():
 		_on_setting(def["id"], Settings.get_value(def["id"]))
@@ -246,8 +260,97 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			env.fog_density = [0.0, 0.0003, 0.00045][int(value)]
 
 
+func _unhandled_key_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k != null and k.pressed and not k.echo and k.keycode == KEY_T and not measuring:
+		go_to_sea()
+
+
+## The nearest coast to `from` (metres), searched outward to 4 km: [a land point a little over the sea
+## level, a sea point 40 m on], or [] when none. The generated sea (WaterPlan step 4).
+func find_coast(from: Vector3) -> Array:
+	var sea_m: float = water.get_sea_level()
+	if is_nan(sea_m):
+		return []
+	var sea := roundi(sea_m / 0.05)
+	var fx := floori(from.x / 0.05)
+	var fz := floori(from.z / 0.05)
+	for r in range(0, 200):
+		var n := 1 if r == 0 else 64
+		for k in n:
+			var a := TAU * k / 64.0
+			var x := fx + int(cos(a) * r * 400.0)
+			var z := fz + int(sin(a) * r * 400.0)
+			var h := VoxCore.gen_height(SEED, x, z, 0)
+			if h < sea + 10 or h > sea + 60:
+				continue
+			for j in 8:
+				var b := TAU * j / 8.0
+				var sx := x + int(cos(b) * 800.0)
+				var sz := z + int(sin(b) * 800.0)
+				if VoxCore.gen_height(SEED, sx, sz, 0) < sea - 40:
+					return [Vector3(x, h, z) * 0.05, Vector3(sx, sea, sz) * 0.05]
+	return []
+
+
+## T: walk to the nearest beach: on the sand 3 m from the water's edge, facing the sea.
+func go_to_sea() -> bool:
+	var from := camera.global_position
+	var c := find_coast(from)
+	if c.is_empty():
+		_note("no sea within 4 km")
+		return false
+	var land: Vector3 = c[0]
+	var out: Vector3 = c[1]
+	var sea := roundi(water.get_sea_level() / 0.05)
+	var dir := (out - land).normalized()
+	var shore := land
+	for k in 400:
+		shore = land + dir * (0.25 * k)
+		if VoxCore.gen_height(SEED, floori(shore.x / 0.05), floori(shore.z / 0.05), 0) < sea:
+			break
+	var stand := shore - dir * 3.0
+	stand.y = VoxCore.gen_height(SEED, floori(stand.x / 0.05), floori(stand.z / 0.05), 0) * 0.05
+	var eye := stand + Vector3(0, physics.get_player_eye_height(), 0)
+	camera.look_from(eye, Vector3(out.x, water.get_sea_level(), out.z))
+	player.spawn(stand + Vector3(0, 0.1, 0))
+	_note("went to the sea, %.0f m from where you were (the world loads around you)" % Vector2(stand.x, stand.z).distance_to(Vector2(from.x, from.z)))
+	return true
+
+
+func _note(text: String) -> void:
+	_hud_note = text
+	_hud_note_until = Time.get_ticks_msec() + 4000
+	_hud_accum = 1.0
+
+
+## The position readout: where you are, the ground and sea levels, the keys to find the water.
+func _update_hud(delta: float) -> void:
+	_hud.visible = "--hud" in OS.get_cmdline_user_args() or (not measuring and not TestWindow.is_test_window())
+	_hud_accum += delta
+	if not _hud.visible or _hud_accum < 0.2:
+		return
+	_hud_accum = 0.0
+	_hud.text = hud_text()
+
+
+func hud_text() -> String:
+	var p := camera.global_position
+	var f := -camera.global_basis.z
+	var heading := fposmod(rad_to_deg(atan2(f.x, -f.z)), 360.0)  # 0 = -z, 90 = +x
+	var sea: float = water.get_sea_level()
+	var t := "x %.1f   y %.1f   z %.1f   heading %.0f   ground %.1f m" % [p.x, p.y, p.z, heading, world.terrain_height(p.x, p.z)]
+	if not is_nan(sea):
+		t += "   sea level %.0f m" % sea
+	t += "   [T go to the sea   F1 stats]"
+	if Time.get_ticks_msec() < _hud_note_until:
+		t = _hud_note + "\n" + t
+	return t
+
+
 func _process(delta: float) -> void:
 	player.tick(delta)
+	_update_hud(delta)
 	var dir := sun.global_transform.basis.z.normalized()
 	renderer.set_lighting(dir, sun.light_color * sun.light_energy, Color(0.36, 0.44, 0.58), Color(0.2, 0.18, 0.16))
 	world.update(camera.global_position, COMMIT_MS_LOADING if loading else COMMIT_MS_PLAY,

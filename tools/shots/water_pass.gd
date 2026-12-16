@@ -14,7 +14,10 @@ extends Node
 ## then at the nearest coast (a teleport; the rings and the simulation region are waited for):
 ##   - looking out to sea, the middle of the picture is water, and it costs under 0.5 ms;
 ##   - with the camera under the sea level over the sea bed, the picture is tinted (blue-green);
-##   - a trench dug from the shore below the sea level fills with sea water up to the level.
+##   - a trench dug from the shore below the sea level fills with sea water up to the level;
+##   - T (RingScene.go_to_sea) from the mountain puts the player on the nearest beach, the sea ahead;
+##     the position readout's text shows the position and the sea level (`--hud` shows it in the
+##     pictures too).
 ## Settings defaults, never saved.
 ##     godot --path . res://scenes/rings.tscn -- --water [--no-vsync] [--water-cols=8]
 ## (worktree with override.cfg).
@@ -81,30 +84,11 @@ func _settle_world(max_s: float) -> float:
 	return (Time.get_ticks_msec() - t0) / 1000.0
 
 
-## The nearest coast to the spawn: a land column a little over the sea level with sea 40 m on.
-func _find_coast(seed: int, sea: int) -> Array:
-	for r in range(1, 120):
-		for k in 64:
-			var a := TAU * k / 64.0
-			var x := int(cos(a) * r * 400.0)
-			var z := int(sin(a) * r * 400.0)
-			var h := VoxCore.gen_height(seed, x, z, 0)
-			if h < sea + 10 or h > sea + 60:
-				continue
-			for j in 8:
-				var b := TAU * j / 8.0
-				var sx := x + int(cos(b) * 800.0)
-				var sz := z + int(sin(b) * 800.0)
-				if VoxCore.gen_height(seed, sx, sz, 0) < sea - 40:
-					return [Vector3(x, h, z) * 0.05, Vector3(sx, sea, sz) * 0.05]
-	return []
-
-
 func _sea() -> void:
 	var water := scene.water
 	var sea_m: float = water.get_sea_level()
 	print("[water] sea level %.2f m" % sea_m)
-	var coast := _find_coast(scene.SEED, roundi(sea_m / 0.05))
+	var coast := scene.find_coast(Vector3.ZERO)
 	if not _check("a coast is found near the spawn", coast.size() == 2):
 		return
 	var land: Vector3 = coast[0]
@@ -168,6 +152,22 @@ func _sea() -> void:
 	_check("under the sea the picture is tinted (blue-green over red)", under.g > under.r and under.b > under.r, "%s" % under)
 	_check("swimming finds the sea's surface there (never simulated)", absf(swim - sea_m) < 0.001, "%.3f m" % swim)
 	_check("a trench dug from the shore fills with sea up to the level", n > 0 and full == n, "%d of %d spans 4 m inland" % [full, n])
+	# T: back on the mountain, then to the nearest beach: standing on land, the sea just ahead.
+	scene.camera.look_from(spawn, spawn + Vector3(10.0, 0.0, 10.0))
+	var went: bool = scene.go_to_sea()
+	await _settle_world(60.0)
+	for i in 60:
+		await _frame()
+	var feet: Vector3 = scene.physics.get_player_position()
+	var ahead: Vector3 = feet - scene.camera.global_basis.z.slide(Vector3.UP).normalized() * 6.0
+	var sea_v := roundi(sea_m / 0.05)
+	var on_land: bool = VoxCore.gen_height(scene.SEED, floori(feet.x / 0.05), floori(feet.z / 0.05), 0) >= sea_v
+	var sea_ahead: bool = VoxCore.gen_height(scene.SEED, floori(ahead.x / 0.05), floori(ahead.z / 0.05), 0) < sea_v
+	_shot("t_beach")
+	_check("T takes the player to the nearest beach, the sea just ahead", went and scene.player.walking and on_land and sea_ahead and feet.y > sea_m - 0.5,
+			"feet %s, on land %s, sea 6 m ahead %s" % [feet, on_land, sea_ahead])
+	var hud: String = scene.hud_text()
+	_check("the position readout shows where you are and the sea level", hud.contains("x %.1f" % scene.camera.global_position.x) and hud.contains("sea level 180 m") and hud.contains("went to the sea"), hud.replace("\n", " | "))
 	while not water.poll():
 		await _frame()
 	var ov: String = scene.overlay.text()
