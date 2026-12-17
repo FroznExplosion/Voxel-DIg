@@ -106,8 +106,13 @@ void WaterSim::ensure_spans(Tile &t) {
 }
 
 const uint64_t *WaterSim::masks(Tile &t, int32_t sy) {
+	if (t.mask_sy == sy) {
+		return t.mask_last;  // the layer asked last (a column's scans stay in one or two)
+	}
 	for (const Ground &g : t.ground) {
 		if (g.sy == sy) {
+			t.mask_sy = sy;
+			t.mask_last = g.mask.data();
 			return g.mask.data();
 		}
 	}
@@ -476,6 +481,7 @@ void WaterSim::ground_changed(const int32_t lo[3], const int32_t hi[3]) {
 		for (int32_t tx = tx0; tx <= tx1; ++tx) {
 			if (Tile *t = tile(tx, tz, false)) {
 				std::erase_if(t->ground, [&](const Ground &g) { return g.sy >= sy0 && g.sy <= sy1; });
+				t->mask_sy = INT32_MIN;
 			}
 		}
 	}
@@ -1432,7 +1438,7 @@ int32_t WaterSim::flow_find(const Col &c, int32_t floor) const {
 	return -1;
 }
 
-int32_t WaterSim::flow_new(const Col &c, int32_t floor, int32_t ceil) {
+int32_t WaterSim::flow_new(const Col &c, int32_t floor) {
 	Tile &t = *c.t;
 	if (t.fn.empty()) {
 		t.fn_tick.assign(size_t(n_) * size_t(n_) * 2, 0);
@@ -1454,14 +1460,18 @@ int32_t WaterSim::flow_new(const Col &c, int32_t floor, int32_t ceil) {
 	// The run's water: a span resting on its floor (finite: a node; fed: a sink), falling water in it (a
 	// wall this tick: it lands first), or none (dry: is there room for a span?).
 	const WaterSpan *own = nullptr;
+	// The run's ceiling, looked up only as high as this water can climb in a tick (64 voxels over it: a
+	// scan up through open sky for every node was half of a flood's tick). Water that ever got higher
+	// is taken back by the write-back's ceiling fix.
+	int32_t top = floor;
 	if (const WaterSpan *s = c.spans()) {
 		for (int k = 0; k < WATER_SPANS; ++k) {
-			if (s[k].depth > 0 && s[k].bottom == floor && ceil >= fcap_ && s[k].top() + 64 > ceil) {
-				fcap_ = s[k].top() + 64;  // water higher than any this tick looked at
-				ceil = run_ceil(c, floor, fcap_);
+			if (s[k].depth > 0 && s[k].bottom == floor) {
+				top = s[k].top();
 			}
 		}
 	}
+	const int32_t ceil = run_ceil(c, floor, top + 64);
 	if (const WaterSpan *s = c.spans()) {
 		for (int k = 0; k < WATER_SPANS; ++k) {
 			if (s[k].depth == 0 || s[k].bottom < floor || s[k].bottom >= ceil) {
@@ -1531,7 +1541,7 @@ int32_t WaterSim::flow_resolve(int32_t i, int k) {
 		if (fb != INT32_MIN) {
 			j = flow_find(b, fb);
 			if (j < 0) {
-				j = flow_new(b, fb, run_ceil(b, y, fcap_));
+				j = flow_new(b, fb);
 			}
 		}
 	}
@@ -1556,20 +1566,16 @@ void WaterSim::flow() {
 		return;
 	}
 	fnodes_.clear();
-	int32_t hmax = 0, top = INT32_MIN;
+	int32_t hmax = 0;
 	for (const Col &c : cur_) {
 		if (const WaterSpan *s = c.spans()) {
 			for (int k = 0; k < WATER_SPANS; ++k) {
 				if (s[k].depth > 0 && s[k].kind == WATER_FINITE) {
 					hmax = std::max<int32_t>(hmax, s[k].depth);
-					top = std::max(top, s[k].top());
 				}
 			}
 		}
 	}
-	// Ceilings are looked up only as high as water can climb this tick (a scan up through open sky was
-	// half of a flood's tick); a node's own water raises it (flow_new).
-	fcap_ = top + 64;
 	if (hmax <= 1) {
 		return;  // films only: the thin and dry rules
 	}
@@ -1579,11 +1585,14 @@ void WaterSim::flow() {
 	if (cfg_.flow_substeps > 0) {
 		fsub_ = cfg_.flow_substeps;
 	} else {
-		const float wave = std::sqrt(9.81f * float(hmax) * vm);
+		// Deep water (a lake, a flooded shaft) would want many: it is driven as if no deeper than the cap
+		// allows (fhu_), so one deep column does not set the cost of a whole flood.
+		const float wave = std::sqrt(9.81f * std::min(float(hmax) * vm, cfg_.flow_depth_cap_m));
 		fsub_ = std::clamp(int(std::ceil(1.6f * wave * cfg_.flow_tick_s / dx)), 2, 16);
 	}
 	fdt_ = cfg_.flow_tick_s / float(fsub_);
 	fG_ = fdt_ * fdt_ * 9.81f * vm / (dx * dx);
+	fhu_ = 0.39f / fG_;  // G h under (1 / 1.6)^2: the Courant number the substeps were picked for
 	// The resting finite water of the columns this tick looks at.
 	for (const Col &c : cur_) {
 		const WaterSpan *s = c.spans();
@@ -1595,7 +1604,7 @@ void WaterSim::flow() {
 			if (flow_find(c, b) >= 0 || run_floor(c, b) != b) {
 				continue;  // a node already, falling, or its ground not known
 			}
-			flow_new(c, b, run_ceil(c, b, fcap_));
+			flow_new(c, b);
 		}
 	}
 	// The water a wave can reach this tick (a ring a substep) takes part from the first substep: a column
@@ -1645,9 +1654,12 @@ void WaterSim::flow() {
 		const size_t N = fnodes_.size();
 		flev_.resize(N);
 		fsurf_.resize(N);
+		froom_.resize(N);
 		for (size_t i = 0; i < N; ++i) {
-			flev_[i] = level(fnodes_[i]);
-			fsurf_[i] = surface(fnodes_[i]);
+			const FNode &n = fnodes_[i];
+			flev_[i] = level(n);
+			fsurf_[i] = surface(n);
+			froom_[i] = n.sink ? 1e9f : std::max(0.f, float(n.ceil - n.floor) - n.d);
 		}
 		for (size_t i = 0; i < N; ++i) {
 			for (int k = 0; k < 4; ++k) {
@@ -1670,7 +1682,7 @@ void WaterSim::flow() {
 				q *= std::max(0.f, 1.f - fdt_ * (k0 + k1 / std::max(hq, 1.f)));
 				const float hu = h >= 0.f ? hda : hdb;  // the head is capped by the depth over a drop
 				if (hu > 0.f) {
-					q += fG_ * hu * std::clamp(h, -hu, hu);
+					q += fG_ * std::min(hu, fhu_) * std::clamp(h, -hu, hu);
 				}
 				q = std::clamp(q, -std::max(hdb, 0.f), std::max(hda, 0.f));
 				if (a.sink) {
@@ -1679,6 +1691,9 @@ void WaterSim::flow() {
 				if (b.sink || !pair) {
 					q = std::max(q, 0.f);
 				}
+				// No more than the room under the receiver's ceiling (a flooded cave passage): the
+				// write-back took the rest back every tick, in chains.
+				q = std::clamp(q, -froom_[i], froom_[size_t(j)]);
 				if (std::fabs(q) < EPS && std::fabs(h) < THETA) {
 					q = 0.f;
 				}

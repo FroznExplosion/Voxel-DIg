@@ -117,6 +117,8 @@ struct WaterConfig {
 	float flow_tick_s = 0.1f;            // seconds a tick stands for
 	float flow_friction = 0.3f;          // 1/s ...
 	float flow_friction_shallow = 0.03f; // ... plus this (m/s) over the depth (m): shallow water drags
+	float flow_depth_cap_m = 3.f;        // substeps are picked for water up to this deep; deeper water
+	                                     // drives its pipes as if ~4 m deep (its waves no faster)
 	int flow_max_nodes = 400000;         // pipe nodes a tick at most (further water waits a tick)
 };
 
@@ -248,6 +250,8 @@ private:
 		std::vector<uint8_t> edist;     // per column: columns to the spill's dry edge (relax_edge)
 		std::vector<uint8_t> sea;       // per column: generated sea (empty until first asked)
 		std::vector<Ground> ground;     // a few sector layers
+		int32_t mask_sy = INT32_MIN;    // the layer masks() found last (its buffer survives the vector growing)
+		const uint64_t *mask_last = nullptr;
 		std::vector<FlowRec> flow;      // n*n*WATER_SPANS beside spans, empty until water moves by the pipes
 		std::vector<uint32_t> fn_tick;  // n*n*2: this tick's pipe nodes of a column (stamp, index)
 		std::vector<int32_t> fn;
@@ -304,17 +308,16 @@ private:
 		uint8_t wait;         // a neighbour was not known (ground) or over the cap: look again next tick
 	};
 	std::vector<FNode> fnodes_;
-	int32_t fcap_ = 0;                 // the ceilings the pipes need: no higher than this (flow)
-	std::vector<float> flev_, fsurf_;  // a substep's levels and surfaces (flow)
+	std::vector<float> flev_, fsurf_, froom_;  // a substep's levels and surfaces (flow)
 	std::vector<uint32_t> fin_start_;  // incoming transfers per node (CSR) for the write-back fixes
 	std::vector<uint32_t> fin_;
 	std::vector<int32_t> fwork_;
 	std::vector<uint32_t> fwork_cursor_;
 	std::vector<uint8_t> fqueued_;
 	int fsub_ = 1;
-	float fG_ = 0.f, fdt_ = 0.f;
+	float fG_ = 0.f, fdt_ = 0.f, fhu_ = 0.f;  // fhu_: the most water over a sill a pipe is driven by (stability)
 	int32_t flow_find(const Col &c, int32_t floor) const;
-	int32_t flow_new(const Col &c, int32_t floor, int32_t ceil);
+	int32_t flow_new(const Col &c, int32_t floor);
 	int32_t flow_resolve(int32_t i, int k);
 	void flow();
 	FlowRec *flow_rec(const Col &c, const WaterSpan *s, bool create);

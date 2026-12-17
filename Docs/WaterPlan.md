@@ -133,7 +133,8 @@ same rules and a table, as brickcity), water in more than 2 spans a column.
 3. **Sources and flowing water** (**built** 2026-12-15, section 8), springs, buckets (place, scoop), the player swimming (Jolt
    character in water: slower, floating).
 4. **Generated sea level** (**built** 2026-12-16, section 9) (CPU + GLSL bit-exact, `gpu_gen_probe` covers it), far drawing.
-5. **The P5 gate:** a dam breach floods a valley with no frame over 20 ms.
+5. **The P5 gate:** a dam breach floods a valley with no frame over 20 ms (**built** 2026-12-17,
+   section 10: finite water with momentum, the `--flood` pass).
 
 **A/B before committing to 20 cm** (memory: build cheap options behind flags, keep the best):
 columns of 10 cm vs 20 cm vs 40 cm in `water_bench_probe` and by eye in the shot pass, and a
@@ -349,16 +350,20 @@ momentum.**
 **The rules** (finite water only; fed water is a fixed level that takes water in, in whole units):
 - **Nodes:** each resting finite span of an active column, and lazily each neighbouring run it can
   reach (its open run beside the water, its floor found as for the old rule), dry ground included.
+  A node's ceiling is looked up only 64 voxels over its own water (more than a tick can add).
   Links are symmetric; a falling span, a run with no room for a span, or ground not known yet is a
   wall this tick (`wait`: the node looks again next tick). At most `flow_max_nodes` (400,000).
-- **Substeps:** S = ceil(1.6 sqrt(g h_max) tick / dx), 2..16, h_max the deepest finite span this tick:
-  a wave crosses 0.625 of a column a substep (stable under 1/sqrt(2) in 2D). 20 cm: a 9 m lake takes
-  8; a 1 m spill 3.
+- **Substeps:** S = ceil(1.6 sqrt(g h) tick / dx), 2..16, h the deepest finite span this tick but at
+  most `flow_depth_cap_m` (3 m): a wave crosses 0.625 of a column a substep (stable under 1/sqrt(2)
+  in 2D). Deeper water drives its pipes as if no deeper than that allows (G h_up at most 0.39, about
+  4 m at 20 cm): its waves run no faster. Without the cap one flooded shaft (35 m of water in a cave)
+  made the whole flood take 15 substeps. 20 cm: 5 for a lake, 3 for a 1 m spill.
 - **The flux on an edge** (one signed value, stored as the outflow of the giving side):
   q = q * (1 - dt (k0 + k1 / h_up)) + G h_up clamp(level_a - level_b, -h_up, h_up), with
   G = dt^2 g v / dx^2, h_up the upstream side's water above the sill (the higher of the two floors),
   k0 = 0.3/s, k1 = 0.03 m/s (shallow water slows more), clamped to the water above the sill on either
-  side. The head is capped by the depth over a drop (water pours over an edge at the speed its depth
+  side, and to the room under the receiver's ceiling (a flooded cave passage). The head is capped
+  by the depth over a drop (water pours over an edge at the speed its depth
   gives, not the height of the drop). A pipe with under 0.01 voxel a substep and under half a voxel of
   head stops (a still pond is still).
 - **Dry ground counts as a voxel deep** for the level its neighbours see: water steps onto dry ground
@@ -387,17 +392,54 @@ momentum.**
   sloshed for ever with 0.3 voxel a substep each way on every edge. One signed flux an edge, driven by
   the upstream side.
 - Cost: `decide` still scanned the neighbours of every column the pipes move (10 ms of a flood's
-  tick; now 3); a ceiling search up through open sky for every node (half of the pipes' time; now
-  capped 64 voxels over the highest water this tick).
+  tick; now 3); a ceiling search up through open sky for every node, up to the lake's level 30 m over
+  the slope (half of a flood's tick: now 64 voxels over the node's own water; `masks()` keeps the
+  layer it found last per tile).
+- Found by the `--flood` pass: a flood that reached a cave under the mountain pushed water into its
+  full passages every substep, and the write-back took it back in chains (a million fixes a tick);
+  the room under a ceiling now limits a pipe (2,000 fixes a tick).
 
 **The budget:** 100,000 columns a tick (was 20,000): the 20,000 nearest the focus are a 16 m circle at
 20 cm, and the bench's front stopped at its edge (19 m at 10 s, 20 m at 40 s). 100,000 holds the
 bench's lake and valley (83,000 columns). 10 cm needs 4x the columns and 2x the substeps for the same
 flood: at 100,000 its busiest tick was 141 ms (the bench runs it at 40,000).
 
+**The bench** (`water_bench_probe`, one thread, quiet machine 2026-12-17 01:33; a lake 30 x 30 m,
+9 m deep, 4 m over a valley 30 m wide and 100 m long, its dam removed):
+
+| breach, 40 s | 10 cm (40,000 a tick) | **20 cm** | 40 cm |
+|---|---|---|---|
+| pipes: front at 10 / 20 / 40 s | 12.1 / 12.1 / 12.1 m | 33.0 / 53.2 / 77.4 m | 35.2 / 58.0 / 79.6 m |
+| pipes: lake left at 40 s | 92% | 72% | 71% |
+| pipes: tick mean / p95 / worst | 27.8 / 31.2 / 34.0 ms | 16.3 / 23.1 / 24.5 ms | 3.5 / 4.5 / 6.1 ms |
+| pipes: nodes, substeps | 52,000, 9 | 82,000, 5 | 21,000, 3 |
+| old rule: front at 10 / 20 / 40 s | 1.7 / 5.0 / 11.3 m | 5.4 / 12.0 / 19.6 m | 12.8 / 24.0 / 29.6 m |
+| old rule: tick mean / worst | 8.5 / 25.4 ms | 3.7 / 8.2 ms | 1.9 / 4.8 ms |
+
+At 10 cm the budget holds the front (40,000 columns are an 11 m circle). The lake can lose 44% at
+most (the water over the valley floor): at 20 cm 28% has gone in 40 s. A pond spill at 20 cm costs
+8.3 ms a tick (was 3.3 with the old rule; 300 ticks, worst 12.6). A calm tick is still 0.0002 ms.
+
+**The `--flood` pass** (`tools/shots/flood_pass.gd`, the gate): the flattest 24 x 24 m within 64 m of
+the spawn with ground 3 m lower beside it (on the mountain, 650 m up), a rock platform with walls
+5 m high, 22 x 22 x 4 m of water (1,918 m^3); calm, then 10 m of the downhill wall cut away; 40 s
+with the water on its worker as in play, the camera beside the dam. Quiet machine, RTX 3070 Ti,
+uncapped, 2026-12-17 01:31: **0 of 25,619 frames over 20 ms** (mean 1.54 ms, p99 1.91, max 5.33; the
+39 frames after a picture or a read-back of the water's spans or stats, a shot pass's own, counted
+apart); march 0.52 ms mean; water pass 0.32 ms mean, 0.98 max (440-456 tiles drawn); water uploads
+205 MB in 40 s, up to the 256 KB cap a frame; water ticks 35.1 ms mean, busiest 57.8 ms (80,000
+active columns, 93,000 pipe nodes, 5 substeps at the end); the front 7 m past the dam at 2 s, 40 m
+at 10 s, 63 m at 20 s, 80 m at 40 s, down the slope and into a cave; volume exact (959,200 units).
+Pictures: shots/flood_full.png, flood_2s.png, flood_10s.png, flood_20s.png, flood_40s.png.
+
 **The column pool** is sized by bytes, not tiles: 2 MB of slots of n x n x 2 spans, 256 tiles at 10 cm,
 1024 at 20 (was 256 at every size: a flood down a valley is ~400 tiles), 4096 at 40.
 
 **Consequences:** water poured on flat ground spreads wider before it stops (the pit probe at 20 cm:
 787 wet columns at the widest against 706), so more of it is left as films that dry: 56% of a 1.6 x 1.6 x 1 m
-pour beside a pit against 35%. A flood leaves a 5 cm film on every column it crossed.
+pour beside a pit against 35%. A flood leaves a 5 cm film on every column it crossed, and 80,000
+columns stay active while those films run and dry (a flood costs the worker ~35 ms a tick for its
+first minute). A body of water in a passage under a ceiling has no pressure: it fills what the
+level reaches and no higher.
+- Not yet: the 10 cm budget is the bench's own (the game is 20 cm); waterfalls drawn falling; a flood
+  past the 100,000 nearest columns waits (its far front stops until nearer water calms).

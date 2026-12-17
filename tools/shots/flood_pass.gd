@@ -10,8 +10,9 @@ extends Node
 ## Checks:
 ##   - a site is found, and the reservoir holds (calm, no water outside its walls);
 ##   - the flood runs: its front is 15 m past the dam at 10 s;
-##   - no frame over 20 ms in the 40 s after the breach (the gate; the frames that take a picture or
-##     read the water's spans back for the front, a shot pass's read-backs, are counted apart);
+##   - no frame over 20 ms in the 40 s after the breach (the gate; the frames after a picture, a read
+##     of the water's spans for the front or of its stats once a second, a shot pass's own read-backs,
+##     are counted apart);
 ##   - the water's busiest tick fits its 10 Hz worker (under 100 ms);
 ##   - the flood is drawn (the picture at 10 s is water where it runs);
 ##   - the volume is conserved (added = finite + dried + displaced + absorbed).
@@ -256,11 +257,13 @@ func _run() -> void:
 		ups.append(r.get("water_upload_bytes", 0))
 		slots_max = maxi(slots_max, int(r.get("water_slots", 0)))
 		if elapsed >= next_sample:
-			# Once a second, when the worker is idle (its stats are read on this thread).
+			# Once a second, when the worker is idle (its stats are read on this thread and count every
+			# wet column: a frame with it is counted apart).
 			var st: Dictionary = water.get_stats()
 			if not bool(st.get("busy", false)):
 				samples.append([elapsed, st.active, st.processed_last, st.flow_nodes_last, st.flow_substeps_last, st.tick_ms_last])
 				next_sample += 1.0
+				readback = true
 		for at in shots.keys():
 			if elapsed >= at and not front.has(at):
 				var img := _shot(shots[at])
