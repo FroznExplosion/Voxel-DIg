@@ -40,6 +40,12 @@ public:
 	// most `budget_columns` a tick (0: all). The ground is kept. Done after a running tick.
 	void create(int column_vox, int budget_columns);
 	int get_column_voxels() const;
+	// Finite water's momentum (the pipes, WaterPlan section 10): substeps a tick, -1 from the depth
+	// (the default), 0 off (step 1's head rule).
+	void set_flow_substeps(int n);
+	int get_flow_substeps() const;
+	// Debug: the pipes' outflows (+x, -x, +z, -z: voxels a tick) and fraction of a span slot.
+	PackedFloat32Array debug_flow(Vector2i column, int slot) const;
 	// One volume unit (a column one voxel deep) in cubic metres.
 	double get_unit_m3() const;
 
@@ -132,6 +138,7 @@ private:
 	std::shared_ptr<std::atomic<size_t>> ops_needed_ = std::make_shared<std::atomic<size_t>>(0);
 	size_t ops_seen_ = 0;
 	double tick_interval_ms_ = 100.0;
+	int flow_substeps_ = -1;
 	uint64_t last_tick_usec_ = 0;
 
 	// What each GPU table entry and pool slot holds (main thread, gpu_layout.h "Water"), and the packed

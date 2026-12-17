@@ -456,7 +456,7 @@ bool VoxelRenderer::ensure_init() {
 	if (water_shader_.is_valid()) {
 		water_pipeline_ = rd_->compute_pipeline_create(water_shader_);
 		water_tiles_buf_ = rd_->storage_buffer_create(vox::WATER_TABLE_UVEC4 * 16u);
-		water_cols_buf_ = rd_->storage_buffer_create(vox::WATER_POOL_SLOTS * vox::WATER_SLOT_UINTS * 4u);
+		water_cols_buf_ = rd_->storage_buffer_create(vox::WATER_POOL_UINTS * 4u);
 		rd_->buffer_clear(water_tiles_buf_, 0, vox::WATER_TABLE_UVEC4 * 16u);
 	}
 	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
@@ -1128,11 +1128,12 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 		rd_->buffer_update(water_tiles_buf_, u.slot * 16u, 16, h);
 		bytes += 16;
 		const uint32_t pool = u.header[2] >> 8;
-		if (!u.cols.empty() && u.cols.size() <= vox::WATER_SLOT_UINTS && pool < vox::WATER_POOL_SLOTS) {
+		const uint32_t slot_uints = vox::water_slot_uints(column_vox);
+		if (!u.cols.empty() && u.cols.size() <= slot_uints && pool < vox::water_pool_slots(column_vox)) {
 			PackedByteArray c;
 			c.resize(int64_t(u.cols.size() * 4));
 			std::memcpy(c.ptrw(), u.cols.data(), u.cols.size() * 4);
-			rd_->buffer_update(water_cols_buf_, pool * vox::WATER_SLOT_UINTS * 4u, uint32_t(c.size()), c);
+			rd_->buffer_update(water_cols_buf_, pool * slot_uints * 4u, uint32_t(c.size()), c);
 			bytes += uint64_t(c.size());
 		}
 	}

@@ -13,11 +13,16 @@
 // Per sector the blocked bits are kept as one 64-bit word per column (bit = voxel y in the sector).
 //
 // Two kinds of water (brickcity's BrickFluid on columns, WaterPlan 3.3):
-//   - FINITE (spills, buckets, ponds): conserved. Falls first; sideways from a span to a neighbour
-//     whose level is 2 or more voxels lower (a 5 cm film stops spreading), the flow growing with the
-//     difference (a breach drains in seconds, not hours); films one voxel deep dry after 15-45 s
-//     (hashed per column; a pond's shore film too, once); a calm body whose top is not level is
-//     levelled as one body (flood fill, count, refill from the lowest floor).
+//   - FINITE (spills, buckets, ponds, a dammed lake): conserved. Falls first; sideways through
+//     virtual pipes with momentum (WaterPlan step 5, section 10): one flux an edge between
+//     neighbouring runs, kept from tick to tick, driven by the difference in level over a few substeps
+//     a tick, slowed by friction; a wave crosses many columns a tick. Dry ground counts as a voxel deep
+//     (water steps onto it only from 2 voxels up: a 5 cm film stops spreading) and a column keeps its
+//     last voxel. Depths keep a 1/256 fraction beside the flux, so volume stays exact. Films one voxel
+//     deep thin outward toward the dry edge and dry after 15-45 s (hashed per column; a pond's shore
+//     film too, once); a calm body whose top is not level is levelled as one body (flood fill, count,
+//     refill from the lowest floor). flow_substeps 0 is the old rule without momentum: sideways to a
+//     neighbour 2 or more voxels lower, diff / (N + 1) a tick.
 //   - FED (SOURCE, FLOWING): Minecraft's rules. A flowing column takes the strongest fed neighbour
 //     that can pour into it: the same strength going down, one less on the level; its depth follows
 //     its strength. Cut off from its source it dries back one step a tick. Not conserved.
@@ -97,7 +102,7 @@ constexpr uint8_t WATER_AUX_SEA = 1;  // a SOURCE span's aux: the sea
 
 struct WaterConfig {
 	int column_vox = 4;            // 2, 4, 8 or 16 voxels (10, 20, 40, 80 cm)
-	int budget_columns = 20000;    // columns processed a tick at most (0: no limit)
+	int budget_columns = 100000;   // columns processed a tick at most (0: no limit): a valley flood at 20 cm
 	int fall_vox = 0;              // voxels a falling span drops a tick (0: one column width)
 	int reach_cm = 200;            // fed water's reach on the level
 	int fed_max_depth = 4;         // voxels: depth of flowing water at full strength
@@ -105,6 +110,14 @@ struct WaterConfig {
 	int dry_ticks_max = 450;
 	int level_max_columns = 200000;  // a body bigger than this is not levelled as one
 	int ground_scan_sectors = 16;  // how far down a floor is looked for (51 m); deeper is a wall
+	// Finite water's momentum (virtual pipes, Docs/WaterPlan.md section 10). 0: off (step 1's head rule,
+	// a column a tick at most); -1: substeps a tick from the deepest water woken (2..16, the pipes'
+	// stability); n > 0: n substeps.
+	int flow_substeps = -1;
+	float flow_tick_s = 0.1f;            // seconds a tick stands for
+	float flow_friction = 0.3f;          // 1/s ...
+	float flow_friction_shallow = 0.03f; // ... plus this (m/s) over the depth (m): shallow water drags
+	int flow_max_nodes = 400000;         // pipe nodes a tick at most (further water waits a tick)
 };
 
 struct WaterStats {
@@ -127,6 +140,7 @@ struct WaterStats {
 	uint64_t moves_last = 0;       // finite transfers in the last tick
 	uint64_t processed_total = 0;
 	double tick_ms_last = 0.0;
+	double tick_ms_max = 0.0;  // the busiest tick since create
 	double tick_ms_total = 0.0;
 	double decide_ms_total = 0.0;   // the tick's phases, summed
 	double apply_ms_total = 0.0;
@@ -138,6 +152,15 @@ struct WaterStats {
 	uint64_t ground_sectors = 0;   // sectors' column masks held
 	uint64_t ground_built = 0;     // ... built so far (from the callback)
 	double ground_ms_total = 0.0;
+	// The pipes (flow): nodes, substeps and moving nodes of the last tick, nodes refused at the cap,
+	// transfers undone so no column ends below one voxel or over its ceiling, the time.
+	uint32_t flow_nodes_last = 0;
+	uint32_t flow_substeps_last = 0;
+	uint32_t flow_moving_last = 0;
+	uint32_t flow_capped_last = 0;
+	uint32_t flow_fixes_last = 0;
+	double flow_ms_total = 0.0;
+	int64_t frac_pool = 0;         // fractions (1/256 unit) of spans that went away, until they make a unit (counted dried)
 };
 
 class WaterSim {
@@ -146,6 +169,8 @@ public:
 	~WaterSim();
 
 	const WaterConfig &config() const { return cfg_; }
+	// The pipes' substeps (WaterConfig::flow_substeps; 0: off). Between ticks.
+	void set_flow_substeps(int n) { cfg_.flow_substeps = n; }
 	int column_vox() const { return C_; }
 
 	// --- Commands (between ticks). Coordinates in level-0 voxels.
@@ -200,11 +225,19 @@ public:
 	// (lz * n + lx) * WATER_SPANS. False when the tile has no water.
 	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out) const;
 	int columns_per_tile() const { return n_; }
+	// The pipes' state of span slot k of column (cx, cz): outflows (voxels a tick) and fraction.
+	bool flow_state(int32_t cx, int32_t cz, int k, float q[4], uint8_t &frac) const;
 
 private:
 	struct Ground {
 		int32_t sy;
 		std::vector<uint64_t> mask;  // per column: bit y = blocked at sector voxel y
+	};
+	// A finite span's momentum and fraction (the pipes), kept beside its span slot.
+	struct FlowRec {
+		float q[4] = { 0.f, 0.f, 0.f, 0.f };  // outflow toward +x, -x, +z, -z: voxels a tick
+		uint8_t frac = 0;                     // the span's volume past its depth, in 1/256 of a unit
+		uint8_t pad[3] = { 0, 0, 0 };
 	};
 	struct Tile {
 		int32_t tx, tz;
@@ -215,6 +248,9 @@ private:
 		std::vector<uint8_t> edist;     // per column: columns to the spill's dry edge (relax_edge)
 		std::vector<uint8_t> sea;       // per column: generated sea (empty until first asked)
 		std::vector<Ground> ground;     // a few sector layers
+		std::vector<FlowRec> flow;      // n*n*WATER_SPANS beside spans, empty until water moves by the pipes
+		std::vector<uint32_t> fn_tick;  // n*n*2: this tick's pipe nodes of a column (stamp, index)
+		std::vector<int32_t> fn;
 		uint32_t wet = 0;               // columns holding a span
 		uint32_t version = 1;           // bumped on every change (uploads compare it)
 	};
@@ -253,6 +289,38 @@ private:
 	WaterGenHeight sea_height_;
 	std::vector<Col> seeds_;
 	std::vector<Col> fill_;
+	// The pipes (flow): this tick's nodes, a node per (column, run) taking part.
+	static constexpr int32_t FN_UNRES = -2, FN_WALL = -1;
+	struct FNode {
+		Col c;
+		int32_t floor, ceil;  // the run (water from floor up, under ceil)
+		int32_t V0, V;        // volume in 1/256 units, at the start and as written back
+		float d;              // depth during the substeps (voxels)
+		float out[4];         // outflow a substep toward each neighbour
+		float moved[4];       // ... summed over the tick
+		int32_t nb[4];        // the neighbour's node, FN_WALL or FN_UNRES
+		int32_t T[4];         // the tick's transfers (1/256 units)
+		uint8_t sink;         // fed water (a stream, a spring, the sea): a fixed top that takes water in
+		uint8_t wait;         // a neighbour was not known (ground) or over the cap: look again next tick
+	};
+	std::vector<FNode> fnodes_;
+	int32_t fcap_ = 0;                 // the ceilings the pipes need: no higher than this (flow)
+	std::vector<float> flev_, fsurf_;  // a substep's levels and surfaces (flow)
+	std::vector<uint32_t> fin_start_;  // incoming transfers per node (CSR) for the write-back fixes
+	std::vector<uint32_t> fin_;
+	std::vector<int32_t> fwork_;
+	std::vector<uint32_t> fwork_cursor_;
+	std::vector<uint8_t> fqueued_;
+	int fsub_ = 1;
+	float fG_ = 0.f, fdt_ = 0.f;
+	int32_t flow_find(const Col &c, int32_t floor) const;
+	int32_t flow_new(const Col &c, int32_t floor, int32_t ceil);
+	int32_t flow_resolve(int32_t i, int k);
+	void flow();
+	FlowRec *flow_rec(const Col &c, const WaterSpan *s, bool create);
+	void flow_release(const Col &c, const WaterSpan *s);  // a span goes: its fraction to the pool
+	bool flow_moving(const Col &c) const;
+	void normalize(const Col &c);
 	// Fed water on the level (Minecraft): the directions toward the nearest drop within reach, per
 	// (column, floor), worked out once a tick (flow_dirs).
 	std::unordered_map<uint64_t, uint8_t> dirs_;
@@ -275,7 +343,7 @@ private:
 	// INT32_MIN when none within the scan (treated as a wall).
 	int32_t run_floor(const Col &c, int32_t y);
 	// The lowest blocked voxel above y (INT32_MAX when none within the scan).
-	int32_t run_ceil(const Col &c, int32_t y);
+	int32_t run_ceil(const Col &c, int32_t y, int32_t cap = INT32_MAX);
 	// The highest open voxel in [lo, hi); INT32_MIN when none.
 	int32_t highest_open(const Col &c, int32_t lo, int32_t hi);
 	// The highest blocked voxel in [lo, hi); INT32_MIN when none.

@@ -326,3 +326,78 @@ added to its comparison), `water_probe` 75 (6 new a size), `--water` pass 11 (7 
 - Not yet: the per-tile summary for water past 100 m; foam, terrain reflections; underwater fog and
   light; waves on the sea; a sea under a cave roof (caves are sealed, so only dug ones).
 
+
+## 10. Step 5 as built (2026-12-17): the pipes, and the flood
+
+`core/water` (the pipes: `flow`, `flow_new`, `flow_resolve`, per-span `FlowRec`), VoxelWater
+(`set_flow_substeps`, `debug_flow`, the pipes' stats), the column pool sized by the column size
+(`gpu_layout.h` `water_slot_uints` / `water_pool_slots`), `water_bench_probe` (the breach with and
+without the pipes), the `--flood` pass (`tools/shots/flood_pass.gd`, the gate).
+
+**The decision (section 6's open question): the breach is a finite reservoir, and finite water has
+momentum.**
+- Not a body of sources: a source never drains (the lake would stand full behind a cut dam for ever,
+  as the sea does), fills everything open below its level (the sea's join rule) and still moves a
+  column a tick (2 m/s at 20 cm), with flowing water's 20 cm steps down a valley.
+- Finite water without momentum spreads like heat: 20 m in 40 s (section 6), and a column can never
+  pass more than its share of the head difference a tick.
+- **Virtual pipes** (O'Brien and Hodgins 1995; Mei, Decaudin and Hu 2007 for terrain): one flux per
+  edge between neighbouring runs, kept from tick to tick, accelerated by the difference in level and
+  slowed by friction. A wave runs at sqrt(g h), so a front crosses many columns a tick, a lake
+  drains through a breach at the speed the head gives it, and water sloshes and settles.
+
+**The rules** (finite water only; fed water is a fixed level that takes water in, in whole units):
+- **Nodes:** each resting finite span of an active column, and lazily each neighbouring run it can
+  reach (its open run beside the water, its floor found as for the old rule), dry ground included.
+  Links are symmetric; a falling span, a run with no room for a span, or ground not known yet is a
+  wall this tick (`wait`: the node looks again next tick). At most `flow_max_nodes` (400,000).
+- **Substeps:** S = ceil(1.6 sqrt(g h_max) tick / dx), 2..16, h_max the deepest finite span this tick:
+  a wave crosses 0.625 of a column a substep (stable under 1/sqrt(2) in 2D). 20 cm: a 9 m lake takes
+  8; a 1 m spill 3.
+- **The flux on an edge** (one signed value, stored as the outflow of the giving side):
+  q = q * (1 - dt (k0 + k1 / h_up)) + G h_up clamp(level_a - level_b, -h_up, h_up), with
+  G = dt^2 g v / dx^2, h_up the upstream side's water above the sill (the higher of the two floors),
+  k0 = 0.3/s, k1 = 0.03 m/s (shallow water slows more), clamped to the water above the sill on either
+  side. The head is capped by the depth over a drop (water pours over an edge at the speed its depth
+  gives, not the height of the drop). A pipe with under 0.01 voxel a substep and under half a voxel of
+  head stops (a still pond is still).
+- **Dry ground counts as a voxel deep** for the level its neighbours see: water steps onto dry ground
+  only from two voxels up (the old rule's "two lower"), so a 5 cm film stops spreading and the films'
+  thin and dry rules (section 6) finish it. **A column keeps its last voxel** (a pipe moves at most
+  depth - 1); water landing on a dry column is funded to a whole voxel from its givers' spare, or the
+  transfer is taken back and that pipe stops.
+- **Exact conservation:** depths are whole voxels with a fraction (1/256) per span kept beside the
+  flux (`FlowRec`, 20 bytes a span, only where water flows or a fraction is left); transfers are
+  whole 1/256 units; fractions of spans that go are pooled and turned into dried units by the
+  256. `count_finite` includes them: the probes' "volume conserved to the unit" holds.
+- **With the old rule:** in pipe mode `decide` moves no finite water sideways except the thin rule
+  (a 2-deep column at a still spill's edge), and not where the pipes are moving (a whole voxel moved
+  there every tick kept a slosh going). Moving water is not dried or levelled (`level_body` waits
+  until it is calm). `set_flow_substeps(0)` turns the pipes off (the old rule); -1 (the default)
+  picks S as above.
+
+**What it took (each found by `water_probe`'s pit at one column size):**
+- Films pushing fractions into dry ground that were undone every tick (a pit never calm): dry ground
+  a voxel deep, whole-voxel funding, cancelled pipes stop.
+- Flux stored as 16-bit fixed point: its rounding fed energy in; floats.
+- Nodes created mid-tick answered a substep late, which pumped ripples: the S rings a wave can reach
+  this tick are looked up before the first substep.
+- **Two one-way pipes per edge**, each driven by its own side's depth, pumped a counterflow (their
+  sum grows by G (d_a - d_b)^2 a substep) that friction held only at 20 and 40 cm: at 10 cm a pit
+  sloshed for ever with 0.3 voxel a substep each way on every edge. One signed flux an edge, driven by
+  the upstream side.
+- Cost: `decide` still scanned the neighbours of every column the pipes move (10 ms of a flood's
+  tick; now 3); a ceiling search up through open sky for every node (half of the pipes' time; now
+  capped 64 voxels over the highest water this tick).
+
+**The budget:** 100,000 columns a tick (was 20,000): the 20,000 nearest the focus are a 16 m circle at
+20 cm, and the bench's front stopped at its edge (19 m at 10 s, 20 m at 40 s). 100,000 holds the
+bench's lake and valley (83,000 columns). 10 cm needs 4x the columns and 2x the substeps for the same
+flood: at 100,000 its busiest tick was 141 ms (the bench runs it at 40,000).
+
+**The column pool** is sized by bytes, not tiles: 2 MB of slots of n x n x 2 spans, 256 tiles at 10 cm,
+1024 at 20 (was 256 at every size: a flood down a valley is ~400 tiles), 4096 at 40.
+
+**Consequences:** water poured on flat ground spreads wider before it stops (the pit probe at 20 cm:
+787 wet columns at the widest against 706), so more of it is left as films that dry: 56% of a 1.6 x 1.6 x 1 m
+pour beside a pit against 35%. A flood leaves a 5 cm film on every column it crossed.

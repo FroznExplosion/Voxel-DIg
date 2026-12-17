@@ -22,7 +22,7 @@
 //   tiles[64 * 64] uvec4 {tx, tz, flags (bit 0: water, bits 8-31: pool slot), column_vox}, entry
 //         (tx & 63) + 64 * (tz & 63): a window of 205 m around the camera (the simulation region);
 //         then tiles[4096], tiles[4097]: the box of all drawn water (level-0 voxels, lo.xyz, hi.xyz);
-//   cols: WATER_SLOT_UINTS uints per pool slot, column (lx, lz) at (lz * n + lx) * 2, two spans,
+//   cols: n * n * 2 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
 //         each bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -42,7 +42,6 @@ layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_veloc
 layout(set = 0, binding = 5, std430) restrict readonly buffer Tiles { uvec4 tiles[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Cols { uint cols[]; };
 
-#define WATER_SLOT_UINTS 2048u  // gpu_layout.h WATER_SLOT_UINTS
 
 layout(push_constant, std430) uniform Params {
 	ivec4 cam;           // camera position in level-0 voxels, floored; w = column_vox
@@ -183,7 +182,7 @@ void main() {
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint base = (h.z >> 8u) * WATER_SLOT_UINTS + uint(l.y * n + l.x) * 2u;
+		uint base = (h.z >> 8u) * uint(n * n * 2) + uint(l.y * n + l.x) * 2u;
 		float best = 1e30;
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = cols[base + k];

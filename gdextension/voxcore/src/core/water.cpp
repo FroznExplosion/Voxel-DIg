@@ -1,10 +1,13 @@
 // Engine-agnostic. NO Godot headers here. See water.h and Docs/WaterPlan.md.
 #include "core/water.h"
 
+#include "core/gpu_layout.h"
+
 #include <algorithm>
 #include <bit>
 #include <chrono>
 #include <climits>
+#include <cmath>
 
 namespace vox {
 
@@ -162,11 +165,14 @@ int32_t WaterSim::run_floor(const Col &c, int32_t y) {
 	return INT32_MIN;
 }
 
-int32_t WaterSim::run_ceil(const Col &c, int32_t y) {
+int32_t WaterSim::run_ceil(const Col &c, int32_t y, int32_t cap) {
 	int32_t yy = y + 1;
 	int32_t sy = yy >> 6;
 	int ly = yy & 63;
 	for (int k = 0; k < cfg_.ground_scan_sectors; ++k, ++sy, ly = 0) {
+		if (sy * 64 + ly >= cap) {
+			return cap;  // open as high as the caller needs
+		}
 		const uint64_t *m = masks(*c.t, sy);
 		if (!m) {
 			return sy * 64 + ly;
@@ -275,13 +281,21 @@ WaterSpan *WaterSim::span_at_bottom(const Col &c, int32_t bottom) {
 	return nullptr;
 }
 
-// Keep a column's spans packed (used first) and sorted by bottom.
-static void normalize(WaterSpan *s) {
-	if (s[0].depth == 0 && s[1].depth > 0) {
+// Keep a column's spans packed (used first) and sorted by bottom; the pipes' records move with them.
+void WaterSim::normalize(const Col &c) {
+	WaterSpan *s = c.spans();
+	FlowRec *r = c.t->flow.empty() ? nullptr : &c.t->flow[size_t(c.i) * WATER_SPANS];
+	auto swap01 = [&]() {
 		std::swap(s[0], s[1]);
+		if (r) {
+			std::swap(r[0], r[1]);
+		}
+	};
+	if (s[0].depth == 0 && s[1].depth > 0) {
+		swap01();
 	}
 	if (s[0].depth > 0 && s[1].depth > 0 && s[1].bottom < s[0].bottom) {
-		std::swap(s[0], s[1]);
+		swap01();
 	}
 }
 
@@ -293,7 +307,10 @@ WaterSpan *WaterSim::add_span(const Col &c, const WaterSpan &v) {
 		return nullptr;
 	}
 	s[before] = v;
-	normalize(s);
+	if (!c.t->flow.empty()) {
+		c.t->flow[size_t(c.i) * WATER_SPANS + size_t(before)] = FlowRec();
+	}
+	normalize(c);
 	if (before == 0 && c.t->wet++ == 0) {
 		wet_tiles_.insert(key(c.t->tx, c.t->tz));
 	}
@@ -301,8 +318,9 @@ WaterSpan *WaterSim::add_span(const Col &c, const WaterSpan &v) {
 }
 
 void WaterSim::remove_span(const Col &c, WaterSpan *x) {
+	flow_release(c, x);
 	*x = WaterSpan();
-	normalize(c.spans());
+	normalize(c);
 	if (span_count(c) == 0 && --c.t->wet == 0) {
 		wet_tiles_.erase(key(c.t->tx, c.t->tz));
 	}
@@ -414,6 +432,7 @@ bool WaterSim::add_source(int32_t x, int32_t z, int32_t top) {
 			st_.units_absorbed += rs->depth;
 			st_.units_finite -= rs->depth;
 		}
+		flow_release(c, rs);
 		*rs = v;
 	} else if (!add_span(c, v)) {
 		st_.overflow_refused++;
@@ -657,6 +676,9 @@ void WaterSim::tick() {
 	apply();
 	st_.apply_ms_total += ms_since(t1);
 	t1 = Clock::now();
+	flow();
+	st_.flow_ms_total += ms_since(t1);
+	t1 = Clock::now();
 	for (const Col &c : cur_) {
 		if (c.t->changed[c.i] != tick_) {
 			dry_and_seed(c);
@@ -674,6 +696,7 @@ void WaterSim::tick() {
 	st_.processed_last = uint32_t(cur_.size());
 	st_.processed_total += cur_.size();
 	st_.tick_ms_last = ms_since(t0);
+	st_.tick_ms_max = std::max(st_.tick_ms_max, st_.tick_ms_last);
 	st_.tick_ms_total += st_.tick_ms_last;
 }
 
@@ -736,6 +759,9 @@ void WaterSim::decide(const Col &c) {
 		} else {
 			c.t->edist[c.i] = uint8_t(EDGE_FAR);
 		}
+		if (cfg_.flow_substeps != 0 && (a.depth < 2 || self_dist == 0 || self_dist >= EDGE_FAR || flow_moving(c))) {
+			continue;  // the pipes move it: only a 2-deep column at a still spill's edge thins out here
+		}
 		const int rot = int((tick_ + hash_col(c.cx, c.cz)) & 3u);
 		for (int dd = 0; dd < 4; ++dd) {
 			const int d = (dd + rot) & 3;
@@ -794,6 +820,11 @@ void WaterSim::decide(const Col &c) {
 				if (cand[j].fed || int(a.depth) - out < 2 || self_dist == 0 || self_dist >= EDGE_FAR || int(cand[j].b.t->edist[cand[j].b.i]) >= self_dist) {
 					continue;
 				}
+				if (cfg_.flow_substeps != 0 && (flow_moving(c) || flow_moving(cand[j].b))) {
+					continue;  // water the pipes move: a whole voxel here, every tick, kept a slosh going
+				}
+			} else if (cfg_.flow_substeps != 0) {
+				continue;  // the pipes move it (flow), with its momentum
 			}
 			int f = std::max(1, int(diff / (lower + 1)));
 			f = std::min(f, int(a.depth) - out);
@@ -1045,7 +1076,7 @@ void WaterSim::apply() {
 		} else {
 			s->depth = uint16_t(s->depth - units);
 			s->bottom = d.new_bottom;
-			normalize(d.c.spans());
+			normalize(d.c);
 		}
 		mark_changed(d.c);
 	}
@@ -1074,7 +1105,7 @@ void WaterSim::apply() {
 			remove_span(f.c, s);
 		} else {
 			s->bottom = f.to;
-			normalize(all);
+			normalize(f.c);
 		}
 		mark_changed(f.c);
 	}
@@ -1243,7 +1274,7 @@ void WaterSim::level_body(const Col &seed) {
 	for (size_t q = 0; q < fill_.size(); ++q) {
 		const Col c = fill_[q];
 		const WaterSpan *w = span_at_bottom(c, bottoms[q]);
-		if (c.t->changed[c.i] == tick_) {
+		if (c.t->changed[c.i] == tick_ || flow_moving(c)) {
 			abort = true;  // part of the body is still moving: level it once it is calm
 		}
 		tmin = std::min(tmin, w->top());
@@ -1325,6 +1356,595 @@ void WaterSim::level_body(const Col &seed) {
 		st_.levelled_columns++;
 	}
 	st_.levelled_bodies++;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pipes: finite water's momentum (Docs/WaterPlan.md section 10)
+//
+// Virtual pipes (O'Brien and Hodgins 1995, Mei et al. 2007) between neighbouring columns' runs. Each
+// finite span keeps its outflow toward its 4 neighbours (FlowRec.q, a float: rounding it fed the
+// pipes energy and a pond never came to rest) from tick to tick: a pipe speeds up
+// with the difference of the water tops and slows by friction, so water keeps going (a flood front, a
+// wave sloshing back). The pipe's cross-section is the water above its sill, so a wave runs at
+// sqrt(g h) as shallow water does; over a drop the depth drives it, not the height of the fall. A
+// tick is several substeps (the pipes' stability: a wave crosses under half a column a substep), each
+// in gather form (outflows from the state as it was, then applied). Nodes are made as water reaches
+// them within the tick, so a front can cross a column a substep, not a column a tick.
+//
+// Volume moves in 1/256 of a unit and is exact: a span keeps its fraction in its FlowRec, and the
+// fraction of a span that goes away (dried, scooped, absorbed) waits in a pool until it makes a unit
+// (counted as dried). Columns keep their last voxel (the film: it dries or thins by the rules above);
+// a dry column gets water only when a whole voxel comes; fed water (streams, springs, the sea) takes
+// finite water in as whole units (absorbed, counted). Movement under half a voxel of head and slower
+// than EPS a substep stops, so a body comes to rest (calm, then levelled as one by level_body).
+
+WaterSim::FlowRec *WaterSim::flow_rec(const Col &c, const WaterSpan *s, bool create) {
+	Tile &t = *c.t;
+	if (t.flow.empty()) {
+		if (!create) {
+			return nullptr;
+		}
+		t.flow.assign(size_t(n_) * size_t(n_) * WATER_SPANS, FlowRec());
+	}
+	return &t.flow[size_t(c.i) * WATER_SPANS + size_t(s - c.spans())];
+}
+
+void WaterSim::flow_release(const Col &c, const WaterSpan *s) {
+	FlowRec *r = flow_rec(c, s, false);
+	if (!r) {
+		return;
+	}
+	if (r->frac != 0) {
+		st_.frac_pool += r->frac;
+		while (st_.frac_pool >= 256) {
+			st_.frac_pool -= 256;
+			st_.units_dried++;
+			st_.units_finite--;
+		}
+	}
+	*r = FlowRec();
+}
+
+bool WaterSim::flow_moving(const Col &c) const {
+	if (c.t->flow.empty()) {
+		return false;
+	}
+	const FlowRec *r = &c.t->flow[size_t(c.i) * WATER_SPANS];
+	for (int k = 0; k < WATER_SPANS; ++k) {
+		if (r[k].q[0] > 0.f || r[k].q[1] > 0.f || r[k].q[2] > 0.f || r[k].q[3] > 0.f) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int32_t WaterSim::flow_find(const Col &c, int32_t floor) const {
+	const Tile &t = *c.t;
+	if (t.fn.empty()) {
+		return -1;
+	}
+	for (int s = 0; s < 2; ++s) {
+		const size_t k = size_t(c.i) * 2 + size_t(s);
+		if (t.fn_tick[k] == tick_ && fnodes_[size_t(t.fn[k])].floor == floor) {
+			return t.fn[k];
+		}
+	}
+	return -1;
+}
+
+int32_t WaterSim::flow_new(const Col &c, int32_t floor, int32_t ceil) {
+	Tile &t = *c.t;
+	if (t.fn.empty()) {
+		t.fn_tick.assign(size_t(n_) * size_t(n_) * 2, 0);
+		t.fn.assign(size_t(n_) * size_t(n_) * 2, -1);
+	}
+	int slot = -1, dry_here = 0;
+	for (int s = 0; s < 2; ++s) {
+		const size_t k = size_t(c.i) * 2 + size_t(s);
+		if (t.fn_tick[k] != tick_) {
+			slot = slot < 0 ? s : slot;
+		} else {
+			const FNode &o = fnodes_[size_t(t.fn[k])];
+			dry_here += (o.V0 == 0 && !o.sink) ? 1 : 0;
+		}
+	}
+	if (slot < 0) {
+		return FN_WALL;
+	}
+	// The run's water: a span resting on its floor (finite: a node; fed: a sink), falling water in it (a
+	// wall this tick: it lands first), or none (dry: is there room for a span?).
+	const WaterSpan *own = nullptr;
+	if (const WaterSpan *s = c.spans()) {
+		for (int k = 0; k < WATER_SPANS; ++k) {
+			if (s[k].depth > 0 && s[k].bottom == floor && ceil >= fcap_ && s[k].top() + 64 > ceil) {
+				fcap_ = s[k].top() + 64;  // water higher than any this tick looked at
+				ceil = run_ceil(c, floor, fcap_);
+			}
+		}
+	}
+	if (const WaterSpan *s = c.spans()) {
+		for (int k = 0; k < WATER_SPANS; ++k) {
+			if (s[k].depth == 0 || s[k].bottom < floor || s[k].bottom >= ceil) {
+				continue;
+			}
+			if (s[k].bottom != floor) {
+				return FN_WALL;
+			}
+			own = &s[k];
+		}
+	}
+	if (!own && span_count(c) + dry_here >= WATER_SPANS) {
+		st_.overflow_refused++;
+		return FN_WALL;
+	}
+	if (fnodes_.size() >= size_t(std::max(1, cfg_.flow_max_nodes))) {
+		st_.flow_capped_last++;
+		return FN_WALL;
+	}
+	FNode n;
+	n.c = c;
+	n.floor = floor;
+	n.ceil = ceil;
+	n.V0 = 0;
+	n.sink = 0;
+	n.wait = 0;
+	for (int k = 0; k < 4; ++k) {
+		n.out[k] = 0.f;
+		n.moved[k] = 0.f;
+		n.nb[k] = FN_UNRES;
+		n.T[k] = 0;
+	}
+	if (own) {
+		n.V0 = int32_t(own->depth) * 256;
+		if (own->kind == WATER_FINITE) {
+			if (const FlowRec *r = flow_rec(c, own, false)) {
+				n.V0 += r->frac;
+				for (int k = 0; k < 4; ++k) {
+					n.out[k] = r->q[k] / float(fsub_);
+				}
+			}
+		} else {
+			n.sink = 1;
+		}
+	}
+	n.V = n.V0;
+	n.d = float(n.V0) / 256.f;
+	const int32_t idx = int32_t(fnodes_.size());
+	t.fn_tick[size_t(c.i) * 2 + size_t(slot)] = tick_;
+	t.fn[size_t(c.i) * 2 + size_t(slot)] = idx;
+	fnodes_.push_back(n);
+	return idx;
+}
+
+int32_t WaterSim::flow_resolve(int32_t i, int k) {
+	const Col c = fnodes_[size_t(i)].c;
+	const int32_t f = fnodes_[size_t(i)].floor;
+	// The neighbour's run open beside this water (as high as it may rise this tick).
+	const int32_t hi = std::min(fnodes_[size_t(i)].ceil, f + int32_t(fnodes_[size_t(i)].d) + 2);
+	const Col b = nbr(c, k);
+	ground_missing_ = false;
+	const uint32_t capped = st_.flow_capped_last;
+	int32_t j = FN_WALL;
+	const int32_t y = highest_open(b, f, hi);
+	if (y != INT32_MIN) {
+		const int32_t fb = run_floor(b, y);
+		if (fb != INT32_MIN) {
+			j = flow_find(b, fb);
+			if (j < 0) {
+				j = flow_new(b, fb, run_ceil(b, y, fcap_));
+			}
+		}
+	}
+	FNode &a = fnodes_[size_t(i)];
+	if (j < 0 && (ground_missing_ || st_.flow_capped_last != capped)) {
+		a.wait = 1;  // its ground is being worked out, or the cap: this water looks again next tick
+	}
+	a.nb[k] = j;
+	if (j >= 0 && fnodes_[size_t(j)].nb[k ^ 1] == FN_UNRES) {
+		fnodes_[size_t(j)].nb[k ^ 1] = i;
+	}
+	return j;
+}
+
+void WaterSim::flow() {
+	st_.flow_nodes_last = 0;
+	st_.flow_substeps_last = 0;
+	st_.flow_moving_last = 0;
+	st_.flow_capped_last = 0;
+	st_.flow_fixes_last = 0;
+	if (cfg_.flow_substeps == 0) {
+		return;
+	}
+	fnodes_.clear();
+	int32_t hmax = 0, top = INT32_MIN;
+	for (const Col &c : cur_) {
+		if (const WaterSpan *s = c.spans()) {
+			for (int k = 0; k < WATER_SPANS; ++k) {
+				if (s[k].depth > 0 && s[k].kind == WATER_FINITE) {
+					hmax = std::max<int32_t>(hmax, s[k].depth);
+					top = std::max(top, s[k].top());
+				}
+			}
+		}
+	}
+	// Ceilings are looked up only as high as water can climb this tick (a scan up through open sky was
+	// half of a flood's tick); a node's own water raises it (flow_new).
+	fcap_ = top + 64;
+	if (hmax <= 1) {
+		return;  // films only: the thin and dry rules
+	}
+	// Substeps: a wave runs at sqrt(g h). The pipes are stable while it crosses under 1/sqrt(2) of a
+	// column a substep (8 G h < 4); 0.625 keeps a margin.
+	const float vm = float(VOXEL_SIZE_M), dx = float(C_) * vm;
+	if (cfg_.flow_substeps > 0) {
+		fsub_ = cfg_.flow_substeps;
+	} else {
+		const float wave = std::sqrt(9.81f * float(hmax) * vm);
+		fsub_ = std::clamp(int(std::ceil(1.6f * wave * cfg_.flow_tick_s / dx)), 2, 16);
+	}
+	fdt_ = cfg_.flow_tick_s / float(fsub_);
+	fG_ = fdt_ * fdt_ * 9.81f * vm / (dx * dx);
+	// The resting finite water of the columns this tick looks at.
+	for (const Col &c : cur_) {
+		const WaterSpan *s = c.spans();
+		for (int k = 0; s && k < WATER_SPANS; ++k) {
+			if (s[k].depth == 0 || s[k].kind != WATER_FINITE) {
+				continue;
+			}
+			const int32_t b = s[k].bottom;
+			if (flow_find(c, b) >= 0 || run_floor(c, b) != b) {
+				continue;  // a node already, falling, or its ground not known
+			}
+			flow_new(c, b, run_ceil(c, b, fcap_));
+		}
+	}
+	// The water a wave can reach this tick (a ring a substep) takes part from the first substep: a column
+	// brought in later answers a substep late, and that lag fed ripples that never died down. Dry
+	// columns and films give nothing yet: their neighbours are looked up when they do.
+	for (size_t lo = 0, r = 0; r < size_t(fsub_) && lo < fnodes_.size(); ++r) {
+		const size_t hi = fnodes_.size();
+		for (size_t i = lo; i < hi; ++i) {
+			if (fnodes_[i].sink || fnodes_[i].V0 <= 256) {
+				continue;
+			}
+			for (int k = 0; k < 4; ++k) {
+				if (fnodes_[i].nb[k] == FN_UNRES) {
+					flow_resolve(int32_t(i), k);
+				}
+			}
+		}
+		lo = hi;
+	}
+	const float k0 = cfg_.flow_friction, k1 = cfg_.flow_friction_shallow / vm;
+	constexpr float THETA = 0.5f;  // voxels of head that start a still pipe
+	constexpr float EPS = 0.01f;   // voxels a substep under which a pipe with less head stops
+	// The level a node's neighbours see: dry ground counts as a voxel deep, so water steps onto it only
+	// from two voxels up, as the finite rule's "two lower" (a film stops spreading). Fed water is its top.
+	auto level = [](const FNode &n) {
+		return float(n.floor) + (n.sink ? float(n.V0) / 256.f : std::max(n.d, 1.f));
+	};
+	auto surface = [](const FNode &n) {
+		return float(n.floor) + (n.sink ? float(n.V0) / 256.f : n.d);
+	};
+	for (int sub = 0; sub < fsub_; ++sub) {
+		// Water that can give looks up its neighbours (a ring a substep; the nodes it adds join next one).
+		const size_t N0 = fnodes_.size();
+		for (size_t i = 0; i < N0; ++i) {
+			if (fnodes_[i].sink || fnodes_[i].d <= 1.f) {
+				continue;
+			}
+			for (int k = 0; k < 4; ++k) {
+				if (fnodes_[i].nb[k] == FN_UNRES) {
+					flow_resolve(int32_t(i), k);  // may add nodes: no reference is held across it
+				}
+			}
+		}
+		// One signed flux an edge, driven by the upstream side's water above the sill. Two one-way pipes
+		// on an edge, each driven by its own side, pumped a counterflow (their sum grows by G (da - db)^2
+		// a substep) that friction held at 10 cm columns only as a slosh that never died down.
+		const size_t N = fnodes_.size();
+		flev_.resize(N);
+		fsurf_.resize(N);
+		for (size_t i = 0; i < N; ++i) {
+			flev_[i] = level(fnodes_[i]);
+			fsurf_[i] = surface(fnodes_[i]);
+		}
+		for (size_t i = 0; i < N; ++i) {
+			for (int k = 0; k < 4; ++k) {
+				const int32_t j = fnodes_[i].nb[k];
+				FNode &a = fnodes_[i];
+				if (j < 0) {
+					a.out[k] = 0.f;
+					continue;
+				}
+				FNode &b = fnodes_[size_t(j)];
+				const bool pair = b.nb[k ^ 1] == int32_t(i);
+				if (pair && size_t(j) < i) {
+					continue;  // done from b
+				}
+				const float sill = float(std::max(a.floor, b.floor));
+				const float hda = fsurf_[i] - sill, hdb = fsurf_[size_t(j)] - sill;
+				const float h = flev_[i] - flev_[size_t(j)];
+				float q = a.out[k] - (pair ? b.out[k ^ 1] : 0.f);
+				const float hq = q > 0.f ? hda : (q < 0.f ? hdb : (h >= 0.f ? hda : hdb));
+				q *= std::max(0.f, 1.f - fdt_ * (k0 + k1 / std::max(hq, 1.f)));
+				const float hu = h >= 0.f ? hda : hdb;  // the head is capped by the depth over a drop
+				if (hu > 0.f) {
+					q += fG_ * hu * std::clamp(h, -hu, hu);
+				}
+				q = std::clamp(q, -std::max(hdb, 0.f), std::max(hda, 0.f));
+				if (a.sink) {
+					q = std::min(q, 0.f);  // fed water gives nothing
+				}
+				if (b.sink || !pair) {
+					q = std::max(q, 0.f);
+				}
+				if (std::fabs(q) < EPS && std::fabs(h) < THETA) {
+					q = 0.f;
+				}
+				a.out[k] = std::max(q, 0.f);
+				if (pair) {
+					b.out[k ^ 1] = std::max(-q, 0.f);
+				}
+			}
+		}
+		for (size_t i = 0; i < N; ++i) {
+			FNode &a = fnodes_[i];
+			const float avail = a.sink ? 0.f : a.d - 1.f;  // the last voxel stays (a film: it thins and dries by the rules)
+			const float total = a.out[0] + a.out[1] + a.out[2] + a.out[3];
+			if (total > avail) {
+				const float sc = avail > 0.f ? avail / total : 0.f;
+				for (int k = 0; k < 4; ++k) {
+					a.out[k] *= sc;
+				}
+			}
+		}
+		for (size_t i = 0; i < N; ++i) {
+			FNode &a = fnodes_[i];
+			if (a.sink) {
+				continue;
+			}
+			for (int k = 0; k < 4; ++k) {
+				if (a.out[k] > 0.f) {
+					a.d -= a.out[k];
+					a.moved[k] += a.out[k];
+					fnodes_[size_t(a.nb[k])].d += a.out[k];
+				}
+			}
+		}
+	}
+
+	// The tick's transfers in 1/256 units (whole units into fed water), applied to whole volumes.
+	const size_t N = fnodes_.size();
+	for (size_t i = 0; i < N; ++i) {
+		fnodes_[i].V = fnodes_[i].V0;
+	}
+	fin_start_.assign(N + 1, 0);
+	for (size_t i = 0; i < N; ++i) {
+		FNode &a = fnodes_[i];
+		if (a.sink) {
+			continue;
+		}
+		for (int k = 0; k < 4; ++k) {
+			int32_t T = 0;
+			if (a.nb[k] >= 0 && a.moved[k] > 0.f) {
+				T = int32_t(a.moved[k] * 256.f);
+				if (fnodes_[size_t(a.nb[k])].sink) {
+					T &= ~255;
+				}
+			}
+			a.T[k] = T;
+			if (T > 0) {
+				a.V -= T;
+				fnodes_[size_t(a.nb[k])].V += T;
+				fin_start_[size_t(a.nb[k]) + 1]++;
+			}
+		}
+	}
+	for (size_t i = 0; i < N; ++i) {
+		fin_start_[i + 1] += fin_start_[i];
+	}
+	fin_.resize(fin_start_[N]);
+	{
+		std::vector<uint32_t> &cur = fwork_cursor_;
+		cur.assign(fin_start_.begin(), fin_start_.end() - 1);
+		for (size_t i = 0; i < N; ++i) {
+			for (int k = 0; k < 4; ++k) {
+				if (fnodes_[i].T[k] > 0) {
+					fin_[cur[size_t(fnodes_[i].nb[k])]++] = uint32_t(i * 4 + size_t(k));
+				}
+			}
+		}
+	}
+	// Fixes (rounding, and the float substeps against whole voxels): a wet column keeps its voxel, a
+	// dry one takes water only as a whole voxel, none rises over its ceiling. Transfers are only ever
+	// taken back, so this ends.
+	auto cap = [&](const FNode &a) { return std::max<int64_t>(int64_t(a.ceil - a.floor) * 256, a.V0); };
+	auto bad = [&](const FNode &a) {
+		if (a.sink) {
+			return false;
+		}
+		return (a.V0 > 0 ? a.V < 256 : (a.V > 0 && a.V < 256)) || int64_t(a.V) > cap(a);
+	};
+	fqueued_.assign(N, 0);
+	fwork_.clear();
+	for (size_t i = 0; i < N; ++i) {
+		if (bad(fnodes_[i])) {
+			fqueued_[i] = 1;
+			fwork_.push_back(int32_t(i));
+		}
+	}
+	auto push = [&](int32_t j) {
+		if (!fqueued_[size_t(j)] && bad(fnodes_[size_t(j)])) {
+			fqueued_[size_t(j)] = 1;
+			fwork_.push_back(j);
+		}
+	};
+	// Take back up to `amount` of transfer (i, k); returns what was taken. `stop`: the pipe loses its
+	// momentum too (water that did not get onto dry ground).
+	auto take_back = [&](int32_t i, int k, int32_t amount, bool stop = false) {
+		FNode &a = fnodes_[size_t(i)];
+		if (a.T[k] <= 0) {
+			return 0;
+		}
+		const int32_t j = a.nb[k];
+		int32_t t = std::min(amount, a.T[k]);
+		if (fnodes_[size_t(j)].sink) {
+			t = std::min(a.T[k], (t + 255) & ~255);
+		}
+		if (t <= 0) {
+			return 0;
+		}
+		a.T[k] -= t;
+		a.V += t;
+		fnodes_[size_t(j)].V -= t;
+		if (stop) {
+			a.out[k] = 0.f;
+		}
+		push(i);
+		push(j);
+		return t;
+	};
+	auto stop_dry = [&](int32_t i) {
+		for (int k = 0; k < 4; ++k) {
+			take_back(i, k, INT32_MAX, true);
+		}
+		for (uint32_t q = fin_start_[size_t(i)]; q < fin_start_[size_t(i) + 1]; ++q) {
+			take_back(int32_t(fin_[q] / 4), int(fin_[q] % 4), INT32_MAX, true);
+		}
+	};
+	// Dry columns that got part of a voxel: the most first, made a whole voxel where their givers can
+	// spare it (keeping their own voxel), so a 2-deep column spreads to a neighbour as the finite rule
+	// does; under a quarter voxel, or nothing to spare: none of it (and its pipes stop).
+	{
+		std::vector<uint32_t> &part = fwork_cursor_;  // reused: the cursor's job is done
+		part.clear();
+		for (size_t i = 0; i < N; ++i) {
+			const FNode &a = fnodes_[i];
+			if (!a.sink && a.V0 == 0 && a.V > 0 && a.V < 256) {
+				part.push_back(uint32_t(i));
+			}
+		}
+		std::sort(part.begin(), part.end(), [&](uint32_t x, uint32_t y) {
+			return fnodes_[x].V != fnodes_[y].V ? fnodes_[x].V > fnodes_[y].V : x < y;
+		});
+		for (const uint32_t i : part) {
+			FNode &a = fnodes_[i];
+			if (!(a.V > 0 && a.V < 256)) {
+				continue;
+			}
+			int32_t short_by = 256 - a.V;
+			int64_t spare = 0;
+			for (uint32_t q = fin_start_[i]; q < fin_start_[i + 1]; ++q) {
+				const FNode &g = fnodes_[fin_[q] / 4];
+				spare += std::max(0, g.V - 256);
+			}
+			if (a.V < 64 || spare < short_by) {
+				stop_dry(int32_t(i));
+				continue;
+			}
+			for (uint32_t q = fin_start_[i]; q < fin_start_[i + 1] && short_by > 0; ++q) {
+				FNode &g = fnodes_[fin_[q] / 4];
+				const int32_t t = std::min(short_by, std::max(0, g.V - 256));
+				g.T[fin_[q] % 4] += t;
+				g.V -= t;
+				a.V += t;
+				short_by -= t;
+			}
+		}
+	}
+	size_t guard = 0;
+	while (!fwork_.empty() && guard++ < N * 64 + 1024) {
+		const int32_t i = fwork_.back();
+		fwork_.pop_back();
+		fqueued_[size_t(i)] = 0;
+		const FNode &a = fnodes_[size_t(i)];
+		if (!bad(a)) {
+			continue;
+		}
+		st_.flow_fixes_last++;
+		if (a.V0 == 0 && a.V > 0 && a.V < 256) {
+			stop_dry(i);  // under a voxel on dry ground: none of it this tick
+		} else if (a.V < 256) {
+			int32_t need = 256 - a.V;
+			for (int k = 0; k < 4 && need > 0; ++k) {
+				need -= take_back(i, k, need);
+			}
+		} else {
+			int64_t excess = int64_t(a.V) - cap(a);
+			for (uint32_t q = fin_start_[size_t(i)]; q < fin_start_[size_t(i) + 1] && excess > 0; ++q) {
+				excess -= take_back(int32_t(fin_[q] / 4), int(fin_[q] % 4), int32_t(std::min<int64_t>(excess, INT32_MAX)));
+			}
+		}
+	}
+
+	// Write back: depths and fractions, the pipes' outflows (still moving: stays active).
+	int64_t absorbed = 0;
+	for (size_t i = 0; i < N; ++i) {
+		FNode &a = fnodes_[i];
+		if (a.sink) {
+			absorbed += (int64_t(a.V) - a.V0) / 256;
+			continue;
+		}
+		bool moving = false;
+		for (int k = 0; k < 4; ++k) {
+			moving |= a.out[k] > 0.f;
+		}
+		if (a.V <= 0 && a.V0 == 0) {
+			continue;  // a dry neighbour looked at
+		}
+		const int32_t depth = std::min<int32_t>(a.V >> 8, 65535);
+		const uint8_t frac = uint8_t(a.V & 255);
+		WaterSpan *s = span_at_bottom(a.c, a.floor);
+		bool changed = false;
+		if (!s) {
+			WaterSpan v;
+			v.bottom = a.floor;
+			v.depth = uint16_t(depth);
+			v.kind = WATER_FINITE;
+			s = add_span(a.c, v);  // room was checked when the node was made
+			if (!s) {
+				st_.overflow_refused++;
+				continue;
+			}
+			changed = true;
+		} else if (s->depth != depth) {
+			s->depth = uint16_t(depth);
+			s->aux = 0;
+			changed = true;
+		}
+		if (FlowRec *r = flow_rec(a.c, s, moving || frac != 0)) {
+			r->frac = frac;
+			for (int k = 0; k < 4; ++k) {
+				r->q[k] = moving ? a.out[k] * float(fsub_) : 0.f;
+			}
+		}
+		st_.flow_moving_last += moving ? 1 : 0;
+		if (changed) {
+			mark_changed(a.c);
+		} else if (moving || a.wait) {
+			wake(a.c);
+			a.c.t->changed[a.c.i] = tick_;  // not dried or levelled while it moves
+		}
+	}
+	st_.units_absorbed += absorbed;
+	st_.units_finite -= absorbed;
+	st_.flow_nodes_last = uint32_t(N);
+	st_.flow_substeps_last = uint32_t(fsub_);
+}
+
+bool WaterSim::flow_state(int32_t cx, int32_t cz, int k, float q[4], uint8_t &frac) const {
+	const Tile *t = tile_c(floor_div(cx, n_), floor_div(cz, n_));
+	if (!t || t->flow.empty() || k < 0 || k >= WATER_SPANS) {
+		return false;
+	}
+	const int i = (cz - floor_div(cz, n_) * n_) * n_ + (cx - floor_div(cx, n_) * n_);
+	const FlowRec &r = t->flow[size_t(i) * WATER_SPANS + size_t(k)];
+	for (int d = 0; d < 4; ++d) {
+		q[d] = r.q[d];
+	}
+	frac = r.frac;
+	return true;
 }
 
 int64_t WaterSim::take_finite(int32_t cx, int32_t cz, int32_t bottom, int64_t units) {
@@ -1529,13 +2149,22 @@ void WaterSim::for_each_column(const std::function<void(int32_t, int32_t, const 
 }
 
 int64_t WaterSim::count_finite() const {
-	int64_t u = 0;
-	for_each_column([&](int32_t, int32_t, const WaterSpan *s, int n) {
-		for (int k = 0; k < n; ++k) {
-			u += s[k].kind == WATER_FINITE ? s[k].depth : 0;
+	// Whole units, plus the pipes' fractions (1/256 unit a span) and the pool of fractions of spans
+	// that went away: together always whole units.
+	int64_t u = 0, frac = st_.frac_pool;
+	for (const auto &kv : tiles_) {
+		const Tile &t = *kv.second;
+		if (t.spans.empty() || t.wet == 0) {
+			continue;
 		}
-	});
-	return u;
+		for (size_t k = 0; k < t.spans.size(); ++k) {
+			if (t.spans[k].depth > 0 && t.spans[k].kind == WATER_FINITE) {
+				u += t.spans[k].depth;
+				frac += t.flow.empty() ? 0 : t.flow[k].frac;
+			}
+		}
+	}
+	return u + frac / 256;
 }
 
 void WaterSim::count_columns(uint64_t &wet, uint64_t &fed) const {
