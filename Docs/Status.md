@@ -3,6 +3,45 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-17: Water step 5, the P5 gate (a dam breach floods down a mountain; finite water with momentum)
+
+Details: [WaterPlan.md](WaterPlan.md) section 10.
+
+- **The gate passes:** `--flood` (new) lays a rock platform on the mountain near the spawn, fills it
+  with 22 x 22 x 4 m of water (1,918 m^3), cuts 10 m out of its downhill wall and watches the flood
+  run down the slope for 40 s, water on its worker as in play. Quiet machine, RTX 3070 Ti, uncapped:
+  **0 of 25,619 frames over 20 ms** (mean 1.54 ms, p99 1.91, max 5.33); march 0.52 ms, water pass
+  0.32 ms mean (0.98 max) with up to 456 tiles drawn; the water's worker 35 ms a tick mean, 58 ms at
+  most (80,000 active columns); the front 40 m down at 10 s, 80 m at 40 s (into a cave); volume
+  exact. 7 checks.
+- **The decision:** the breach is a finite reservoir, and finite water now has momentum. A body of
+  sources would never drain and moves a column a tick; the old finite rule spread like heat (20 m in
+  40 s). **Virtual pipes:** one flux per edge between neighbouring runs, kept between ticks, 2-16
+  substeps a tick (5 for a lake at 20 cm), friction, depths kept with 1/256 fractions so volume is
+  still exact to the unit. `set_flow_substeps(0)` is the old rule.
+- **Bench** (20 cm, quiet): a 30 x 30 m lake breached into a 100 m valley: front 33 m at 10 s, 77 m at
+  40 s (old rule 5 m and 20 m); 28% of the lake gone in 40 s (2%); tick 16.3 ms mean, 24.5 worst
+  (3.7 / 8.2). A pond spill 8.3 ms a tick (was 3.3). A calm tick 0.0002 ms as before.
+- **Budget 100,000 columns a tick** (was 20,000, a 16 m circle at 20 cm that stopped the front). 10 cm
+  needs 4x the columns and 2x the substeps: the bench runs it at 40,000.
+- **The column pool is sized by bytes:** 1,024 tiles at 20 cm (was 256 at every size; a flood is
+  ~450), 4,096 at 40 cm, 256 at 10 cm, in the same 2 MB.
+- Found on the way (probes at each column size, then the pass): a pit that never calmed at 10 cm (two
+  one-way pipes per edge pumped a counterflow: one signed flux now); a slosh at 40 cm (the old thin
+  rule moving whole voxels under moving water); a flooded shaft that set 15 substeps for the whole
+  flood (the depth the substeps are picked for is capped at 3 m); ceiling searches up through open
+  sky (half of a flood's tick); a flooded cave passage that made a million write-back fixes a tick
+  (the room under a ceiling now limits a pipe).
+- **Consequences:** water poured on flat ground spreads wider before it stops, so more of it dries as
+  films (the pit probe: 56% against 35%); a flood leaves a 5 cm film on every column it crossed and
+  keeps the worker busy (~35 ms a tick) while those run and dry.
+- **Quiet reruns of step 4's numbers** (no other Godot, editor closed): `--water` 14/14, water pass
+  0.063 ms from above, 0.091 grazing, 0.017 away, sea 0.024 / 0.037 (as quoted); `--fly` frame mean
+  1.44 ms (baseline 1.43), p99 2.40, GPU frame 1.12, march 0.69, none over 17.5 ms. Step 4's numbers
+  stand as clean.
+- Probes: `water_probe` 75, `water_ring_probe` 10, `water_bench_probe` 9 (the breach with and without
+  the pipes), `--flood` 7, `--water` 14. Pictures: shots/flood_full.png, flood_2s/10s/20s/40s.png.
+
 ## 2026-12-16: Water step 4 (the generated sea; water drawn across the simulation region)
 
 Details: [WaterPlan.md](WaterPlan.md) section 9.

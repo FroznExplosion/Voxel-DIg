@@ -1,8 +1,8 @@
-# Handoff: water (Phase 5), after step 4 (2026-12-16; first written 2026-12-13)
+# Handoff: water (Phase 5), after step 5, the P5 gate (2026-12-17; first written 2026-12-13)
 
 Read CLAUDE.md first, then Docs/Status.md (newest entries on top), Docs/BackendPlan.md (what the
-terrain back end does now) and Docs/WaterPlan.md (the plan; **sections 6, 7, 8 and 9 are steps 1, 2,
-3 and 4 as built**). Branch `p5-water`.
+terrain back end does now) and Docs/WaterPlan.md (the plan; **sections 6-10 are steps 1-5 as built**).
+Branch `p5-water`.
 
 ## Where things stand
 
@@ -16,34 +16,39 @@ terrain back end does now) and Docs/WaterPlan.md (the plan; **sections 6, 7, 8 a
 - **Settings (Esc menu, `scripts/ui/options_menu.gd`):** every setting the scene uses, with
   descriptions and a Keys tab. Menu choices are saved; F-key switches are not. Tests run on the
   defaults.
+- **Step 5, the P5 gate, done (2026-12-17):** finite water has momentum (virtual pipes: one flux
+  an edge, kept between ticks, 2-16 substeps; WaterPlan section 10); the `--flood` pass breaches a
+  reservoir on the mountain: 0 of 25,619 frames over 20 ms, the worker 35 ms a tick (58 at most),
+  the front 80 m down in 40 s. Budget 100,000 columns a tick; the column pool holds 1,024 tiles at
+  20 cm. `set_flow_substeps(0)` is the old rule without momentum.
 - **Water steps 1-4 done:** `core/water` (WaterSim: 20 cm columns, 2 spans, finite water conserved to
   the unit, fed water seeking the nearest drop, ponds draining into streams, buckets, the generated
   sea as sources where woken), `godot/voxel_water` (ground from the simulation region, edits wake
-  it, a worker tick every 100 ms, a 64 x 64 tile table and 256-slot pool for the renderer, raycast,
+  it, a worker tick every 100 ms, a 64 x 64 tile table and a 2 MB column pool for the renderer, raycast,
   scoop, pour, the surface for swimming; the sea answered as a function where never simulated), the
   renderer's water pass (`shaders/voxel_water.glsl`: simulated water up to 100 m clipped to its box,
   the sea plane to the last ring; 0.02-0.08 ms), swimming in `PlayerCharacter`. **Sea level 180 m**
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
   (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
   (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 75, `water_ring_probe` 10,
-  `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot pass `--water` 14.
+  `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 14, `--flood` 7.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
-- **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.46 with the sea pass), march
-  0.70 ms.
+- **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.44 with the sea pass, quiet
+  rerun 2026-12-17), march 0.69 ms.
 
-## Start here: WaterPlan.md build order step 5, the P5 gate
+## Start here: after the P5 gate
 
-**A dam breach floods a valley with no frame over 20 ms.** The breach is best a body of sources (a
-lake of SEA-like sources or springs behind a dam: fed water moves a column a tick, WaterPlan section
-6) or a finite reservoir; decide which, and whether finite floods need momentum (they spread 20 m in
-40 s at 20 cm). Build it as a windowed pass (`--flood`?) that digs a reservoir, fills it, breaks the
-dam and logs frame times, the water tick (on its worker) and uploads; plus the bench's breach
-numbers. Then the step-3/4 leftovers as the user wants them:
+The build order (WaterPlan section 4) is done. What is left, as the user wants it:
 - Waterfalls drawn falling, bodies floating (buoyancy), underwater fog and light (now a tint), the
   bucket drawn, foam.
 - Water past the 100 m table (frozen water outside the region): the per-tile top summary (3.4).
 - The sea: waves; a channel cut off from the sea stays sea (sources); sea deeper than 51 m is never
   simulated.
+- The pipes (WaterPlan section 10, "Consequences"): floods leave films that keep ~80,000 columns
+  active for a minute (~35 ms a tick on the worker); water in a passage under a ceiling has no
+  pressure; a flood past the 100,000 nearest columns waits. If the worker's cost matters, the pipes'
+  nodes are rebuilt every tick (seeds and lookups are half of it): keeping the graph between ticks is
+  the next saving.
 
 What the water gives the next steps:
 - `VoxelWater.frame(camera, cap)` once a frame does everything (wake, poll, pack, tick); between ticks
@@ -53,7 +58,8 @@ What the water gives the next steps:
   `shaders/voxel_water.glsl`: change both together. The sea's push constants: `sea` (level, seed,
   rings, flags) after the rings' 112 bytes.
 - `get_stats()` carries `ground_waits_last`, `drop_searches_last`, `sea_filled`, `ops_woken`,
-  `units_scooped`, `upload_bytes_*`, the tick's phase split.
+  `units_scooped`, `upload_bytes_*`, the tick's phase split, the pipes' `flow_*` (nodes, substeps,
+  moving, fixes, ms), `frac_pool`, `tick_ms_max`. `debug_flow(column, slot)` reads a span's flux.
 
 ## How to test (details in CLAUDE.md)
 
@@ -63,7 +69,7 @@ What the water gives the next steps:
 - GPU probes (`gpu_gen_probe`, `gpu_ring_probe`) need a window: run them without `--headless` in a
   worktree with `override.cfg`.
 - Windowed passes, always with `--no-vsync` on this PC (CLAUDE.md): `res://scenes/rings.tscn -- --fly | --edit |
-  --fall | --faredit | --walk | --water | --options`, `--rings=N` to fly with fewer rings, `--water-cols=8`
+  --fall | --faredit | --walk | --water | --flood | --options`, `--rings=N` to fly with fewer rings, `--water-cols=8`
   for 40 cm water. Wait for no other Godot first (heat is no longer logged on
   this desktop: CLAUDE.md, "Heat"). Other chats may run gates on
   this machine: wait for them, do not run windowed passes alongside.
@@ -72,8 +78,7 @@ What the water gives the next steps:
 
 ## Known, not done
 
-- Water: finite floods spread without momentum (20 m in 40 s at 20 cm): decide at step 5 (WaterPlan
-  section 6). Simulated water is drawn within the 64 x 64 tile table (~100 m); past it, nothing yet.
+- Water: simulated water is drawn within the 64 x 64 tile table (~100 m); past it, nothing yet.
   A rebuilt world (lod_rings, sim_region, generation, caves, F9 load) starts with no water. With
   `sim_region` off water waits everywhere (it reads its ground from the region).
 - Edit pass on the desktop (uncapped): 41 of 1,024 frames over 20 ms (p99 21.2 ms); not looked into.
@@ -87,9 +92,9 @@ What the water gives the next steps:
 - The `--edit` pass had 1 dropped frame in 600 (one frame at 34.5 ms); `--faredit` check 3 (pixel
   change vs TAA noise) is flaky, ~1 run in 3.
 - Deferred by the user (may revisit): a softer look up close (PerfAndVisuals V21).
-- Step 4's GPU numbers (water pass 0.02-0.08 ms, fly 1.46 ms) were taken while another chat's headless
-  probes ran: repeatable to the hundredth, but rerun the `--water` and `--fly` passes on a quiet
-  machine before quoting them as clean baselines.
+- Another chat runs probes and windowed gates on this machine (another project, from `C:\Tools\Godot`),
+  often back to back: check `tasklist` for Godot right before each timing run, not only before a
+  batch (a 2026-12-17 flood run overlapped its `--gate=tgen` and was thrown away).
 
 ## The user
 

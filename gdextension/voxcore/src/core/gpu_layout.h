@@ -65,11 +65,13 @@
 //                64 x 64 window of tiles around the camera (205 m: the simulation region). flags bit 0:
 //                it has water; bits 8-31: its slot in the column pool. An entry whose tx, tz is not the
 //                tile asked for is no water there.
-//   water cols   WATER_POOL_SLOTS slots of WATER_SLOT_UINTS uints, the wet tiles' columns (n = 64 /
-//                column_vox per edge), column (lx, lz) at (lz * n + lx) * 2, its two spans lowest
+//   water cols   WATER_POOL_UINTS uints (2 MB) in slots of water_slot_uints(column_vox) = n * n * 2,
+//                water_pool_slots(column_vox) of them (256 at 10 cm, 1024 at 20, 4096 at 40): the wet
+//                tiles' columns (n = 64 / column_vox per edge), column (lx, lz) at (lz * n + lx) * 2
+//                in its slot, its two spans lowest
 //                first, each packed as water_pack_span (core/water.h): bits 0-19 bottom (signed,
 //                level-0 voxels), 20-29 depth (voxels, at most 1023), 30-31 kind (1 finite, 2 source,
-//                3 flowing); 0 = none. The nearest wet tiles get slots; past WATER_POOL_SLOTS the rest
+//                3 flowing); 0 = none. The nearest wet tiles get slots; past the pool's slots the rest
 //                are not drawn.
 //                After the table, two more uvec4: the box of every drawn span (level-0 voxels: lo.xyz,
 //                then hi.xyz, as ints; lo > hi: none), so rays that miss it skip the walk.
@@ -81,9 +83,16 @@ namespace vox {
 
 constexpr uint32_t WATER_TABLE_EDGE = 64;
 constexpr uint32_t WATER_TABLE = WATER_TABLE_EDGE * WATER_TABLE_EDGE;
-constexpr uint32_t WATER_POOL_SLOTS = 256;
 constexpr uint32_t WATER_TABLE_UVEC4 = WATER_TABLE + 2;  // the table and the water's box
-constexpr uint32_t WATER_SLOT_UINTS = 32u * 32u * 2u;  // 10 cm columns (the finest) x 2 spans
+constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 2u;  // 256 tiles of 10 cm columns (the finest)
+// A tile's columns x 2 spans; a 3.2 m flood valley at 20 cm is about 400 tiles.
+constexpr uint32_t water_slot_uints(int column_vox) {
+	const uint32_t n = 64u / uint32_t(column_vox);
+	return n * n * 2u;
+}
+constexpr uint32_t water_pool_slots(int column_vox) {
+	return WATER_POOL_UINTS / water_slot_uints(column_vox);
+}
 
 constexpr float VOXEL_SIZE_M = 0.05f;  // one constant, so it can change later (SystemDesign.md 0)
 

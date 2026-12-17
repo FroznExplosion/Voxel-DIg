@@ -12,7 +12,8 @@ extends Node3D
 ##
 ## Passes (flags after `--`): `--fly` runs tools/shots/fly_pass.gd (the Phase 1 gate flight),
 ## `--walk` runs tools/shots/walk_pass.gd (the player walking, with timings), `--water` runs
-## tools/shots/water_pass.gd (a pond, a spill and a spring, drawn), `--edit` runs
+## tools/shots/water_pass.gd (a pond, a spill and a spring, drawn), `--flood` runs
+## tools/shots/flood_pass.gd (a dam breach, the P5 gate), `--edit` runs
 ## tools/shots/edit_pass.gd (the editing gate), `--fall` runs tools/shots/fall_pass.gd (a cut tower
 ## falls as a body and is drawn). `--cpu-gen` /
 ## `--gpu-gen` override the "terrain_gen" setting for the run (in memory, never saved): rings 1+
@@ -129,6 +130,8 @@ func _ready() -> void:
 		_start_pass("res://tools/shots/far_edit_pass.gd")
 	elif "--water" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/water_pass.gd")
+	elif "--flood" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/flood_pass.gd")
 	elif "--options" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/options_shot.gd")
 

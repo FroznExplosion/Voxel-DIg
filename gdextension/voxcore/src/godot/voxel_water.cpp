@@ -42,12 +42,15 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("surface_at", "feet", "height"), &VoxelWater::surface_at);
 	ClassDB::bind_method(D_METHOD("ground_sea", "level", "bed", "lo", "hi"), &VoxelWater::ground_sea);
 	ClassDB::bind_method(D_METHOD("get_sea_level"), &VoxelWater::get_sea_level);
+	ClassDB::bind_method(D_METHOD("set_flow_substeps", "n"), &VoxelWater::set_flow_substeps);
+	ClassDB::bind_method(D_METHOD("get_flow_substeps"), &VoxelWater::get_flow_substeps);
+	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 }
 
 VoxelWater::VoxelWater() {
 	ground_ = std::make_shared<vox::WaterBoxGround>();
 	pool_ = std::make_unique<vox::JobPool>(1);
-	reset(4, 20000);
+	reset(4, 100000);
 }
 
 VoxelWater::~VoxelWater() {
@@ -62,6 +65,7 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 	vox::WaterConfig cfg;
 	cfg.column_vox = column_vox;
 	cfg.budget_columns = budget_columns;
+	cfg.flow_substeps = flow_substeps_;
 	if (rings_.is_valid()) {
 		const vox::SimRegion *reg = rings_->sim_region();
 		std::shared_ptr<std::atomic<size_t>> need = ops_needed_;
@@ -86,7 +90,7 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 		e = Entry();
 	}
 	pool_free_.clear();
-	for (uint32_t i = vox::WATER_POOL_SLOTS; i-- > 0;) {
+	for (uint32_t i = vox::water_pool_slots(column_vox); i-- > 0;) {
 		pool_free_.push_back(i);
 	}
 	wet_entries_.clear();
@@ -104,6 +108,30 @@ void VoxelWater::attach_rings(const Ref<VoxelRings> &rings) {
 		ops_needed_->store(ops_seen_);
 		reset(sim_->column_vox(), sim_->config().budget_columns);
 	});
+}
+
+void VoxelWater::set_flow_substeps(int n) {
+	run([this, n]() {
+		flow_substeps_ = n;
+		sim_->set_flow_substeps(n);
+	});
+}
+
+PackedFloat32Array VoxelWater::debug_flow(Vector2i column, int slot) const {
+	PackedFloat32Array out;
+	float q[4];
+	uint8_t frac = 0;
+	if (!busy_.load() && sim_->flow_state(column.x, column.y, slot, q, frac)) {
+		for (int d = 0; d < 4; ++d) {
+			out.push_back(q[d]);
+		}
+		out.push_back(frac);
+	}
+	return out;
+}
+
+int VoxelWater::get_flow_substeps() const {
+	return flow_substeps_;
 }
 
 int VoxelWater::get_column_voxels() const {
@@ -247,8 +275,9 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		}
 	});
 	std::sort(want_.begin(), want_.end(), [](const Want &a, const Want &b) { return a.d2 < b.d2; });
-	if (want_.size() > vox::WATER_POOL_SLOTS) {
-		want_.resize(vox::WATER_POOL_SLOTS);
+	const size_t slots = vox::water_pool_slots(sim_->column_vox());
+	if (want_.size() > slots) {
+		want_.resize(slots);
 	}
 	stamp_++;
 	for (const Want &w : want_) {
@@ -573,6 +602,7 @@ Dictionary VoxelWater::get_stats() const {
 	d["processed_total"] = int64_t(s.processed_total);
 	d["tick_ms_last"] = s.tick_ms_last;
 	d["tick_ms_total"] = s.tick_ms_total;
+	d["tick_ms_max"] = s.tick_ms_max;
 	d["decide_ms_total"] = s.decide_ms_total;
 	d["apply_ms_total"] = s.apply_ms_total;
 	d["dry_ms_total"] = s.dry_ms_total;
@@ -583,6 +613,13 @@ Dictionary VoxelWater::get_stats() const {
 	d["ground_sectors"] = int64_t(s.ground_sectors);
 	d["ground_built"] = int64_t(s.ground_built);
 	d["ground_ms_total"] = s.ground_ms_total;
+	d["flow_nodes_last"] = int64_t(s.flow_nodes_last);
+	d["flow_substeps_last"] = int64_t(s.flow_substeps_last);
+	d["flow_moving_last"] = int64_t(s.flow_moving_last);
+	d["flow_capped_last"] = int64_t(s.flow_capped_last);
+	d["flow_fixes_last"] = int64_t(s.flow_fixes_last);
+	d["flow_ms_total"] = s.flow_ms_total;
+	d["frac_pool"] = s.frac_pool;
 	d["wet_columns"] = int64_t(wet);
 	d["fed_columns"] = int64_t(fed);
 	d["ground"] = rings_.is_valid() ? "rings" : "boxes";
