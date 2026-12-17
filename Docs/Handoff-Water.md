@@ -26,7 +26,7 @@ terrain back end does now) and Docs/WaterPlan.md (the plan; **sections 6, 7, 8 a
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
   (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
   (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 75, `water_ring_probe` 10,
-  `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot pass `--water` 12.
+  `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot pass `--water` 14.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
 - **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.46 with the sea pass), march
   0.70 ms.
@@ -87,13 +87,20 @@ What the water gives the next steps:
 - The `--edit` pass had 1 dropped frame in 600 (one frame at 34.5 ms); `--faredit` check 3 (pixel
   change vs TAA noise) is flaky, ~1 run in 3.
 - Deferred by the user (may revisit): a softer look up close (PerfAndVisuals V21).
+- Step 4's GPU numbers (water pass 0.02-0.08 ms, fly 1.46 ms) were taken while another chat's headless
+  probes ran: repeatable to the hundredth, but rerun the `--water` and `--fly` passes on a quiet
+  machine before quoting them as clean baselines.
 
 ## The user
 
 - Plays with **vsync off and a frame-rate limit**; turns the limit off only to test. Defaults stay
   vsync on because the gate counts dropped frames against vblanks.
-- The main folder `C:\dev\voxel-dig` (moved out of OneDrive 2026-12-15: the user wants nothing in
-  OneDrive) has uncommitted `project.godot` and
+- **OneDrive is uninstalled (2026-12-16)**; every project lives in `C:\dev` (voxel-dig, brickcity,
+  beat-em), and a "Godot Games" shortcut on the Desktop opens it. Until 2026-12-16 the user's Godot
+  editor still opened the old OneDrive copy (code from 12-13): if the user cannot see a feature,
+  first check which folder their Godot runs (`%APPDATA%\Godot\projects.cfg`, the game's log in
+  `%APPDATA%\Godot\app_userdata\Voxel-DIg\logs`).
+- The main folder `C:\dev\voxel-dig` has uncommitted `project.godot` and
   `scripts/player/player_controller.gd`. They are the user's: never commit or stash them. Godot may
   regenerate a `.uid` file there that blocks a merge; if it matches the branch's copy, delete it and
   merge.
