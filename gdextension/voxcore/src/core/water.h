@@ -95,6 +95,12 @@ struct WaterUpload {
 	std::vector<uint32_t> cols;
 };
 
+// A write into the far water buffer (gpu_layout.h, far water): `data` at uint offset `offset`.
+struct WaterFarUpload {
+	uint32_t offset = 0;
+	std::vector<uint32_t> data;
+};
+
 // The level-0 occupancy of a sector; false when it is not available (water next to it waits).
 using WaterGround = std::function<bool(const IVec3s &sector, SectorOccupancy &out)>;
 // The generated surface height of level-0 column (x, z) (level-0 voxels; TerrainGen::height).
@@ -238,6 +244,9 @@ public:
 	// uints, column (lx, lz) at (lz * n + lx) * WATER_SPANS, then n*n motion words (motion_word) at
 	// n*n*WATER_SPANS + lz * n + lx. False when the tile has no water.
 	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out) const;
+	// The tile's far summary (gpu_layout.h, far pool): WATER_FAR_SLOT_UINTS cells. False when no cell
+	// holds water (a dry tile, or only the sea).
+	bool pack_far(int32_t tx, int32_t tz, uint32_t *out) const;
 	// The motion word of column (cx, cz) as the GPU reads it (gpu_layout.h; WaterPlan section 11): water
 	// falling into it over its edges (the pipes' outflow, or fed water, from a neighbour whose water
 	// rests over a drop above this column's), the fall's height and the sheet's thickness, foam, and its

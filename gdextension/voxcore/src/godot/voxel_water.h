@@ -116,12 +116,16 @@ public:
 	// top of the highest span in its column that reaches the body; NAN when none. While a worker tick
 	// runs, the last answer for the same column.
 	float surface_at(Vector3 feet, float height);
-	// PROBES: take the queued uploads as the renderer would: {uploads, bytes, slots_with_water}.
+	// PROBES: take the queued uploads as the renderer would: {uploads, bytes, slots_with_water,
+	// far_uploads, far_bytes, far_tiles}.
 	Dictionary debug_take_uploads();
 
 	// Render thread: the slot uploads packed since the last call, in order, and how many slots hold
 	// water now (0: the water pass can be skipped).
 	void take_uploads(std::vector<vox::WaterUpload> &out, uint32_t &slots_with_water);
+	// Render thread: the far water writes (gpu_layout.h, far water) since the last call, and how many
+	// far tiles are drawn now (0: no far walk).
+	void take_far_uploads(std::vector<vox::WaterFarUpload> &out, uint32_t &far_tiles);
 
 private:
 	std::shared_ptr<vox::WaterBoxGround> ground_;
@@ -171,7 +175,26 @@ private:
 	int32_t box_[6] = { 1, 1, 1, 0, 0, 0 };  // the box last uploaded (gpu_layout.h)
 	bool clear_all_ = true;  // after a reset: every entry is written once (the GPU may hold old water)
 	uint32_t slots_with_water_ = 0;
+	// Far water (WaterPlan section 13): wet tiles in the 256 x 256 tile window the near table does not
+	// draw, as summaries in the far pool.
+	struct FarEntry {
+		int32_t tx = INT32_MIN, tz = INT32_MIN;  // INT32_MIN: unused
+		uint32_t version = 0;
+		int32_t slot = -1;  // its far pool slot; -1: no cell holds water (only the sea)
+		int32_t ylo = 0, yhi = 0;
+	};
+	std::vector<FarEntry> far_;  // WATER_FAR_TABLE
+	std::vector<uint32_t> far_stamp_;  // the pack that wanted the entry's tile last, and which tile
+	std::vector<int32_t> far_wtx_, far_wtz_;
+	std::vector<uint32_t> far_free_, far_used_;  // free pool slots; entries in use
+	std::vector<Want> far_want_;
+	int32_t far_box_[6] = { 1, 1, 1, 0, 0, 0 };
+	bool far_clear_ = true;
+	uint32_t far_tiles_ = 0;
+	std::vector<vox::WaterFarUpload> far_pending_;
 	void pack(int32_t cam_tx, int32_t cam_tz, int upload_cap);
+	// The far tiles' writes, after the near ones, within what is left of the cap.
+	void pack_far(int32_t cam_tx, int32_t cam_tz, uint64_t &bytes, uint64_t cap);
 	mutable std::mutex up_mutex_;
 	std::vector<vox::WaterUpload> pending_;
 	uint64_t upload_bytes_last_ = 0, upload_bytes_total_ = 0, uploads_total_ = 0;

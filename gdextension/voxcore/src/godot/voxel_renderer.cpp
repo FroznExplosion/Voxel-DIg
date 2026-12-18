@@ -218,7 +218,7 @@ void VoxelRenderer::_notification(int p_what) {
 	Array rids;
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
-				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_,
+				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_ }) {
 		rids.push_back(r);
 	}
@@ -295,6 +295,7 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["objects_pool_uints"] = int64_t(pool_used_);
 	d["water_gpu_ms"] = water_gpu_ms_;
 	d["water_slots"] = int64_t(water_slots_);
+	d["water_far_tiles"] = int64_t(water_far_tiles_);
 	d["water_upload_bytes"] = int64_t(water_upload_bytes_);
 	d["water_pipeline"] = water_pipeline_.is_valid();
 	d["callback_cpu_ms"] = callback_cpu_ms_;
@@ -458,6 +459,8 @@ bool VoxelRenderer::ensure_init() {
 		water_tiles_buf_ = rd_->storage_buffer_create(vox::WATER_TABLE_UVEC4 * 16u);
 		water_cols_buf_ = rd_->storage_buffer_create(vox::WATER_POOL_UINTS * 4u);
 		rd_->buffer_clear(water_tiles_buf_, 0, vox::WATER_TABLE_UVEC4 * 16u);
+		water_far_buf_ = rd_->storage_buffer_create(vox::WATER_FAR_UINTS * 4u);
+		rd_->buffer_clear(water_far_buf_, 0, vox::WATER_FAR_UINTS * 4u);
 	}
 	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
 	if (sample_shader_.is_valid()) {
@@ -1117,6 +1120,9 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	water_ups_.clear();
 	uint32_t with = 0;
 	water->take_uploads(water_ups_, with);
+	water_far_ups_.clear();
+	uint32_t far = 0;
+	water->take_far_uploads(water_far_ups_, far);
 	const int column_vox = water->get_column_voxels();
 	const int32_t sea_level = water->sea_level_voxels();
 	water = Ref<VoxelWater>();
@@ -1137,10 +1143,21 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 			bytes += uint64_t(c.size());
 		}
 	}
+	for (const vox::WaterFarUpload &u : water_far_ups_) {
+		if (u.data.empty() || u.offset + u.data.size() > vox::WATER_FAR_UINTS) {
+			continue;
+		}
+		PackedByteArray c;
+		c.resize(int64_t(u.data.size() * 4));
+		std::memcpy(c.ptrw(), u.data.data(), u.data.size() * 4);
+		rd_->buffer_update(water_far_buf_, u.offset * 4u, uint32_t(c.size()), c);
+		bytes += uint64_t(c.size());
+	}
 	water_upload_bytes_ = bytes;
 	water_slots_ = with;
+	water_far_tiles_ = far;
 	const bool sea = sea_level != INT32_MIN;
-	if (with == 0 && !sea) {
+	if (with == 0 && far == 0 && !sea) {
 		return false;
 	}
 	// The ring march's push constants; cam.w the column width, sun_dir.w the time, ground_color.w how
@@ -1150,7 +1167,8 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	std::memcpy(cam, push.ptr(), 16);  // cam.w: the ring count
 	// The sea (WaterPlan step 4): its level, the terrain's seed, the rings, flags (bit 0 slots with
 	// water, bit 1 the sea, bit 2 the camera in the sea: under the level over the generated bed).
-	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], with > 0 ? 1 : 0 };
+	// Bit 3: far water (WaterPlan section 13).
+	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], (with > 0 ? 1 : 0) | (far > 0 ? 8 : 0) };
 	if (sea) {
 		sea_push[3] |= 2;
 		const int32_t bed = vox::TerrainGen(water_seed_).height(cam[0], cam[2], 0);
@@ -1174,6 +1192,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, water_tiles_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, water_cols_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 7, water_far_buf_));
 	const RID set0 = UniformSetCacheRD::get_cache(water_shader_, 0, u);
 	const int64_t cl = rd_->compute_list_begin();
 	rd_->compute_list_bind_compute_pipeline(cl, water_pipeline_);

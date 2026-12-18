@@ -8,6 +8,8 @@ extends "res://tools/probes/probe.gd"
 ##   - an edit filling ground into the water deletes that water (counted), through the op's wake;
 ##   - an edit carving a hole under it lets the water drain into the hole;
 ##   - uploads: the tiles with water are packed for the renderer; a calm pit uploads nothing more;
+##   - far water (section 13): with the camera 150 m away the pit's tile is a far summary, near again
+##     when it comes back; calm, nothing more is sent;
 ##   - swimming (step 3): in a 2 m pool the player floats chest deep, moves slower, swims up;
 ##   - the main thread's part of `frame` is small.
 ##     godot --headless --path . --script res://tools/probes/water_ring_probe.gd
@@ -179,6 +181,27 @@ func _run() -> void:
 	check("the tiles with water are packed for the renderer; a calm pit uploads nothing more",
 			int(up.slots_with_water) >= 1 and int(up2.bytes) == 0,
 			"%d slots with water; then %d bytes in 20 frames" % [up.slots_with_water, up2.bytes])
+
+	# Far water (WaterPlan section 13): seen from 150 m away (the water's camera only: the rings stay),
+	# the pit's tile leaves the near table for a far summary; back, it is near again; calm, no bytes.
+	var away := cam + Vector3(150.0, 0.0, 0.0)
+	for i in 3:
+		rings.update(cam, 8.0, 64 << 20)
+		water.frame(away, 256 << 10)
+		await process_frame
+	var far_up: Dictionary = water.debug_take_uploads()
+	for i in 3:
+		rings.update(cam, 8.0, 64 << 20)
+		water.frame(away, 256 << 10)
+		await process_frame
+	var far_calm: Dictionary = water.debug_take_uploads()
+	await _frames(3)
+	var back: Dictionary = water.debug_take_uploads()
+	check("from 150 m the pit is drawn far (a summary), then near again; calm, nothing more is sent",
+			int(far_up.far_tiles) >= 1 and int(far_up.slots_with_water) == 0 and int(far_up.far_bytes) > 0
+			and int(far_calm.far_bytes) == 0 and int(back.far_tiles) == 0 and int(back.slots_with_water) >= 1,
+			"far: %d tiles, %d near, %d bytes; then %d bytes; back: %d far, %d near" % [far_up.far_tiles, far_up.slots_with_water,
+			far_up.far_bytes, far_calm.far_bytes, back.far_tiles, back.slots_with_water])
 
 	# Fill ground into the water: a block on the pit floor, 1.6 x 0.5 x 1.6 m (32 x 10 x 32 voxels).
 	# (Its voxel edges depend on how the op rounds metres; the columns well inside it are checked, and

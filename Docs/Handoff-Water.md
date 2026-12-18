@@ -30,8 +30,8 @@ Branch `p5-water`.
   the sea plane to the last ring; 0.02-0.08 ms), swimming in `PlayerCharacter`. **Sea level 180 m**
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
   (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
-  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 87, `water_ring_probe` 10,
-  `water_bench_probe` 10, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 14, `--flood` 8.
+  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 87, `water_ring_probe` 11,
+  `water_bench_probe` 10, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 16, `--flood` 8.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
 - **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.44 with the sea pass, quiet
   rerun 2026-12-17), march 0.69 ms.
@@ -43,12 +43,15 @@ Branch `p5-water`.
 - **Cheaper pipes (2026-12-18, WaterPlan section 12):** the substeps on 4 threads (deterministic),
   neighbour tiles kept, resting spans remembered. The flood's water tick is 25 ms (was ~44), busiest 39.
 
+- **Water past 100 m (2026-12-18, WaterPlan section 13):** wet tiles the near table does not draw are
+  drawn from per-tile summaries out to 410 m (a third water buffer, binding 7).
+
 ## Start here: after the P5 gate
 
 The build order (WaterPlan section 4) is done. What is left, as the user wants it:
 - Bodies floating (buoyancy), underwater fog and light (now a tint), the bucket drawn. (Waterfalls
   and foam: done, section 11; left there: spray, sheets arcing from the lip, lingering and shore foam.)
-- Water past the 100 m table (frozen water outside the region): the per-tile top summary (3.4).
+- Water past the 100 m table: done (section 13); left: past 410 m, coarse rims hiding small pits.
 - The sea: waves; a channel cut off from the sea stays sea (sources); sea deeper than 51 m is never
   simulated.
 - The pipes (WaterPlan sections 10 and 12): a flood keeps ~80,000 columns active for a minute, most of
@@ -84,7 +87,7 @@ What the water gives the next steps:
 
 ## Known, not done
 
-- Water: simulated water is drawn within the 64 x 64 tile table (~100 m); past it, nothing yet.
+- Water: simulated water is drawn in full within the 64 x 64 tile table (~100 m), as summaries to 410 m.
   A rebuilt world (lod_rings, sim_region, generation, caves, F9 load) starts with no water. With
   `sim_region` off water waits everywhere (it reads its ground from the region).
 - Edit pass on the desktop (uncapped): 41 of 1,024 frames over 20 ms (p99 21.2 ms); not looked into.

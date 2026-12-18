@@ -99,6 +99,16 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 	}
 	wet_entries_.clear();
 	clear_all_ = true;
+	far_.assign(vox::WATER_FAR_TABLE, FarEntry());
+	far_stamp_.assign(vox::WATER_FAR_TABLE, 0u);
+	far_wtx_.assign(vox::WATER_FAR_TABLE, 0);
+	far_wtz_.assign(vox::WATER_FAR_TABLE, 0);
+	far_free_.clear();
+	for (uint32_t i = vox::WATER_FAR_SLOTS; i-- > 0;) {
+		far_free_.push_back(i);
+	}
+	far_used_.clear();
+	far_clear_ = true;
 }
 
 void VoxelWater::attach_rings(const Ref<VoxelRings> &rings) {
@@ -288,15 +298,22 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	}
 	// The wet tiles in the 64 x 64 window around the camera, nearest first, as many as the pool holds.
 	want_.clear();
+	far_want_.clear();
+	constexpr int32_t FH = int32_t(vox::WATER_FAR_EDGE / 2);
 	sim_->for_each_wet_tile([&](int32_t tx, int32_t tz, uint32_t version) {
 		const int32_t dx = tx - cam_tx, dz = tz - cam_tz;
+		const int64_t d2 = int64_t(dx) * dx + int64_t(dz) * dz;
 		if (dx >= -HALF && dx < HALF && dz >= -HALF && dz < HALF) {
-			want_.push_back({ int64_t(dx) * dx + int64_t(dz) * dz, tx, tz, version });
+			want_.push_back({ d2, tx, tz, version });
+		} else if (dx >= -FH && dx < FH && dz >= -FH && dz < FH) {
+			far_want_.push_back({ d2, tx, tz, version });
 		}
 	});
 	std::sort(want_.begin(), want_.end(), [](const Want &a, const Want &b) { return a.d2 < b.d2; });
 	const size_t slots = vox::water_pool_slots(sim_->column_vox());
 	if (want_.size() > slots) {
+		// Past the pool's slots: the rest are drawn far (summaries).
+		far_want_.insert(far_want_.end(), want_.begin() + std::ptrdiff_t(slots), want_.end());
 		want_.resize(slots);
 	}
 	stamp_++;
@@ -361,6 +378,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		bytes += uints * 4;
 		ups.push_back(std::move(u));
 	}
+	pack_far(cam_tx, cam_tz, bytes, uint64_t(std::max(upload_cap, 0)));
 	// The box of the drawn water (rays that miss it skip the walk).
 	int32_t box[6] = { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN, INT32_MIN };
 	for (const uint32_t e : wet_entries_) {
@@ -394,6 +412,145 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	}
 }
 
+void VoxelWater::pack_far(int32_t cam_tx, int32_t cam_tz, uint64_t &bytes, uint64_t cap) {
+	(void)cam_tx;
+	(void)cam_tz;
+	constexpr uint32_t FE = vox::WATER_FAR_EDGE;
+	auto fentry = [](int32_t tx, int32_t tz) { return uint32_t(tx & int32_t(FE - 1)) + FE * uint32_t(tz & int32_t(FE - 1)); };
+	auto key = [](int32_t tx, int32_t tz) { return (uint32_t(tx) & 0xFFFFu) | (uint32_t(tz) << 16); };
+	std::vector<vox::WaterFarUpload> ups;
+	auto entry_write = [&](uint32_t e, uint32_t k, uint32_t slot1) {
+		vox::WaterFarUpload u;
+		u.offset = e * 2u;
+		u.data = { k, slot1 };
+		bytes += 8;
+		ups.push_back(std::move(u));
+	};
+	if (far_clear_) {
+		far_clear_ = false;
+		vox::WaterFarUpload u;  // the whole table and the box: the GPU may hold another world's water
+		u.offset = 0;
+		u.data.assign(vox::WATER_FAR_POOL, 0u);
+		u.data[vox::WATER_FAR_BOX + 0] = u.data[vox::WATER_FAR_BOX + 1] = u.data[vox::WATER_FAR_BOX + 2] = 1u;
+		ups.push_back(std::move(u));
+		far_box_[0] = INT32_MIN;
+	}
+	std::sort(far_want_.begin(), far_want_.end(), [](const Want &a, const Want &b) { return a.d2 < b.d2; });
+	if (far_want_.size() > vox::WATER_FAR_SLOTS) {
+		far_want_.resize(vox::WATER_FAR_SLOTS);  // the nearest; tiles with only the sea count too (rare)
+	}
+	const uint32_t stamp = stamp_;  // pack() bumped it this call
+	for (const Want &w : far_want_) {
+		const uint32_t e = fentry(w.tx, w.tz);  // tiles in the 256-wide window never share an entry
+		far_stamp_[e] = stamp;
+		far_wtx_[e] = w.tx;
+		far_wtz_[e] = w.tz;
+	}
+	// Entries whose tile left (dried, drawn near now, out of the window, or another tile takes the entry).
+	size_t keep = 0;
+	for (const uint32_t e : far_used_) {
+		FarEntry &f = far_[e];
+		if (far_stamp_[e] == stamp && far_wtx_[e] == f.tx && far_wtz_[e] == f.tz) {
+			far_used_[keep++] = e;
+			continue;
+		}
+		if (f.slot >= 0) {
+			far_free_.push_back(uint32_t(f.slot));
+		}
+		entry_write(e, 0u, 0u);
+		f = FarEntry();
+	}
+	far_used_.resize(keep);
+	std::vector<uint32_t> cells(vox::WATER_FAR_SLOT_UINTS);
+	for (const Want &w : far_want_) {
+		const uint32_t e = fentry(w.tx, w.tz);
+		FarEntry &f = far_[e];
+		if (f.tx == w.tx && f.tz == w.tz && f.version == w.version) {
+			continue;
+		}
+		if (bytes >= cap) {
+			break;  // the rest next frame
+		}
+		const bool fresh = f.tx == INT32_MIN;
+		const bool any = sim_->pack_far(w.tx, w.tz, cells.data());
+		if (any && f.slot < 0) {
+			if (far_free_.empty()) {
+				continue;
+			}
+			f.slot = int32_t(far_free_.back());
+			far_free_.pop_back();
+		} else if (!any && f.slot >= 0) {
+			far_free_.push_back(uint32_t(f.slot));
+			f.slot = -1;
+		}
+		if (fresh) {
+			far_used_.push_back(e);
+		}
+		f.tx = w.tx;
+		f.tz = w.tz;
+		f.version = w.version;
+		f.ylo = INT32_MAX;
+		f.yhi = INT32_MIN;
+		if (any) {
+			for (const uint32_t c : cells) {
+				if (c != 0) {
+					const int32_t b = int32_t(c << 12) >> 12;
+					f.ylo = std::min(f.ylo, b);
+					f.yhi = std::max(f.yhi, b + int32_t((c >> 20) & 0x3FFu));
+				}
+			}
+			vox::WaterFarUpload u;
+			u.offset = vox::WATER_FAR_POOL + uint32_t(f.slot) * vox::WATER_FAR_SLOT_UINTS;
+			u.data = cells;
+			bytes += cells.size() * 4;
+			ups.push_back(std::move(u));
+		}
+		entry_write(e, key(w.tx, w.tz), f.slot >= 0 ? uint32_t(f.slot) + 1u : 0u);
+	}
+	// The box of the far water.
+	int32_t box[6] = { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN, INT32_MIN };
+	uint32_t tiles = 0;
+	for (const uint32_t e : far_used_) {
+		const FarEntry &f = far_[e];
+		if (f.slot < 0) {
+			continue;
+		}
+		tiles++;
+		box[0] = std::min(box[0], f.tx * vox::WATER_TILE_VOX);
+		box[1] = std::min(box[1], f.ylo);
+		box[2] = std::min(box[2], f.tz * vox::WATER_TILE_VOX);
+		box[3] = std::max(box[3], (f.tx + 1) * vox::WATER_TILE_VOX);
+		box[4] = std::max(box[4], f.yhi);
+		box[5] = std::max(box[5], (f.tz + 1) * vox::WATER_TILE_VOX);
+	}
+	if (tiles == 0) {
+		box[0] = box[1] = box[2] = 1;
+		box[3] = box[4] = box[5] = 0;
+	}
+	if (std::memcmp(box, far_box_, sizeof(box)) != 0) {
+		std::memcpy(far_box_, box, sizeof(box));
+		vox::WaterFarUpload u;
+		u.offset = vox::WATER_FAR_BOX;
+		u.data = { uint32_t(box[0]), uint32_t(box[1]), uint32_t(box[2]), 0u, uint32_t(box[3]), uint32_t(box[4]), uint32_t(box[5]), 0u };
+		bytes += 32;
+		ups.push_back(std::move(u));
+	}
+	std::lock_guard<std::mutex> lock(up_mutex_);
+	far_tiles_ = tiles;
+	for (auto &u : ups) {
+		far_pending_.push_back(std::move(u));
+	}
+}
+
+void VoxelWater::take_far_uploads(std::vector<vox::WaterFarUpload> &out, uint32_t &far_tiles) {
+	std::lock_guard<std::mutex> lock(up_mutex_);
+	for (auto &u : far_pending_) {
+		out.push_back(std::move(u));
+	}
+	far_pending_.clear();
+	far_tiles = far_tiles_;
+}
+
 void VoxelWater::take_uploads(std::vector<vox::WaterUpload> &out, uint32_t &slots_with_water) {
 	std::lock_guard<std::mutex> lock(up_mutex_);
 	for (auto &u : pending_) {
@@ -411,10 +568,20 @@ Dictionary VoxelWater::debug_take_uploads() {
 	for (const auto &u : ups) {
 		bytes += 16 + int64_t(u.cols.size()) * 4;
 	}
+	std::vector<vox::WaterFarUpload> fups;
+	uint32_t far = 0;
+	take_far_uploads(fups, far);
+	int64_t fbytes = 0;
+	for (const auto &u : fups) {
+		fbytes += int64_t(u.data.size()) * 4;
+	}
 	Dictionary d;
 	d["uploads"] = int64_t(ups.size());
 	d["bytes"] = bytes;
 	d["slots_with_water"] = int64_t(with);
+	d["far_uploads"] = int64_t(fups.size());
+	d["far_bytes"] = fbytes;
+	d["far_tiles"] = int64_t(far);
 	return d;
 }
 

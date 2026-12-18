@@ -2382,6 +2382,53 @@ bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out) const {
 	return true;
 }
 
+bool WaterSim::pack_far(int32_t tx, int32_t tz, uint32_t *out) const {
+	const Tile *t = tile_c(tx, tz);
+	constexpr int CELLS = int(WATER_FAR_CELLS), CV = int(WATER_FAR_CELL_VOX);
+	std::fill(out, out + WATER_FAR_SLOT_UINTS, 0u);
+	if (!t || t->wet == 0 || t->spans.empty()) {
+		return false;
+	}
+	bool any = false;
+	for (int cz = 0; cz < CELLS; ++cz) {
+		for (int cx = 0; cx < CELLS; ++cx) {
+			// The columns over the cell (a column may be wider than a cell: then the one holding it).
+			const int x0 = (cx * CV) / C_, x1 = std::max(x0 + 1, ((cx + 1) * CV) / C_);
+			const int z0 = (cz * CV) / C_, z1 = std::max(z0 + 1, ((cz + 1) * CV) / C_);
+			int32_t lo = INT32_MAX, hi = INT32_MIN;
+			uint8_t kind = WATER_NONE;
+			for (int lz = z0; lz < z1; ++lz) {
+				for (int lx = x0; lx < x1; ++lx) {
+					const WaterSpan *s = &t->spans[size_t(lz * n_ + lx) * WATER_SPANS];
+					const WaterSpan *top = nullptr;
+					for (int k = 0; k < WATER_SPANS; ++k) {
+						if (s[k].depth > 0 && (!top || s[k].top() > top->top())) {
+							top = &s[k];
+						}
+					}
+					if (!top || (top->kind == WATER_SOURCE && top->aux == WATER_AUX_SEA)) {
+						continue;  // dry, or the sea (its plane draws it)
+					}
+					lo = std::min(lo, top->bottom);
+					if (top->top() > hi) {
+						hi = top->top();
+						kind = top->kind;
+					}
+				}
+			}
+			if (hi > lo) {
+				WaterSpan c;
+				c.bottom = lo;
+				c.depth = uint16_t(std::min(hi - lo, 65535));
+				c.kind = kind;
+				out[cz * CELLS + cx] = water_pack_span(c);
+				any = true;
+			}
+		}
+	}
+	return any;
+}
+
 uint32_t WaterSim::motion_word(int32_t cx, int32_t cz) const {
 	const int32_t tx = floor_div(cx, n_), tz = floor_div(cz, n_);
 	const Tile *t = tile_c(tx, tz);

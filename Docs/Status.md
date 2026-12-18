@@ -3,6 +3,23 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-18: Water past 100 m (frozen water is drawn out to 410 m)
+
+Details: [WaterPlan.md](WaterPlan.md) section 13.
+
+- **Water left behind stays visible:** wet tiles the near table does not draw (past ~100 m, or past its
+  pool) are drawn from a per-tile summary (8 x 8 cells of 40 cm, a span each), out to 410 m. Before,
+  a pond vanished once you walked ~100 m from it.
+- A third water buffer (~1 MB: a 256 x 256 tile table, a pool of 2,048 summaries, their box); a
+  summary is 256 bytes, sent when its tile changes (frozen water: once).
+- Measured (quiet, RTX 3070 Ti, uncapped): the pond from 230 m, 20 far tiles, water pass 0.030 ms;
+  `--flood` unchanged (0 of 23,744 frames over 20 ms, water pass 0.447 ms).
+- Probes: `water_ring_probe` 11 (new: from 150 m the pit is a far summary, near again when back, calm
+  sends nothing), `--water` 16 (new: the pond drawn from 230 m; far water under 0.5 ms), `--flood` 8.
+  Picture: shots/water_pond_230m_20cm.png.
+- Not yet: the coarse far rings can hide water in a small pit behind a coarse rim; past 410 m;
+  foam and falls far away.
+
 ## 2026-12-18: Cheaper pipes (the flood's water tick 44 -> 25 ms)
 
 Details: [WaterPlan.md](WaterPlan.md) section 12.

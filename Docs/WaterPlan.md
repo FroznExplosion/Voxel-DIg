@@ -560,3 +560,35 @@ The `--flood` split now: decide 6.8, making the nodes 8.9, substeps 4.5 (on 4 th
 **Next, if the worker's cost matters again:** making the nodes is now the largest part (~22 ns a seed,
 the rest linking neighbours: creating nodes, finding existing ones). Keeping the node graph between
 ticks would remove most of it. Water under a ceiling still has no pressure.
+
+
+## 13. Water past 100 m (2026-12-18)
+
+`core/gpu_layout.h` ("Far water"), `core/water` (`pack_far`), VoxelWater (the far table and pool,
+`take_far_uploads`), the renderer (a third water buffer, binding 7; flag bit 3), `shaders/voxel_water.glsl`
+(the far walk). Probes: `water_ring_probe` 11 (1 new), `--water` 16 (2 new: the pond from 230 m).
+
+**What was wrong:** simulated water was drawn only through the 64 x 64 tile table around the camera
+(~100 m). Water the player left behind (frozen past the simulation region) or past the pool's slots
+was not drawn at all: walk away from a pond and it vanished.
+
+**The far summary (3.4, as planned):** every wet tile in a 256 x 256 tile window (819 m, 410 m each
+way) that the near table does not draw (outside its window, or past its pool) gets a summary of 8 x 8
+cells of 40 cm: per cell one span, from the lowest bottom to the highest top of the top spans of the
+columns over it (the sea is left out: its plane draws it; a tile with only sea gets no slot). 256 bytes
+a tile, uploaded when the tile's version changes (frozen water: once), within the frame's upload cap
+after the near tiles. A pool of 2,048 summaries (512 KB) and a 256 x 256 table of {key, slot + 1}
+(512 KB), with the box of all far water.
+
+**Drawing:** after the near walk, rays that enter the far box walk it a cell at a time (a tile with no
+far water in one step, up to 512 steps, as far as 406 m), and the first cell's span hit nearer than the
+terrain (and than near water) is shaded as water: depth tint, fresnel, glint, fog; no foam or sheets
+(their motion words are near only).
+
+**Measured** (RTX 3070 Ti, uncapped): the pond from 230 m (past the table and the region): 20 far tiles,
+water pass 0.030 ms. The pass with the pond near and no far water is as before (0.077 ms above, 0.107
+grazing). The `--flood` gate unchanged (no far tiles there): 0 of 23,744 frames over 20 ms, water pass
+0.447 ms mean, the water's tick 25.1 ms.
+
+**Not yet:** the far rings draw the terrain coarser (40-80 cm voxels past 80 m), so water in a small pit
+can be hidden by a coarse rim or show a coarse edge; water past 410 m; motion (foam, falls) far away.
