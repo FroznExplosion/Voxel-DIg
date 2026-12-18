@@ -237,6 +237,11 @@ func _run() -> void:
 	for i in 10:
 		await _frame()
 	_shot("under")
+	# Section 14: looking up from the pond's floor (the surface from below: the sky in Snell's window).
+	scene.camera.look_from(Vector3(t.x - 2.5, floor_y + 0.3, t.z - 1.0), Vector3(t.x + 0.5, floor_y + 3.5, t.z + 0.5))
+	for i in 10:
+		await _frame()
+	_shot("under_up")
 	scene.camera.look_from(g + Vector3(-3.0, 4.0, -3.0), g + Vector3(1.0, -1.0, 1.0))
 	for i in 10:
 		await _frame()

@@ -229,6 +229,7 @@ void main() {
 	float t_out = 0.0;
 	int axis = 1;
 	uint kind = 1u;
+	int wtop = 0;  // the hit water's top (level-0 voxels): its surface over the camera or the ground
 	for (int i = 0; i < 256 && t <= t_walk && (pc.sea.w & 1) != 0; i++) {
 		vec2 u = (o.xz + d2 * t + r) / float(C);
 		ivec2 col = q + ivec2(floor(u));
@@ -265,6 +266,7 @@ void main() {
 				axis = ax;
 				t_out = te;
 				kind = (s >> 30u) & 3u;
+				wtop = (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu);
 			}
 		}
 		// Water falling in over the column's edges: a sheet against each, from the landing span's top
@@ -298,6 +300,7 @@ void main() {
 					axis = ax;
 					t_out = te;
 					kind = 4u;  // a falling sheet
+					wtop = top + int((mo >> 4u) & 255u);
 				}
 			}
 		}
@@ -355,6 +358,7 @@ void main() {
 						axis = ax;
 						t_out = te;
 						kind = (s >> 30u) & 3u;
+						wtop = (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu);
 						t_end = t_terrain;  // seen through to the ground behind it
 						break;
 					}
@@ -378,6 +382,7 @@ void main() {
 			t_hit = t_surf;
 			axis = 1;
 			kind = 2u;
+			wtop = pc.sea.x;
 			t_end = t_terrain;
 		}
 	}
@@ -387,7 +392,9 @@ void main() {
 	if (sea_under) {
 		hit = true;
 		t_hit = 0.0;
-		t_end = min(t_terrain, t_surf);
+		kind = 2u;
+		wtop = pc.sea.x;
+		t_end = t_terrain;  // up to the surface: below
 	}
 
 	bool under = t_hit <= 0.0;  // the camera is in the water
@@ -460,15 +467,52 @@ void main() {
 	}
 
 	vec3 behind = imageLoad(out_color, px).rgb;
-	float thick = max((kind == 4u ? min(t_out, t_end) : t_end) - t_hit, 0.0) * vs;  // metres of water along the ray
+	vec3 sun = normalize(pc.sun_dir.xyz);
+	float sun_up = max(sun.y, 0.0);
+	float top_y = float(wtop - pc.cam.y);  // the water's surface, camera-relative voxels
+	// Under water (WaterPlan section 14): the ray leaves the water at its surface going up; there the
+	// surface is seen from below.
+	float t_water = kind == 4u ? min(t_out, t_end) : t_end;
+	bool exits_top = false;
+	if (under && kind != 4u && rd.y > 1e-4) {
+		float t_top = (top_y - o.y) / rd.y;
+		if (t_top < t_water) {
+			t_water = max(t_top, 0.0);
+			exits_top = true;
+		}
+	}
+	float thick = max(t_water - t_hit, 0.0) * vs;  // metres of water along the ray
 	vec3 absorb = exp(-thick * vec3(0.95, 0.32, 0.22));
-	vec3 deep = vec3(0.012, 0.05, 0.06) + pc.sky_color.rgb * 0.06;
+	// The water's own light: what it scatters of the sun and the sky, dimmer the deeper the camera is.
+	float cam_depth = under ? max((top_y - o.y) * vs, 0.0) : 0.0;
+	vec3 light = pc.sun_color.rgb * sun_up * 0.55 + pc.sky_color.rgb * 0.75;
+	vec3 deep = vec3(0.022, 0.11, 0.13) * light * exp(-cam_depth * vec3(0.30, 0.07, 0.05)) + vec3(0.002, 0.006, 0.008);
+	if (exits_top) {
+		// The surface from below: the sky inside Snell's window (48.6 degrees from straight up), its
+		// edge rippling; outside it the water's light reflected back.
+		vec3 wp = (vec3(pc.cam.xyz) + o + rd * t_water) * vs;
+		float wob = 0.03 * sin(wp.x * 3.1 + time * 1.7) + 0.03 * sin(wp.z * 2.7 - time * 1.3);
+		float window = smoothstep(0.64, 0.70, rd.y + wob);
+		vec3 sky_in = mix(pc.sky_color.rgb * 1.3 + vec3(0.1), pc.sun_color.rgb, pow(max(dot(rd, sun), 0.0), 60.0) * 0.6);
+		behind = mix(deep * 0.8, sky_in, window);
+	} else if (t_terrain < 1e29 && t_terrain <= t_water + 1.0 && kind != 4u) {
+		// Caustics: the sun's light focused by the ripples onto the ground under water, fading with depth.
+		vec3 gp = o + rd * t_terrain;
+		float d_m = (top_y - gp.y) * vs;
+		if (d_m > 0.0 && sun_up > 0.0) {
+			vec2 cw = (vec2(pc.cam.xz) + gp.xz) * vs;
+			float c1 = 1.0 - abs(vnoise(cw * 2.6 + vec2(time * 0.35, time * 0.21)) * 2.0 - 1.0);
+			float c2 = 1.0 - abs(vnoise(cw * 3.4 - vec2(time * 0.27, -time * 0.31) + 7.0) * 2.0 - 1.0);
+			float caustic = pow(c1 * c2, 6.0) * 2.5;
+			float fade = exp(-d_m * 0.35) * (1.0 - exp(-d_m * 4.0)) / (1.0 + t_terrain * vs / 30.0);
+			behind += behind * caustic * sun_up * fade;
+		}
+	}
 	vec3 refr = behind * absorb + deep * (1.0 - absorb);
 	vec3 color;
 	if (under) {
 		color = refr;
 	} else {
-		vec3 sun = normalize(pc.sun_dir.xyz);
 		float cosv = max(dot(N, -rd), 0.0);
 		float fres = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
 		vec3 refl = reflect(rd, N);
@@ -506,7 +550,14 @@ void main() {
 		color = mix(behind, vec3(0.0, 0.3, 1.0), 0.5);
 	}
 	imageStore(out_color, px, vec4(color, 1.0));
-	if (!under) {
+	// Under water where the march saw sky (depth 0, which the composite drops for Godot's sky): the
+	// point where the ray leaves the water gets the depth, so the water's colour stays (section 14).
+	bool under_sky = under && dz <= 1e-6;
+	if (under_sky) {
+		rel = ((o + rd * max(t_water, 1.0)) - pc.cam_frac.xyz) * vs;
+		N = exits_top ? vec3(0.0, -1.0, 0.0) : -rd;
+	}
+	if (!under || under_sky) {
 		vec4 clip = proj * vec4(rot * rel, 1.0);
 		vec3 cam_now = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
 		vec3 cam_prev = scene_mat3x4(scene.prev_data.inv_view_matrix)[3].xyz;

@@ -99,6 +99,7 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 	}
 	wet_entries_.clear();
 	clear_all_ = true;
+	surf_cache_.clear();
 	far_.assign(vox::WATER_FAR_TABLE, FarEntry());
 	far_stamp_.assign(vox::WATER_FAR_TABLE, 0u);
 	far_wtx_.assign(vox::WATER_FAR_TABLE, 0);
@@ -258,8 +259,20 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 		}
 	}
 	run([this, cx, cz]() { sim_->set_focus(cx, cz); });
+	surf_frame_++;
 	if (poll()) {
 		pack(cx >> 6, cz >> 6, upload_cap);
+		// The columns surface_between was asked about lately are read again before the next tick, so
+		// while it runs they answer with this tick's water (bodies, swimming).
+		for (auto it = surf_cache_.begin(); it != surf_cache_.end();) {
+			if (surf_frame_ - it->second.used > 120) {
+				it = surf_cache_.erase(it);
+				continue;
+			}
+			const int32_t ccx = int32_t(uint32_t(it->first >> 32)), ccz = int32_t(uint32_t(it->first));
+			it->second.n = sim_->column_spans_c(ccx, ccz, it->second.sp);
+			++it;
+		}
 		const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 		if (now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
 			last_tick_usec_ = now;
@@ -671,35 +684,39 @@ int64_t VoxelWater::get_bucket_units() const {
 
 float VoxelWater::surface_at(Vector3 feet, float height) {
 	const double vs = vox::VOXEL_SIZE_M;
-	const int32_t x = int32_t(std::floor(feet.x / vs)), z = int32_t(std::floor(feet.z / vs));
+	// Water from below the feet (half a voxel: standing on its floor) up past them, under the head.
+	return surface_between(feet.x, feet.z, feet.y - 0.5 * vs, feet.y + height);
+}
+
+float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi_m) {
+	const double vs = vox::VOXEL_SIZE_M;
+	const int32_t x = int32_t(std::floor(x_m / vs)), z = int32_t(std::floor(z_m / vs));
 	const int C = sim_->column_vox();
 	const int32_t cx = x >= 0 ? x / C : -((-x + C - 1) / C), cz = z >= 0 ? z / C : -((-z + C - 1) / C);
-	const double f = feet.y / vs, h = (feet.y + height) / vs;
-	// The generated sea (simulated or not): from its bed up to the level, over the feet. The sea is a
-	// function, so this needs no tick to be finished.
+	const double f = lo_m / vs, h = hi_m / vs;
+	// The generated sea (simulated or not): from its bed up to the level. The sea is a function, so
+	// this needs no tick to be finished.
 	float sea = NAN;
 	int32_t surf = 0;
 	const int32_t L = sim_->sea_level();
-	if (L != INT32_MIN && f < L && sim_->sea_column(cx, cz, &surf) && f >= surf - 2) {
+	if (L != INT32_MIN && f < L && sim_->sea_column(cx, cz, &surf) && f >= surf - 2.5) {
 		sea = float(L * vs);
 	}
-	if (busy_.load()) {
-		const float last = (cx == surf_cx_ && cz == surf_cz_) ? surf_last_ : NAN;
-		return std::isnan(last) ? sea : (std::isnan(sea) ? last : std::max(last, sea));
+	// The column's spans: read between ticks, kept per column for while a tick runs (bodies and the
+	// player ask every frame; a flood's tick runs a third of the time).
+	const uint64_t key = (uint64_t(uint32_t(cx)) << 32) | uint32_t(cz);
+	SurfCol &col = surf_cache_[key];  // asked while a tick runs: read at the next gap (frame)
+	col.used = surf_frame_;
+	if (!busy_.load()) {
+		col.n = sim_->column_spans_c(cx, cz, col.sp);
 	}
-	vox::WaterSpan sp[vox::WATER_SPANS];
-	const int n = sim_->column_spans_c(cx, cz, sp);
 	float best = sea;
-	for (int k = 0; k < n; ++k) {
-		// Water from below the feet (a little: standing on its floor) up past them, under the head.
-		if (sp[k].bottom <= h && sp[k].top() >= f - 0.5) {
-			const float top = float(sp[k].top() * vs);
+	for (int k = 0; k < col.n; ++k) {
+		if (col.sp[k].bottom <= h && col.sp[k].top() >= f) {
+			const float top = float(col.sp[k].top() * vs);
 			best = std::isnan(best) ? top : std::max(best, top);
 		}
 	}
-	surf_cx_ = cx;
-	surf_cz_ = cz;
-	surf_last_ = best;
 	return best;
 }
 

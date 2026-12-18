@@ -83,6 +83,16 @@ public:
 	// The renderer's copy (thread-safe).
 	void snapshot(std::vector<ObjectView> &out) const;
 
+	// Water (Docs/WaterPlan.md section 14): the highest water top (metres) in the column over (x, z)
+	// reaching into [lo, hi] metres, NAN for none (main thread). Empty: no water. Each update samples
+	// every live body's bounds on a 3 x 3 grid and pushes it up by the water it displaces (at those
+	// points, so it rights itself or tips), slows it in the water, and wakes one the water reaches.
+	using WaterSurface = std::function<float(double x, double z, double lo, double hi)>;
+	void set_water(WaterSurface w) { water_ = std::move(w); }
+	// kg/m^3 of new bodies (2,000: rock and earth; under 1,000 floats). Water is 1,000.
+	void set_density(float d) { density_ = d; }
+	float density() const { return density_; }
+
 	struct Stats {
 		int bodies = 0;          // every piece (building, waiting, live)
 		int live = 0;            // in the Jolt world
@@ -96,6 +106,8 @@ public:
 		uint64_t evicted_total = 0;   // over the cap: written back where they were (not lost)
 		uint32_t settled_voxels_last = 0;
 		double settle_ms_last = 0;    // worker ms of the last voxelization
+		int in_water = 0;             // live bodies partly under water (last update)
+		double water_ms_last = 0;     // buoyancy's main-thread ms
 	};
 	Stats stats() const;
 	void set_max_bodies(int n) { max_bodies_ = n; }
@@ -115,6 +127,9 @@ private:
 		uint64_t order = 0;       // arrival order (the oldest go first over the cap)
 		int asleep = 0;           // frames asleep in a row
 		bool settling = false;    // a voxelization is on a worker
+		float density = 2000.f;   // kg/m^3 it was made with
+		float wet = 0.f;          // the share of it under water at the last update
+		float wet_slept = 0.f;    // ... when it was last seen asleep (the water moving wakes it)
 	};
 	PhysicsWorld &world_;
 	std::unique_ptr<JobPool> pool_;
@@ -128,6 +143,9 @@ private:
 	uint32_t next_id_ = 1;
 	uint64_t next_order_ = 0;
 	int max_bodies_ = 32;
+	WaterSurface water_;
+	float density_ = 2000.0f;
+	void buoyancy(float dt);
 	Stats stats_;
 
 	void remove(Entry &e);

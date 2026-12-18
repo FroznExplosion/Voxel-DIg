@@ -30,7 +30,7 @@ Branch `p5-water`.
   the sea plane to the last ring; 0.02-0.08 ms), swimming in `PlayerCharacter`. **Sea level 180 m**
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
   (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
-  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 87, `water_ring_probe` 11,
+  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 87, `water_ring_probe` 14,
   `water_bench_probe` 10, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 16, `--flood` 8.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
 - **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.44 with the sea pass, quiet
@@ -46,11 +46,14 @@ Branch `p5-water`.
 - **Water past 100 m (2026-12-18, WaterPlan section 13):** wet tiles the near table does not draw are
   drawn from per-tile summaries out to 410 m (a third water buffer, binding 7).
 
+- **Under water and buoyancy (2026-12-18, WaterPlan section 14):** the surface from below, depth
+  light, caustics; bodies float or sink by density (rock sinks, slowed), with drag.
+
 ## Start here: after the P5 gate
 
 The build order (WaterPlan section 4) is done. What is left, as the user wants it:
-- Bodies floating (buoyancy), underwater fog and light (now a tint), the bucket drawn. (Waterfalls
-  and foam: done, section 11; left there: spray, sheets arcing from the lip, lingering and shore foam.)
+- The bucket drawn; splashes and currents carrying bodies; per-material density. (Done: waterfalls and
+  foam, section 11; under water and buoyancy, section 14.)
 - Water past the 100 m table: done (section 13); left: past 410 m, coarse rims hiding small pits.
 - The sea: waves; a channel cut off from the sea stays sea (sources); sea deeper than 51 m is never
   simulated.
