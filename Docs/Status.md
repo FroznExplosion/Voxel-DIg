@@ -3,6 +3,33 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-18: Waterfalls and foam (water poured over a drop is drawn falling)
+
+Details: [WaterPlan.md](WaterPlan.md) section 11.
+
+- **Waterfalls:** where water pours over a drop (a breach over the platform's edge, a stream off a
+  ledge, a flood down steps), a sheet is drawn against the edge from the water below up to the top
+  of the water pouring in: clear water streaked white with air, the streaks running down. Before,
+  the pipes moved the water straight to the foot of the drop and the rock between was dry.
+- **Foam** where water lands (6 a metre of fall) and where it runs fast (over 1.5 m/s), blended
+  between columns; the ripples and the foam **drift with the water** (a two-phase flow map from each
+  column's surface velocity: the pipes' net flux for finite water, 1 m/s downstream for streams).
+- How: a **motion word** per column (falls in over which edges, how high, the sheet's thickness,
+  foam, velocity), packed with the tile from the spans and the pipes' outflows; the column pool's
+  slots are 3 uints a column (3 MB, the same slot counts). Calm water's word is 0.
+- **Cost** (quiet, RTX 3070 Ti, uncapped): `--flood` 0 of 23,459 frames over 20 ms (mean 1.68 ms,
+  p99 2.02, max 5.38); water pass 0.46 ms mean, 2.2 max (was 0.32 / 0.98) with up to 1,437 falling
+  columns at the dam's foot; uploads 335 MB in 40 s (was 205). `--water` pond 0.076 / 0.105 / 0.019
+  ms (above, grazing, away; was 0.063 / 0.091 / 0.017). `--fly` 1.42 ms (baseline 1.44). The worker's
+  bench is unchanged (an A/B with the new bookkeeping off read the same).
+- Probes: `water_probe` 87 (new a column size: finite water off a 2 m ledge falls into the column
+  below as high as the drop, with foam; the water below runs away from the ledge; calm water has no
+  motion word; a stream off the ledge falls and runs on), `--flood` 8 (new: water falling in at the
+  dam's foot at 2 s: 71 columns, 2.8 m), `--water` 14, `water_ring_probe` 10, `water_bench_probe` 9.
+  Pictures: shots/flood_falls.png, flood_falls_up.png (close-ups after the timed 40 s).
+- Not yet: sheets arcing out from the lip, spray and mist, foam that lingers after the water calms,
+  shore foam, foam on the sea.
+
 ## 2026-12-17: Water step 5, the P5 gate (a dam breach floods down a mountain; finite water with momentum)
 
 Details: [WaterPlan.md](WaterPlan.md) section 10.

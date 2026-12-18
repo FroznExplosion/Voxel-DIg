@@ -223,9 +223,15 @@ public:
 	void tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const;
 	// Every tile holding water (any order): its coordinates and version.
 	void for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz, uint32_t version)> &fn) const;
-	// The tile's spans packed for the GPU (water_pack_span), n*n*WATER_SPANS uints, column (lx, lz) at
-	// (lz * n + lx) * WATER_SPANS. False when the tile has no water.
+	// The tile packed for the GPU (gpu_layout.h, water cols): its spans (water_pack_span), n*n*WATER_SPANS
+	// uints, column (lx, lz) at (lz * n + lx) * WATER_SPANS, then n*n motion words (motion_word) at
+	// n*n*WATER_SPANS + lz * n + lx. False when the tile has no water.
 	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out) const;
+	// The motion word of column (cx, cz) as the GPU reads it (gpu_layout.h; WaterPlan section 11): water
+	// falling into it over its edges (the pipes' outflow, or fed water, from a neighbour whose water
+	// rests over a drop above this column's), the fall's height and the sheet's thickness, foam, and its
+	// top span's surface velocity. 0: still, nothing falling.
+	uint32_t motion_word(int32_t cx, int32_t cz) const;
 	int columns_per_tile() const { return n_; }
 	// The pipes' state of span slot k of column (cx, cz): outflows (voxels a tick) and fraction.
 	bool flow_state(int32_t cx, int32_t cz, int k, float q[4], uint8_t &frac) const;
@@ -255,6 +261,8 @@ private:
 		std::vector<FlowRec> flow;      // n*n*WATER_SPANS beside spans, empty until water moves by the pipes
 		std::vector<uint32_t> fn_tick;  // n*n*2: this tick's pipe nodes of a column (stamp, index)
 		std::vector<int32_t> fn;
+		Tile *nb[4] = { nullptr, nullptr, nullptr, nullptr };  // the tiles beside it, once found (tiles stay)
+		uint32_t nb_bumped[4] = { 0, 0, 0, 0 };  // pack_epoch_ when bump() last bumped that neighbour
 		uint32_t wet = 0;               // columns holding a span
 		uint32_t version = 1;           // bumped on every change (uploads compare it)
 	};
@@ -277,6 +285,7 @@ private:
 	std::unordered_set<uint64_t> wet_tiles_;  // tiles with wet > 0
 	std::vector<Col> next_, cur_;
 	uint32_t wake_stamp_ = 1;
+	mutable uint32_t pack_epoch_ = 1;  // bumped by every pack_tile: a neighbour is bumped once between packs
 	uint32_t tick_ = 1;
 	uint32_t visit_stamp_ = 1;
 	int32_t focus_[2] = { 0, 0 };
@@ -361,6 +370,11 @@ private:
 	bool has_sea(const Col &c) const;
 	void wake(const Col &c);
 	void wake_around(const Col &c);
+	// Its tile must be packed again, and the tile beside it when it is on the edge (a neighbour's motion
+	// word reads it).
+	void bump(const Col &c);
+	// The motion word of local column i of tile t (motion_word).
+	uint32_t motion(const Tile &t, int i) const;
 	void mark_changed(const Col &c);
 	int span_count(const Col &c) const;
 	WaterSpan *span_at_bottom(const Col &c, int32_t bottom);

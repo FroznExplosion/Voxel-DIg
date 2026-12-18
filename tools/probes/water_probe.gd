@@ -17,6 +17,10 @@ extends "res://tools/probes/probe.gd"
 ##     (sea sources) and only the sea next to it is made, not the whole sea; water poured into the sea
 ##     is absorbed (counted); a dug sea bed fills down to its new floor; ground built up out of the sea
 ##     holds no water; the raycast, a bucket and swimming find the sea where it was never simulated;
+##   - section 11, waterfalls and foam (the motion words the renderer draws from): finite water
+##     pouring off a 2 m ledge marks the column below as falling in over that edge, as high as the
+##     drop, with foam, and the water below runs away from the ledge; a stream from a spring on the
+##     ledge does the same; calm water has no motion word;
 ##   - ticks on the worker: start_tick returns at once, commands given meanwhile are queued, and the
 ##     result is the same water as ticking here.
 ##     godot --headless --path . --script res://tools/probes/water_probe.gd
@@ -328,6 +332,73 @@ func _sea(c: int) -> void:
 	w.ground_sea(0, 0, Vector2i.ZERO, Vector2i.ZERO)
 
 
+## The motion word of column (cx, cz): {mask, h, quarters, land, foam, vx, vz}.
+func _motion(cx: int, cz: int) -> Dictionary:
+	var m := w.debug_motion(Vector2i(cx, cz))
+	var sx := (m >> 20) & 63
+	var sz := (m >> 26) & 63
+	return {mask = m & 15, h = (m >> 4) & 255, quarters = ((m >> 12) & 3) + 1, land = (m >> 14) & 1,
+			foam = (m >> 16) & 15, vx = (sx - 64 if sx >= 32 else sx) * 0.25, vz = (sz - 64 if sz >= 32 else sz) * 0.25, raw = m}
+
+
+func _ledge() -> void:
+	# A rock ledge 2 m high (x in [-64, 0), z in [0, 64)), walled behind and at its sides; the floor
+	# at 0 below it, open toward +x.
+	w.ground_reset(0)
+	w.ground_box(Vector3i(-64, 0, 0), Vector3i(0, 40, 64), true)
+	w.ground_box(Vector3i(-72, 0, -8), Vector3i(0, 80, 0), true)
+	w.ground_box(Vector3i(-72, 0, 64), Vector3i(0, 80, 72), true)
+	w.ground_box(Vector3i(-72, 0, -8), Vector3i(-64, 80, 72), true)
+
+
+func _falls(c: int) -> void:
+	var cm := c * 5
+	var mid := 32 / c
+	_ledge()
+	w.create(c, 20000)
+	vol_err = 0
+	w.add_finite(Vector3i(-64, 40, 0), Vector3i(64, 20, 64))  # 1 m of water on the ledge
+	var fell := 0
+	var h_max := 0
+	var foam_max := 0
+	var vx_max := 0.0
+	var wrong := 0  # a fall marked on a column not at the foot of the ledge
+	for i in 60:
+		_tick_checked()
+		var m := _motion(0, mid)
+		if (m.mask & 2) != 0:  # falling in over its -x edge, from the ledge
+			fell += 1
+			h_max = maxi(h_max, m.h)
+			foam_max = maxi(foam_max, m.foam)
+		for cx in range(1, 12):
+			var d := _motion(cx, mid)
+			vx_max = maxf(vx_max, d.vx)
+			wrong += 1 if d.mask != 0 else 0
+	note("%d cm: falls: the foot of the ledge falling in %d of 60 ticks, highest %d voxels, foam %d; water below up to %.2f m/s away; %d marks elsewhere" % [
+			cm, fell, h_max, foam_max, vx_max, wrong])
+	# The ledge is 40 voxels over the floor: the sheet reaches from the water below to the water above.
+	check("%d cm: water pouring off a ledge falls into the column below it, as high as the drop, with foam" % cm,
+			fell > 0 and h_max >= 38 and foam_max > 0 and wrong == 0, "%d ticks, %d voxels, foam %d, %d marks elsewhere" % [fell, h_max, foam_max, wrong])
+	check("%d cm: the water below runs away from the ledge" % cm, vx_max >= 0.5, "%.2f m/s" % vx_max)
+	_settle(3000)
+	var moving := 0
+	for s in _spans(-64, -64, 640, 128):
+		moving += 1 if _motion(s.cx, s.cz).raw != 0 else 0
+	check("%d cm: calm water has no motion word" % cm, moving == 0 and vol_err == 0, "%d columns moving, volume error %d" % [moving, vol_err])
+	# A spring on the ledge: its stream pours over the edge to the floor.
+	_ledge()
+	w.create(c, 20000)
+	w.add_source(-8, 32, 44)
+	var t := _settle(3000)
+	var m := _motion(0, mid)
+	var below := _motion(2, mid)
+	note("%d cm: a stream off the ledge: calm after %d ticks; foot %s, beyond %s" % [cm, t, m, below])
+	check("%d cm: a stream off a ledge falls into the column below it and runs on" % cm,
+			t > 0 and (m.mask & 2) != 0 and m.h >= 38 and below.vx > 0.5, "mask %d, %d voxels, %.2f m/s beyond" % [m.mask, m.h, below.vx])
+	w.remove_source(-8, 32)
+	_settle(3000)
+
+
 func _worker(c: int) -> void:
 	# The same spill ticked here and on the worker (with a command given while a tick runs) must end equal.
 	var hashes := []
@@ -365,6 +436,7 @@ func _run() -> void:
 		_mix(c)
 		_scoop(c)
 		_sea(c)
+		_falls(c)
 		_worker(c)
 	var st: Dictionary = w.get_stats()
 	note("columns refused for want of a third span (last run): %d" % st.overflow_refused)

@@ -441,5 +441,68 @@ pour beside a pit against 35%. A flood leaves a 5 cm film on every column it cro
 columns stay active while those films run and dry (a flood costs the worker ~35 ms a tick for its
 first minute). A body of water in a passage under a ceiling has no pressure: it fills what the
 level reaches and no higher.
-- Not yet: the 10 cm budget is the bench's own (the game is 20 cm); waterfalls drawn falling; a flood
+- Not yet: the 10 cm budget is the bench's own (the game is 20 cm); waterfalls drawn falling (done:
+  section 11); a flood
   past the 100,000 nearest columns waits (its far front stops until nearer water calms).
+
+
+## 11. Waterfalls and foam (2026-12-18)
+
+`core/water` (`motion_word`, the third uint a column in `pack_tile`, `bump`), `core/gpu_layout.h` (the
+pool's slots are n x n x 3 uints: 3 MB), VoxelWater (`debug_motion`; the water's box covers the sheets),
+`shaders/voxel_water.glsl` (sheets, foam, ripples that drift). Probes: `water_probe` 87 (4 new a
+column size), `--flood` 8 (1 new, and two close-ups after the timed part).
+
+**What was wrong:** water poured over a drop had no water in between. The pipes move finite water
+from a run straight into the neighbour's run at its floor (section 10), and fed water appears at the
+foot of a drop the same way, so a breach over a 3 m edge was drawn as a pool up top and a pool below
+with dry rock between. Flowing water scrolled its ripples one fixed way, and finite water never
+scrolled.
+
+**The motion word** (a uint a column, packed with the tile on the main thread between ticks, from
+the spans and the pipes' outflows of the column and its four neighbours):
+- **Falling in:** a neighbour's water rests above this column's water with a step under it (its
+  bottom over the top of the column's highest span below it) and pours this way: finite water with
+  an outflow toward this column of at least 0.02 voxel a tick, or fed water (a stream, a spring, not
+  the sea) onto flowing water here. Bits 0-3 mark the edges, 4-11 the height from the landing span's
+  top to the top of the water pouring in (the highest of them, up to 255 voxels), 12-13 the sheet's
+  thickness (a quarter of a column for a trickle, a whole column for 4 voxels a tick or more; fed
+  water by its depth), 14 which span it lands on.
+- **Surface velocity** of the top span (bits 20-31, 0.25 m/s steps, up to 8 m/s): for finite water
+  the net flux across the column's x and z edges (its own outflows and the neighbours' toward it),
+  over the depth but at least 3 voxels (a film's flux over a drop would read as tens of m/s); fed
+  flowing water 1 m/s toward weaker neighbours and drops; still water 0. A 1 m pond pouring off a
+  2 m ledge runs at 2-6 m/s below it (a dam break's 2 sqrt(g h) is about 6).
+- **Foam** (bits 16-19): 6 a metre of fall plus 3 per m/s over 1.5 m/s, up to 15.
+- Calm water's word is 0. A tile is packed again when its motion words change: `mark_changed`
+  bumps the tiles beside an edge column too (a neighbour's word reads it, at most once between packs
+  through cached neighbour pointers), and the pipes' write-back bumps a tile whose outflows changed
+  by 1/8 voxel a tick with no depth change.
+
+**Drawing:**
+- **Sheets:** in a column with water falling in, the walk tests a thin box against each marked edge,
+  from the landing span's top up the fall's height. Its face is streaked (value noise stretched down
+  the fall, drifting down at 3.5 m/s), clear water with white streaks of air, whiter the further it
+  fell. Seen through, it is tinted by its own thickness only.
+- **Foam and ripples drift with the water:** the four nearest motion words are blended at the hit (a
+  bilinear weight over column centres; dry columns left out). The ripples and the foam pattern are
+  sampled twice, half a period (1.2 s) apart, each moved by the velocity over its own phase and
+  restarting while the other carries the look (a flow map), so they never stretch. Fast water
+  ripples harder. Foam is a clumped noise thresholded by the foam amount, lit as a rough white
+  surface by the sun and the sky.
+- The sheets and the top foam live only in simulated water (the sea plane has none).
+
+**Cost** (quiet machine, RTX 3070 Ti, uncapped): the `--flood` pass 0 of 23,459 frames over 20 ms
+(mean 1.68 ms, p99 2.02, max 5.38; step 5: 1.54 / 1.91 / 5.33); the water pass 0.46 ms mean, 2.2 max
+(0.32 / 0.98), with sheets at up to 1,437 columns at the dam's foot; uploads 335 MB in 40 s (205: a
+slot is 3 KB at 20 cm, not 2, and outflow-only changes repack). `--water`: the pond 0.076 ms from
+above, 0.105 grazing, 0.019 away (0.063 / 0.091 / 0.017). `--fly` frame mean 1.42 ms (baseline 1.44).
+Packing a tile costs the main thread a neighbour read per column (inside `frame`'s 0.004 ms when calm).
+The worker: `water_bench_probe` at 20 cm, a breach 18.3 ms a tick mean (worst 29.8), a pond spill 8.6;
+the same build with the new tile bumps switched off read 19.2 ms, so the difference from step 5's
+16.3 ms is the machine from run to run, not the bumps. Fronts and volumes are unchanged to the metre.
+
+**Not yet:** a sheet hugs the edge (no arc out from the lip); spray, mist and splash particles;
+foam that lingers and drifts after the water calms (it is the current state only); foam at shores
+and on the sea; sheets for water falling in the air (a bucket poured from height is still a block
+dropping 20 cm a tick).

@@ -257,8 +257,32 @@ void WaterSim::mark_changed(const Col &c) {
 		c.t->changed[c.i] = tick_;
 		st_.changed_last++;
 	}
-	c.t->version++;
+	bump(c);
 	wake_around(c);
+}
+
+void WaterSim::bump(const Col &c) {
+	c.t->version++;
+	const int lx = c.i % n_, lz = c.i / n_;
+	if (lx > 0 && lx < n_ - 1 && lz > 0 && lz < n_ - 1) {
+		return;
+	}
+	Tile &t = *c.t;
+	for (int d = 0; d < 4; ++d) {
+		const int nx = lx + DX[d], nz = lz + DZ[d];
+		if ((nx >= 0 && nx < n_ && nz >= 0 && nz < n_) || t.nb_bumped[d] == pack_epoch_) {
+			continue;
+		}
+		if (!t.nb[d]) {
+			auto it = tiles_.find(key(t.tx + DX[d], t.tz + DZ[d]));
+			if (it == tiles_.end()) {
+				continue;  // no tile there: nothing drawn to update
+			}
+			t.nb[d] = it->second.get();
+		}
+		t.nb[d]->version++;
+		t.nb_bumped[d] = pack_epoch_;
+	}
 }
 
 int WaterSim::span_count(const Col &c) const {
@@ -1930,8 +1954,14 @@ void WaterSim::flow() {
 		}
 		if (FlowRec *r = flow_rec(a.c, s, moving || frac != 0)) {
 			r->frac = frac;
+			bool seen = false;  // the motion words see the outflow in steps of 1/8 voxel a tick
 			for (int k = 0; k < 4; ++k) {
-				r->q[k] = moving ? a.out[k] * float(fsub_) : 0.f;
+				const float q = moving ? a.out[k] * float(fsub_) : 0.f;
+				seen |= int(r->q[k] * 8.f) != int(q * 8.f) || ((r->q[k] > 0.f) != (q > 0.f));
+				r->q[k] = q;
+			}
+			if (seen && !changed) {
+				bump(a.c);
 			}
 		}
 		st_.flow_moving_last += moving ? 1 : 0;
@@ -2243,11 +2273,135 @@ bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out) const {
 	if (!t || t->wet == 0 || t->spans.empty()) {
 		return false;
 	}
-	const size_t n = size_t(n_) * size_t(n_) * WATER_SPANS;
+	pack_epoch_++;
+	const size_t cols = size_t(n_) * size_t(n_);
+	const size_t n = cols * WATER_SPANS;
 	for (size_t k = 0; k < n; ++k) {
 		out[k] = water_pack_span(t->spans[k]);
 	}
+	for (size_t i = 0; i < cols; ++i) {
+		out[n + i] = t->spans[i * WATER_SPANS].depth > 0 || t->spans[i * WATER_SPANS + 1].depth > 0 ? motion(*t, int(i)) : 0u;
+	}
 	return true;
+}
+
+uint32_t WaterSim::motion_word(int32_t cx, int32_t cz) const {
+	const int32_t tx = floor_div(cx, n_), tz = floor_div(cz, n_);
+	const Tile *t = tile_c(tx, tz);
+	if (!t || t->spans.empty()) {
+		return 0u;
+	}
+	return motion(*t, int((cz - tz * n_) * n_ + (cx - tx * n_)));
+}
+
+uint32_t WaterSim::motion(const Tile &t, int i) const {
+	const WaterSpan *rs = &t.spans[size_t(i) * WATER_SPANS];
+	const FlowRec *rf = t.flow.empty() ? nullptr : &t.flow[size_t(i) * WATER_SPANS];
+	int top = -1;
+	for (int k = 0; k < WATER_SPANS; ++k) {
+		if (rs[k].depth > 0 && (top < 0 || rs[k].bottom > rs[top].bottom)) {
+			top = k;
+		}
+	}
+	if (top < 0) {
+		return 0u;
+	}
+	const WaterSpan &ts = rs[top];
+	const int lx = i % n_, lz = i / n_;
+	const int fed_max = R_ + 1;  // a source's strength
+	uint32_t mask = 0;
+	int H = 0, land = 0, quarters = 0;
+	float in[4] = { 0.f, 0.f, 0.f, 0.f };  // inflow over each edge to the top span (voxels a tick)
+	float grad[2] = { 0.f, 0.f };          // fed water: toward weaker neighbours and drops
+	const bool fed_top = ts.kind == WATER_FLOWING;
+	const int my_str = ts.kind == WATER_FLOWING ? ts.aux : 0;
+	for (int e = 0; e < 4; ++e) {
+		int nx = lx + DX[e], nz = lz + DZ[e];
+		const Tile *nt = &t;
+		if (nx < 0 || nx >= n_ || nz < 0 || nz >= n_) {
+			nt = tile_c(t.tx + DX[e], t.tz + DZ[e]);
+			nx -= DX[e] * n_;
+			nz -= DZ[e] * n_;
+		}
+		if (!nt || nt->spans.empty()) {
+			continue;
+		}
+		const size_t ni = size_t(nz * n_ + nx);
+		const WaterSpan *ns = &nt->spans[ni * WATER_SPANS];
+		const FlowRec *nf = nt->flow.empty() ? nullptr : &nt->flow[ni * WATER_SPANS];
+		for (int j = 0; j < WATER_SPANS; ++j) {
+			const WaterSpan &g = ns[j];
+			if (g.depth == 0) {
+				continue;
+			}
+			const float pour = (g.kind == WATER_FINITE && nf) ? nf[j].q[e ^ 1] : 0.f;
+			if (g.top() > ts.bottom) {
+				in[e] += pour;
+			}
+			if (fed_top && (g.kind == WATER_FLOWING || (g.kind == WATER_SOURCE && g.aux != WATER_AUX_SEA))) {
+				const int s = g.kind == WATER_SOURCE ? fed_max : g.aux;
+				const float w = g.bottom < ts.bottom ? 2.f : float(my_str - s);  // a drop draws hardest
+				grad[0] += w * float(DX[e]);
+				grad[1] += w * float(DZ[e]);
+			}
+			// Falling in: water resting above this column's over a step, pouring this way.
+			int k = -1;
+			for (int kk = 0; kk < WATER_SPANS; ++kk) {
+				if (rs[kk].depth > 0 && rs[kk].top() < g.bottom && (k < 0 || rs[kk].top() > rs[k].top())) {
+					k = kk;
+				}
+			}
+			if (k < 0) {
+				continue;
+			}
+			int qt = 0;
+			if (g.kind == WATER_FINITE) {
+				if (pour < 0.02f) {
+					continue;
+				}
+				qt = pour < 0.25f ? 1 : (pour < 1.f ? 2 : (pour < 4.f ? 3 : 4));
+			} else if (rs[k].kind == WATER_FLOWING && (g.kind == WATER_FLOWING || (g.kind == WATER_SOURCE && g.aux != WATER_AUX_SEA))) {
+				qt = std::clamp(int(g.depth), 1, 4);
+			} else {
+				continue;
+			}
+			mask |= 1u << e;
+			const int h = g.top() - rs[k].top();
+			if (h > H) {
+				H = h;
+				land = k;
+			}
+			quarters = std::max(quarters, qt);
+		}
+	}
+	// The top span's surface velocity (m/s).
+	float v[2] = { 0.f, 0.f };
+	if (ts.kind == WATER_FINITE) {
+		const FlowRec *r = rf ? &rf[top] : nullptr;
+		const float o[4] = { r ? r->q[0] : 0.f, r ? r->q[1] : 0.f, r ? r->q[2] : 0.f, r ? r->q[3] : 0.f };
+		// Flux across the column's two x edges toward +x, averaged; then z. Voxels of depth a tick.
+		const float fx = 0.5f * ((o[0] - in[0]) + (in[1] - o[1]));
+		const float fz = 0.5f * ((o[2] - in[2]) + (in[3] - o[3]));
+		// Over at least 3 voxels of depth: a film's flux over a drop would read as tens of m/s.
+		const float k = float(C_) / std::max(3.f, float(ts.depth)) * float(VOXEL_SIZE_M) / std::max(cfg_.flow_tick_s, 1e-3f);
+		v[0] = fx * k;
+		v[1] = fz * k;
+	} else if (fed_top) {
+		const float len = std::sqrt(grad[0] * grad[0] + grad[1] * grad[1]);
+		if (len > 1e-3f) {
+			v[0] = grad[0] / len;  // 1 m/s along the stream
+			v[1] = grad[1] / len;
+		}
+	}
+	const float speed = std::sqrt(v[0] * v[0] + v[1] * v[1]);
+	const float foam = float(H) * float(VOXEL_SIZE_M) * 6.f + std::max(0.f, speed - 1.5f) * 3.f;
+	const uint32_t f = uint32_t(std::clamp(int(foam + 0.5f), 0, 15));
+	auto q6 = [](float m) { return uint32_t(std::clamp(int(std::lround(m * 4.f)), -32, 31)) & 63u; };
+	uint32_t w = mask | (uint32_t(std::min(H, 255)) << 4) | (f << 16) | (q6(v[0]) << 20) | (q6(v[1]) << 26);
+	if (mask) {
+		w |= (uint32_t(std::max(quarters, 1) - 1) << 12) | (uint32_t(land) << 14);
+	}
+	return w;
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -30,17 +30,21 @@ Branch `p5-water`.
   the sea plane to the last ring; 0.02-0.08 ms), swimming in `PlayerCharacter`. **Sea level 180 m**
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
   (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
-  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 75, `water_ring_probe` 10,
-  `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 14, `--flood` 7.
+  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 87, `water_ring_probe` 10,
+  `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 14, `--flood` 8.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
 - **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.44 with the sea pass, quiet
   rerun 2026-12-17), march 0.69 ms.
 
+- **Waterfalls and foam (2026-12-18, WaterPlan section 11):** a motion word per column (falls,
+  foam, surface velocity) packed with each tile; the water pass draws falling sheets, foam and
+  drifting ripples. `debug_motion(column)` reads a word. The column pool's slots are 3 uints a column.
+
 ## Start here: after the P5 gate
 
 The build order (WaterPlan section 4) is done. What is left, as the user wants it:
-- Waterfalls drawn falling, bodies floating (buoyancy), underwater fog and light (now a tint), the
-  bucket drawn, foam.
+- Bodies floating (buoyancy), underwater fog and light (now a tint), the bucket drawn. (Waterfalls
+  and foam: done, section 11; left there: spray, sheets arcing from the lip, lingering and shore foam.)
 - Water past the 100 m table (frozen water outside the region): the per-tile top summary (3.4).
 - The sea: waves; a channel cut off from the sea stays sea (sources); sea deeper than 51 m is never
   simulated.
@@ -54,7 +58,7 @@ What the water gives the next steps:
 - `VoxelWater.frame(camera, cap)` once a frame does everything (wake, poll, pack, tick); between ticks
   (`poll()` true) the sim may be read and commanded directly; `raycast`, `scoop`, `pour_units`,
   `surface_at` are for the main thread (`surface_at` and the sea also while a tick runs).
-- GPU layout: `core/gpu_layout.h`, "Water" (the table + box, the pool), mirrored in
+- GPU layout: `core/gpu_layout.h`, "Water" (the table + box, the pool of spans and motion words), mirrored in
   `shaders/voxel_water.glsl`: change both together. The sea's push constants: `sea` (level, seed,
   rings, flags) after the rings' 112 bytes.
 - `get_stats()` carries `ground_waits_last`, `drop_searches_last`, `sea_filled`, `ops_woken`,
