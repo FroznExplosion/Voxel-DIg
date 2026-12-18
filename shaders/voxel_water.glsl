@@ -22,8 +22,16 @@
 //   tiles[64 * 64] uvec4 {tx, tz, flags (bit 0: water, bits 8-31: pool slot), column_vox}, entry
 //         (tx & 63) + 64 * (tz & 63): a window of 205 m around the camera (the simulation region);
 //         then tiles[4096], tiles[4097]: the box of all drawn water (level-0 voxels, lo.xyz, hi.xyz);
-//   cols: n * n * 2 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
-//         each bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none.
+//   cols: n * n * 3 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
+//         each bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none. Then at n * n * 2 + lz * n + lx
+//         the column's motion word: bits 0-3 water falls in over its +x, -x, +z, -z edge, 4-11 the fall's
+//         height over the landing span's top (voxels), 12-13 the sheet's thickness - 1 (quarters of a
+//         column), 14 the landing span, 16-19 foam, 20-25 / 26-31 surface velocity x / z (signed, 0.25 m/s).
+//
+// Waterfalls and foam (WaterPlan section 11): where water pours over a drop into a column, a sheet is
+// drawn against that edge from the landing water up to the top of the water pouring in, streaked and
+// white with air. Foam (the motion word's, blended between columns) whitens the top where water lands
+// or runs fast; the top's ripples drift with the surface velocity (two phases, so they never stretch).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -65,13 +73,9 @@ int floor_div(int a, int b) {
 	return a >= 0 ? a / b : -((-a + b - 1) / b);
 }
 
-// The water box of span `s` in column `col` (absolute column coords), camera-relative level-0 voxels.
-// Returns the entry t (or a large value) and the entry face's axis.
-float span_hit(vec3 o, vec3 inv_d, vec3 d, ivec2 col, int C, uint s, out int axis, out float t_exit) {
-	int bottom = int(s << 12) >> 12;  // sign-extend bits 0-19
-	int depth = int((s >> 20u) & 0x3FFu);
-	vec3 lo = vec3(float(col.x * C - pc.cam.x), float(bottom - pc.cam.y), float(col.y * C - pc.cam.z));
-	vec3 hi = lo + vec3(float(C), float(depth), float(C));
+// A box (camera-relative level-0 voxels) along the ray: the entry t (or a large value), the entry
+// face's axis and the exit t.
+float box_hit(vec3 o, vec3 inv_d, vec3 lo, vec3 hi, out int axis, out float t_exit) {
 	vec3 t0 = (lo - o) * inv_d;
 	vec3 t1 = (hi - o) * inv_d;
 	vec3 tn = min(t0, t1);
@@ -80,6 +84,57 @@ float span_hit(vec3 o, vec3 inv_d, vec3 d, ivec2 col, int C, uint s, out int axi
 	t_exit = min(min(tf.x, tf.y), tf.z);
 	axis = (tn.x >= tn.y && tn.x >= tn.z) ? 0 : ((tn.y >= tn.z) ? 1 : 2);
 	return enter <= t_exit ? enter : 1e30;
+}
+
+// The water box of span `s` in column `col` (absolute column coords), camera-relative level-0 voxels.
+float span_hit(vec3 o, vec3 inv_d, ivec2 col, int C, uint s, out int axis, out float t_exit) {
+	int bottom = int(s << 12) >> 12;  // sign-extend bits 0-19
+	int depth = int((s >> 20u) & 0x3FFu);
+	vec3 lo = vec3(float(col.x * C - pc.cam.x), float(bottom - pc.cam.y), float(col.y * C - pc.cam.z));
+	vec3 hi = lo + vec3(float(C), float(depth), float(C));
+	return box_hit(o, inv_d, lo, hi, axis, t_exit);
+}
+
+// Column `col`'s spans and motion word in the pool; false where no water is drawn.
+bool column_at(ivec2 col, int C, out uint base, out uint motion) {
+	int n = 64 / C;
+	ivec2 tile = ivec2(floor_div(col.x, n), floor_div(col.y, n));
+	uvec4 h = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
+	base = 0u;
+	motion = 0u;
+	if (int(h.x) != tile.x || int(h.y) != tile.y || (h.z & 1u) == 0u || int(h.w) != C) {
+		return false;
+	}
+	ivec2 l = col - tile * n;
+	uint slot = (h.z >> 8u) * uint(n * n * 3);
+	base = slot + uint(l.y * n + l.x) * 2u;
+	motion = cols[slot + uint(n * n * 2) + uint(l.y * n + l.x)];
+	return (cols[base] | cols[base + 1u]) != 0u;
+}
+
+float hash12(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// The top's ripple slopes at world xz (metres), drifted by `off`.
+vec2 ripple(vec2 w, float time) {
+	float nx = 0.045 * sin(w.x * 2.3 + time * 1.3) + 0.025 * sin((w.x + w.y) * 5.9 + time * 2.1);
+	float nz = 0.045 * cos(w.y * 2.6 + time * 1.1) + 0.025 * cos((w.x - w.y) * 4.8 - time * 1.7);
+	return vec2(nx, nz);
+}
+
+// Foam's pattern at world xz (metres): bubbles in clumps, 0..1.
+float foam_pattern(vec2 w) {
+	return 0.65 * vnoise(w * 7.0) + 0.35 * vnoise(w * 19.0 + 3.1);
 }
 
 // Is the plane point p (camera-relative level-0 voxels) generated sea, as the ring drawing it sees the
@@ -182,7 +237,8 @@ void main() {
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint base = (h.z >> 8u) * uint(n * n * 2) + uint(l.y * n + l.x) * 2u;
+		uint slot = (h.z >> 8u) * uint(n * n * 3);
+		uint base = slot + uint(l.y * n + l.x) * 2u;
 		float best = 1e30;
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = cols[base + k];
@@ -191,12 +247,46 @@ void main() {
 			}
 			int ax;
 			float te;
-			float tn = span_hit(o, inv_d, rd, col, C, s, ax, te);
+			float tn = span_hit(o, inv_d, col, C, s, ax, te);
 			if (te > 0.0 && tn < best) {
 				best = tn;
 				axis = ax;
 				t_out = te;
 				kind = (s >> 30u) & 3u;
+			}
+		}
+		// Water falling in over the column's edges: a sheet against each, from the landing span's top
+		// up the fall's height.
+		uint mo = cols[slot + uint(n * n * 2) + uint(l.y * n + l.x)];
+		uint land = cols[base + ((mo >> 14u) & 1u)];
+		if ((mo & 15u) != 0u && land != 0u) {
+			int top = (int(land << 12) >> 12) + int((land >> 20u) & 0x3FFu);
+			float th = float(max(C * int(((mo >> 12u) & 3u) + 1u) / 4, 1));
+			vec3 lo = vec3(float(col.x * C - pc.cam.x), float(top - pc.cam.y), float(col.y * C - pc.cam.z));
+			vec3 hi = lo + vec3(float(C), float((mo >> 4u) & 255u), float(C));
+			for (int e = 0; e < 4; e++) {
+				if ((mo & (1u << uint(e))) == 0u) {
+					continue;
+				}
+				vec3 a = lo, b = hi;
+				if (e == 0) {
+					a.x = hi.x - th;
+				} else if (e == 1) {
+					b.x = lo.x + th;
+				} else if (e == 2) {
+					a.z = hi.z - th;
+				} else {
+					b.z = lo.z + th;
+				}
+				int ax;
+				float te;
+				float tn = box_hit(o, inv_d, a, b, ax, te);
+				if (te > 0.0 && tn < best) {
+					best = tn;
+					axis = ax;
+					t_out = te;
+					kind = 4u;  // a falling sheet
+				}
 			}
 		}
 		if (best < 1e29 && best < t_end) {
@@ -241,19 +331,69 @@ void main() {
 	vec3 wpos = (vec3(pc.cam.xyz) + p) * vs;
 	float time = pc.sun_dir.w;
 
-	// Animated normals on top faces (flowing water scrolls); sides stay flat.
+	// The motion words around the hit, blended between column centres (simulated water only): foam
+	// 0..1 and the surface velocity (m/s).
+	float foam = 0.0;
+	vec2 vel = vec2(0.0);
+	float fall_h = 0.0;
+	if ((pc.sea.w & 1) != 0 && (kind != 2u || t_hit != t_surf)) {
+		vec2 u = (vec2(pc.cam.xz) + p.xz) / float(C) - 0.5;
+		ivec2 c0 = ivec2(floor(u));
+		vec2 f = u - vec2(c0);
+		float wsum = 0.0;
+		for (int j = 0; j < 4; j++) {
+			ivec2 cc = c0 + ivec2(j & 1, j >> 1);
+			uint b, m;
+			if (!column_at(cc, C, b, m)) {
+				continue;
+			}
+			float w = ((j & 1) != 0 ? f.x : 1.0 - f.x) * ((j >> 1) != 0 ? f.y : 1.0 - f.y) + 1e-4;
+			wsum += w;
+			foam += w * float((m >> 16u) & 15u) / 15.0;
+			vel += w * vec2(float(int(m << 6u) >> 26), float(int(m) >> 26)) * 0.25;
+		}
+		if (wsum > 0.0) {
+			foam /= wsum;
+			vel /= wsum;
+		}
+		uint b, m;
+		column_at(q + ivec2(floor((p.xz - face.xz * 0.01 + r) / float(C))), C, b, m);  // inside the box hit
+		fall_h = float((m >> 4u) & 255u) * vs;
+	}
+	float speed = length(vel);
+	// Ripples and foam drift with the water: two phases half a period apart, each restarting while the
+	// other carries the look, so the pattern never stretches.
+	const float PERIOD = 1.2;
+	float ph0 = fract(time / PERIOD);
+	float ph1 = fract(time / PERIOD + 0.5);
+	float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+	vec2 off0 = vel * ph0 * PERIOD;
+	vec2 off1 = vel * ph1 * PERIOD + vec2(0.37, 0.71);
+
+	// Animated normals on top faces; a falling sheet is streaked; other sides stay flat.
 	vec3 N = face;
+	float sheet_air = 0.0;
 	if (face.y > 0.5) {
-		float flow = kind == 3u ? 2.5 : 0.0;
 		// Ripples fade with distance (a pixel far away covers many of them: they would shimmer).
 		float fade = 1.0 / (1.0 + length(rel) / 40.0);
-		float nx = 0.045 * sin(wpos.x * 2.3 + time * 1.3 + flow * time) + 0.025 * sin((wpos.x + wpos.z) * 5.9 + time * 2.1);
-		float nz = 0.045 * cos(wpos.z * 2.6 + time * 1.1 + flow * time) + 0.025 * cos((wpos.x - wpos.z) * 4.8 - time * 1.7);
-		N = normalize(vec3(nx * fade, 1.0, nz * fade));
+		float rough = 1.0 + min(speed, 4.0) * 0.35;
+		vec2 sl = mix(ripple(wpos.xz - off1, time), ripple(wpos.xz - off0, time), w0) * rough;
+		N = normalize(vec3(sl.x * fade, 1.0, sl.y * fade));
+	}
+	if (kind == 4u && face.y < 0.5) {
+		// Streaks running down the sheet: across it the edge's horizontal coordinate, down it the
+		// height drifting at the speed of a fall.
+		float across = face.x != 0.0 ? wpos.z : wpos.x;
+		float down = wpos.y + time * 3.5;
+		float st = 0.6 * vnoise(vec2(across * 14.0, down * 1.2)) + 0.4 * vnoise(vec2(across * 31.0, down * 2.7 + 5.0));
+		vec3 tang = face.x != 0.0 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+		N = normalize(face + tang * (st - 0.5) * 0.8);
+		// Clear water with white streaks of air, whiter the further it has fallen.
+		sheet_air = clamp(smoothstep(0.45, 0.8, st) * 0.85 + fall_h * 0.04 - 0.05, 0.0, 0.9);
 	}
 
 	vec3 behind = imageLoad(out_color, px).rgb;
-	float thick = max(t_end - t_hit, 0.0) * vs;  // metres of water along the ray
+	float thick = max((kind == 4u ? min(t_out, t_end) : t_end) - t_hit, 0.0) * vs;  // metres of water along the ray
 	vec3 absorb = exp(-thick * vec3(0.95, 0.32, 0.22));
 	vec3 deep = vec3(0.012, 0.05, 0.06) + pc.sky_color.rgb * 0.06;
 	vec3 refr = behind * absorb + deep * (1.0 - absorb);
@@ -268,6 +408,14 @@ void main() {
 		vec3 sky = mix(pc.sky_color.rgb * 1.25 + vec3(0.12), pc.sky_color.rgb * 1.6, clamp(refl.y, 0.0, 1.0));
 		float glint = pow(max(dot(refl, sun), 0.0), 400.0) * (face.y > 0.5 ? 5.0 : 1.0);
 		color = mix(refr, sky, fres) + pc.sun_color.rgb * glint;
+		// Foam and air: white, lit by the sun and the sky like a rough surface.
+		vec3 white = 0.85 * (pc.sun_color.rgb * max(dot(N, sun), 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04));
+		float froth = 0.0;
+		if (face.y > 0.5 && foam > 0.01) {
+			float fp = mix(foam_pattern(wpos.xz - off1), foam_pattern(wpos.xz - off0), w0);
+			froth = clamp((fp - (1.0 - foam)) * 3.0, 0.0, 1.0) * min(foam * 4.0, 1.0);
+		}
+		color = mix(color, white, max(froth * 0.9, sheet_air * 0.85));
 		// Fog as the march does (voxel_rings_march.glsl): the water surface at its own distance.
 		if ((scene.data.flags & 16u) != 0u) {
 			vec3 cam_now = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;

@@ -46,6 +46,9 @@ public:
 	int get_flow_substeps() const;
 	// Debug: the pipes' outflows (+x, -x, +z, -z: voxels a tick) and fraction of a span slot.
 	PackedFloat32Array debug_flow(Vector2i column, int slot) const;
+	// Debug: column's motion word as the GPU reads it (gpu_layout.h, water cols): falls in, their
+	// height, foam, surface velocity. -1 while a tick runs.
+	int64_t debug_motion(Vector2i column) const;
 	// One volume unit (a column one voxel deep) in cubic metres.
 	double get_unit_m3() const;
 

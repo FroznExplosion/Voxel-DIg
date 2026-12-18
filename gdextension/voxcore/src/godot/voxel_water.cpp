@@ -45,6 +45,7 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_flow_substeps", "n"), &VoxelWater::set_flow_substeps);
 	ClassDB::bind_method(D_METHOD("get_flow_substeps"), &VoxelWater::get_flow_substeps);
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
+	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
 }
 
 VoxelWater::VoxelWater() {
@@ -128,6 +129,10 @@ PackedFloat32Array VoxelWater::debug_flow(Vector2i column, int slot) const {
 		out.push_back(frac);
 	}
 	return out;
+}
+
+int64_t VoxelWater::debug_motion(Vector2i column) const {
+	return busy_.load() ? -1 : int64_t(sim_->motion_word(column.x, column.y));
 }
 
 int VoxelWater::get_flow_substeps() const {
@@ -243,7 +248,8 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 
 void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	const int n = sim_->columns_per_tile();
-	const size_t uints = size_t(n) * size_t(n) * vox::WATER_SPANS;
+	const size_t spans = size_t(n) * size_t(n) * vox::WATER_SPANS;
+	const size_t uints = spans + size_t(n) * size_t(n);  // the spans, then the motion words
 	const uint32_t C = uint32_t(sim_->column_vox());
 	constexpr int32_t E = int32_t(vox::WATER_TABLE_EDGE), HALF = E / 2;
 	auto entry = [](int32_t tx, int32_t tz) { return uint32_t(tx & (E - 1)) + uint32_t(E) * uint32_t(tz & (E - 1)); };
@@ -325,11 +331,17 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		sim_->pack_tile(w.tx, w.tz, u.cols.data());
 		t.ylo = INT32_MAX;
 		t.yhi = INT32_MIN;
-		for (const uint32_t sp : u.cols) {
+		for (size_t k = 0; k < spans; ++k) {
+			const uint32_t sp = u.cols[k];
 			if (sp != 0) {
 				const int32_t b = int32_t(sp << 12) >> 12;  // water_pack_span: bits 0-19 signed
+				const int32_t top = b + int32_t((sp >> 20) & 0x3FFu);
 				t.ylo = std::min(t.ylo, b);
-				t.yhi = std::max(t.yhi, b + int32_t((sp >> 20) & 0x3FFu));
+				t.yhi = std::max(t.yhi, top);
+				const uint32_t m = u.cols[spans + k / vox::WATER_SPANS];  // a sheet falling onto it
+				if ((m & 15u) != 0u && ((m >> 14) & 1u) == k % vox::WATER_SPANS) {
+					t.yhi = std::max(t.yhi, top + int32_t((m >> 4) & 255u));
+				}
 			}
 		}
 		bytes += uints * 4;
