@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace godot {
@@ -116,6 +117,9 @@ public:
 	// top of the highest span in its column that reaches the body; NAN when none. While a worker tick
 	// runs, the last answer for the same column.
 	float surface_at(Vector3 feet, float height);
+	// C++ (bodies): the highest water top (metres) of a span in the column over (x, z) that reaches into
+	// [lo, hi] metres; NAN when none. Main thread; while a tick runs, the column's last reading.
+	float surface_between(double x, double z, double lo, double hi);
 	// PROBES: take the queued uploads as the renderer would: {uploads, bytes, slots_with_water,
 	// far_uploads, far_bytes, far_tiles}.
 	Dictionary debug_take_uploads();
@@ -200,8 +204,13 @@ private:
 	uint64_t upload_bytes_last_ = 0, upload_bytes_total_ = 0, uploads_total_ = 0;
 	double frame_ms_last_ = 0.0;
 	uint64_t ops_woken_ = 0;
-	int32_t surf_cx_ = INT32_MIN, surf_cz_ = INT32_MIN;
-	float surf_last_ = 0.0f;
+	struct SurfCol {
+		vox::WaterSpan sp[vox::WATER_SPANS];
+		int n = 0;
+		uint32_t used = 0;  // surf_frame_ when last asked about (dropped 120 frames later)
+	};
+	std::unordered_map<uint64_t, SurfCol> surf_cache_;  // surface_between's columns, read between ticks
+	uint32_t surf_frame_ = 0;
 };
 
 } // namespace godot

@@ -592,3 +592,45 @@ grazing). The `--flood` gate unchanged (no far tiles there): 0 of 23,744 frames 
 
 **Not yet:** the far rings draw the terrain coarser (40-80 cm voxels past 80 m), so water in a small pit
 can be hidden by a coarse rim or show a coarse edge; water past 410 m; motion (foam, falls) far away.
+
+
+## 14. Under water, and bodies in water (2026-12-18)
+
+`shaders/voxel_water.glsl` (the surface from below, the water's light, caustics, depth under water
+where the march saw sky), `core/bodies` (buoyancy, drag, density), VoxelPhysics (`set_body_density`,
+the water given to the bodies), VoxelWater (`surface_between`, columns kept between ticks). Probes:
+`water_ring_probe` 14 (3 new), `--water` 16 (a new picture: looking up from the pond's floor).
+
+**Under water** (the camera in a span or the sea):
+- A ray going up leaves the water at its surface: water is counted only to there, and the surface is
+  seen from below: the sky inside Snell's window (48.6 degrees from straight up; its edge wobbles with
+  ripples, the sun shows in it), the water's own light outside it (total internal reflection).
+- The water's light (what it scatters, the colour far things fade to) is lit by the sun and the sky
+  and dims with the camera's depth (red first). Seen from above the same light is used.
+- **Caustics:** the ground under water gets moving bright lines (two ridged noises multiplied), by
+  the sun's height, fading with the ground's depth under the surface and with distance; from above
+  and from below.
+- Found on the way: under water, wherever the march saw sky (depth 0) the composite put Godot's sky
+  back over the water's colour (it drops depth-0 pixels), so the view up and sideways out of a pond
+  showed the plain sky. The water pass now writes the depth of the point where the ray leaves the
+  water there.
+- Cost: unchanged within the noise (`--water`: the pond 0.080 ms from above, 0.110 grazing).
+
+**Bodies in water:** each update, a live body's bounds are sampled on a 3 x 3 grid for the water's
+surface (`surface_between`); each ninth is pushed up by the weight of the water it displaces (its
+share of the body's voxel volume, under the surface), at the middle of its wet part, so a slab tips
+and a block rights itself. Drag: 1/2 rho Cd A v^2 (A the bounds' face along the motion, Cd 1),
+solved implicitly, plus a little linear drag and spin damping, all by the share under water. A body
+asleep is woken only when the water around it changes (by a tenth), so a piece resting on a lake's
+floor still sleeps and is written back. Bodies are rock and earth (2,000 kg/m^3): they sink, slowed;
+`VoxelPhysics.set_body_density` makes lighter ones (under 1,000 floats). There are no materials with
+their own density yet.
+- `water_ring_probe`: a 1.4 x 0.4 x 0.4 m arm of rock cut loose 1 m over a 2 m pool enters at 4.4 m/s
+  and crosses the water at 3.9 m/s on average (free fall: 6.1), then rests on the floor; the same arm
+  at 500 kg/m^3 floats at rest with the surface between its bottom and top (~60% under).
+- **The water surface for many columns:** `surface_between` keeps each column it is asked about and
+  `frame` reads them all again between ticks, so while a tick runs (a third of the time in a flood)
+  they answer with the last tick's water instead of none (swimming used one column only).
+
+**Not yet:** splashes and waves from bodies (a body does not move the water; the water does not
+carry it sideways: no current); materials with their own density; god rays.

@@ -11,6 +11,8 @@ extends "res://tools/probes/probe.gd"
 ##   - far water (section 13): with the camera 150 m away the pit's tile is a far summary, near again
 ##     when it comes back; calm, nothing more is sent;
 ##   - swimming (step 3): in a 2 m pool the player floats chest deep, moves slower, swims up;
+##   - bodies in water (section 14): a rock arm cut loose over the pool sinks slower than it falls and
+##     rests on the floor; the same arm at 500 kg/m^3 floats, the surface between its bottom and top;
 ##   - the main thread's part of `frame` is small.
 ##     godot --headless --path . --script res://tools/probes/water_ring_probe.gd
 
@@ -112,6 +114,99 @@ func _swim(rock: int) -> void:
 		phys.player_step(1.0 / 60.0, Vector3.ZERO, true)
 		high = maxf(high, phys.get_player_position().y)
 	check("jump held swims up", high > rest + 0.15, "%.2f m up" % (high - rest))
+	await _bodies(phys, rock, q, fy)
+
+
+## The lowest and highest y of a body's box (corners rotated): Vector2(low, high).
+func _span_y(b: Dictionary) -> Vector2:
+	var size: Vector3 = Vector3(b.size) * 0.05
+	var rot: Quaternion = b.rotation
+	var lo := INF
+	var hi := -INF
+	for k in 8:
+		var c := Vector3(size.x if k & 1 else 0.0, size.y if k & 2 else 0.0, size.z if k & 4 else 0.0)
+		var y: float = (b.position + rot * c).y
+		lo = minf(lo, y)
+		hi = maxf(hi, y)
+	return Vector2(lo, hi)
+
+
+func _bframe(phys: VoxelPhysics, focus: Vector3) -> void:
+	rings.update(cam, 8.0, 64 << 20)
+	phys.update(focus, false, 4.0)
+	phys.step_bodies(1.0 / 60.0)
+	frame_ms.append(water.frame(cam, 256 << 10))
+	await process_frame
+
+
+## Section 14: an arm of rock cut loose over the pool falls in. Rock (2,000 kg/m^3) sinks, slowed, and
+## rests on the floor; the same arm at 500 kg/m^3 floats, the surface between its bottom and top.
+func _drop_arm(phys: VoxelPhysics, rock: int, q: Vector3, fy: float, z0: float, density: float) -> Dictionary:
+	phys.set_body_density(density)
+	var focus := Vector3(q.x + 1.6, fy + 2.0, q.z + 1.6)
+	# A pillar from the floor at the pool's -x side, and an arm over the water 1 m above the surface.
+	rings.edit_box(Vector3(q.x + 0.3, fy, q.z + z0), Vector3(q.x + 0.7, fy + 3.4, q.z + z0 + 0.4), 1, rock)
+	rings.edit_box(Vector3(q.x + 0.7, fy + 3.0, q.z + z0), Vector3(q.x + 2.3, fy + 3.4, q.z + z0 + 0.4), 1, rock)
+	for i in 40:
+		await _bframe(phys, focus)
+	var before := phys.get_bodies().size()
+	rings.edit_box(Vector3(q.x + 0.7, fy + 2.9, q.z + z0 - 0.1), Vector3(q.x + 0.9, fy + 3.5, q.z + z0 + 0.5), 0, 0)
+	var track := []  # [frame, low y]
+	var id := -1
+	var wet_max := 0
+	for f in 900:  # 15 s
+		await _bframe(phys, focus)
+		wet_max = maxi(wet_max, int(phys.get_body_stats().get("in_water", 0)))
+		var bs: Array = phys.get_bodies()
+		if id < 0 and bs.size() > before:
+			for b in bs:
+				id = maxi(id, int(b.id))  # the newest
+		for b in bs:
+			if b.id == id:
+				var yy := _span_y(b)
+				track.append([f, yy.x, yy.y])
+	return {track = track, wet = wet_max}
+
+
+func _bodies(phys: VoxelPhysics, rock: int, q: Vector3, fy: float) -> void:
+	rings.islands_enabled = true
+	phys.write_back = false
+	var surface := fy + 2.0
+	var r := await _drop_arm(phys, rock, q, fy, 1.4, 2000.0)
+	var tr: Array = r.track
+	if not check("a rock arm cut loose over the pool becomes a body and falls in", tr.size() > 60 and int(r.wet) >= 1,
+			"%d frames tracked, %d bodies in water" % [tr.size(), r.wet]):
+		return
+	# Through the water: from its bottom touching the surface to resting, against free fall's 2 m in 0.64 s.
+	var t_in := -1
+	var t_floor := -1
+	for e in tr:
+		if t_in < 0 and e[1] < surface:
+			t_in = e[0]
+		if t_in >= 0 and t_floor < 0 and e[1] < fy + 0.15:
+			t_floor = e[0]
+	var last: Array = tr[-1]
+	note("rock arm: in the water at frame %d, on the floor at %d (%.2f s through 2 m of water); rests %.2f..%.2f m (floor %.2f, surface %.2f)" % [
+			t_in, t_floor, (t_floor - t_in) / 60.0, last[1], last[2], fy, surface])
+	# It enters at 4.4 m/s (a 1 m drop): falling freely it would cross 2 m in 0.33 s (6.1 m/s on average).
+	# Half its weight borne and the drag of a slab falling flat (terminal ~2.8 m/s, reached over ~1.6 m):
+	# well under free fall, under 4.5 m/s on average.
+	var secs := (t_floor - t_in) / 60.0
+	check("rock sinks through the water slowed by it (under 4.5 m/s; free fall 6.1), and rests on the floor",
+			t_in >= 0 and t_floor > t_in and 2.0 / secs < 4.5 and absf(last[1] - fy) < 0.2,
+			"%.2f s through 2 m (%.2f m/s), lowest %.2f m over the floor" % [secs, 2.0 / secs, last[1] - fy])
+	r = await _drop_arm(phys, rock, q, fy, 0.4, 500.0)
+	tr = r.track
+	phys.set_body_density(2000.0)
+	if tr.size() < 120:
+		check("a light arm (500 kg/m^3) floats", false, "%d frames tracked" % tr.size())
+		return
+	last = tr[-1]
+	var early: Array = tr[tr.size() - 61]
+	note("light arm: rests %.2f..%.2f m (surface %.2f), a second before %.2f..%.2f" % [last[1], last[2], surface, early[1], early[2]])
+	check("a light arm (500 kg/m^3) floats: the surface between its bottom and top, at rest",
+			last[1] < surface and last[2] > surface and last[1] > fy + 0.3 and absf(last[1] - early[1]) < 0.05,
+			"bottom %.2f, top %.2f, surface %.2f; moved %.3f m in the last second" % [last[1], last[2], surface, absf(last[1] - early[1])])
 
 
 func _pframe(phys: VoxelPhysics) -> void:

@@ -3,6 +3,23 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-18: Under water, and bodies in water
+
+Details: [WaterPlan.md](WaterPlan.md) section 14.
+
+- **Under water:** the surface from below (the sky in Snell's window, the water's own light outside
+  it), light that dims with depth, caustics on the ground under water (from above too). Fixed: the
+  composite put the sky back over the water wherever the march saw sky, so looking up or out from
+  under water showed the plain sky.
+- **Bodies in water:** buoyancy sampled over each body (3 x 3), quadratic drag, spin damping; rock
+  (2,000 kg/m^3) sinks slowed and rests on the floor, a light body (`set_body_density(500)`) floats.
+  A body asleep wakes only when the water around it changes.
+- `VoxelWater.surface_between` (bodies, swimming) keeps the columns asked about and reads them again
+  between ticks.
+- Probes: `water_ring_probe` 14 (rock arm through a 2 m pool at 3.9 m/s, free fall 6.1; a light arm
+  floats), `body_probe` 11, `--water` 16 (new picture shots/water_under_up_20cm.png), `--flood` 8.
+- Not yet: splashes, currents carrying bodies, per-material density.
+
 ## 2026-12-18: Water past 100 m (frozen water is drawn out to 410 m)
 
 Details: [WaterPlan.md](WaterPlan.md) section 13.

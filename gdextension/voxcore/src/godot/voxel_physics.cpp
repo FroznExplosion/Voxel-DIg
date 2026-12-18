@@ -34,6 +34,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_box_order", "order"), &VoxelPhysics::set_box_order);
 	ClassDB::bind_method(D_METHOD("step_bodies", "delta"), &VoxelPhysics::step_bodies);
 	ClassDB::bind_method(D_METHOD("set_max_bodies", "n"), &VoxelPhysics::set_max_bodies);
+	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
 	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
 	ClassDB::bind_method(D_METHOD("get_write_back"), &VoxelPhysics::get_write_back);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "write_back"), "set_write_back", "get_write_back");
@@ -161,6 +162,12 @@ bool VoxelPhysics::land_or_wait(vox::RingSet::Detached &d, int waited) {
 	return true;
 }
 
+void VoxelPhysics::set_body_density(float d) {
+	if (bodies_) {
+		bodies_->set_density(d);
+	}
+}
+
 void VoxelPhysics::set_max_bodies(int n) {
 	if (bodies_) {
 		bodies_->set_max_bodies(n);
@@ -232,6 +239,13 @@ void VoxelPhysics::step_bodies(float delta) {
 		if (rings.is_valid() && write_back_) {
 			write = [rings](const std::vector<vox::EditOp> &ops) { return rings->add_ops_raw(ops); };
 		}
+		// Buoyancy (WaterPlan section 14): the water layer's surface, read on this thread.
+		VoxelWater *water = water_.is_valid() ? water_.ptr() : nullptr;
+		if (water) {
+			bodies_->set_water([water](double x, double z, double lo, double hi) { return water->surface_between(x, z, lo, hi); });
+		} else {
+			bodies_->set_water(vox::BodySet::WaterSurface());
+		}
 		bodies_->update(*terrain_, delta, write);
 	}
 }
@@ -257,6 +271,8 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["settled_total"] = int64_t(s.settled_total);
 	d["settled_voxels_last"] = int64_t(s.settled_voxels_last);
 	d["settle_ms_last"] = s.settle_ms_last;
+	d["in_water"] = s.in_water;
+	d["water_ms_last"] = s.water_ms_last;
 	return d;
 }
 

@@ -21,7 +21,10 @@
 namespace vox {
 
 namespace {
-constexpr float BODY_DENSITY = 2000.0f;    // kg/m^3: rock and earth
+constexpr float WATER_DENSITY = 1000.0f;   // kg/m^3
+constexpr float WATER_DRAG = 0.5f;         // 1/s: velocity lost in water, at full immersion (slow drift)
+constexpr float WATER_CD = 1.0f;           // drag coefficient of a voxel piece (a blunt block)
+constexpr float WATER_SPIN_DRAG = 2.0f;    // 1/s: spin lost
 constexpr float BODY_CONVEX_RADIUS = 0.01f;
 constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a body
 constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
@@ -298,6 +301,7 @@ void BodySet::add(RingSet::Detached &&d) {
 		}
 	}
 	Entry e;
+	e.density = density_;
 	e.id = next_id_++;
 	e.order = next_order_++;
 	e.grid = g;
@@ -315,7 +319,8 @@ void BodySet::add(RingSet::Detached &&d) {
 	// The collision shape on a worker: greedy boxes per 64^3 tile of the grid.
 	const uint32_t id = e.id;
 	std::shared_ptr<const BodyGrid> grid = g;
-	pool_->push(0, [this, id, grid]() {
+	const float density = density_;
+	pool_->push(0, [this, id, grid, density]() {
 		const auto t0 = Clock::now();
 		const float vs = VOXEL_SIZE_M;
 		std::vector<VoxBox> boxes;
@@ -354,7 +359,7 @@ void BodySet::add(RingSet::Detached &&d) {
 		s->boxes = int(halves.size());
 		auto box = [&](size_t i) {
 			JPH::BoxShape *b = new JPH::BoxShape(halves[i], BODY_CONVEX_RADIUS);
-			b->SetDensity(BODY_DENSITY);
+			b->SetDensity(density);
 			return b;
 		};
 		if (halves.size() == 1) {
@@ -396,6 +401,79 @@ void BodySet::remove(Entry &e) {
 		bi.DestroyBody(id);
 		e.state = Entry::WAITING;
 	}
+}
+
+void BodySet::buoyancy(float dt) {
+	stats_.in_water = 0;
+	if (!water_) {
+		return;
+	}
+	const auto t0 = Clock::now();
+	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+	const float g = -world_.impl().system.GetGravity().GetY();
+	const float vs = VOXEL_SIZE_M;
+	dt = std::clamp(dt, 0.0f, 1.0f / 30.0f);
+	for (Entry &e : entries_) {
+		if (e.state != Entry::LIVE) {
+			continue;
+		}
+		const JPH::BodyID id(e.body);
+		// The water over a 3 x 3 grid of its bounds: the share of each ninth under the surface. The
+		// body's volume is spread over its bounds as if even (a slab tips, a block rights itself).
+		const double h = std::max(e.hi[1] - e.lo[1], 1e-3);
+		float frac[9];
+		float surf[9];
+		float wet = 0.f;
+		for (int j = 0; j < 9; ++j) {
+			const double x = e.lo[0] + (e.hi[0] - e.lo[0]) * (0.5 + double(j % 3)) / 3.0;
+			const double z = e.lo[2] + (e.hi[2] - e.lo[2]) * (0.5 + double(j / 3)) / 3.0;
+			const float y = water_(x, z, e.lo[1], e.hi[1]);
+			surf[j] = y;
+			frac[j] = std::isnan(y) ? 0.f : float(std::clamp((double(y) - e.lo[1]) / h, 0.0, 1.0));
+			wet += frac[j] / 9.f;
+		}
+		e.wet = wet;
+		if (wet <= 0.f) {
+			continue;
+		}
+		stats_.in_water++;
+		const bool active = bi.IsActive(id);
+		if (!active) {
+			// Asleep: wake it only when the water around it changed (rising or falling), so a piece resting
+			// on a lake's floor can still sleep and be written back.
+			if (std::fabs(wet - e.wet_slept) < 0.1f) {
+				continue;
+			}
+			bi.ActivateBody(id);
+		}
+		e.wet_slept = wet;
+		const float volume = float(e.grid ? e.grid->voxels : 0) * vs * vs * vs;
+		for (int j = 0; j < 9; ++j) {
+			if (frac[j] <= 0.f) {
+				continue;
+			}
+			// Archimedes: the weight of the water this ninth displaces, at the middle of its wet part.
+			const float up = WATER_DENSITY * g * volume * frac[j] / 9.f;
+			const double x = e.lo[0] + (e.hi[0] - e.lo[0]) * (0.5 + double(j % 3)) / 3.0;
+			const double z = e.lo[2] + (e.hi[2] - e.lo[2]) * (0.5 + double(j / 3)) / 3.0;
+			const double y = e.lo[1] + 0.5 * (std::min(double(surf[j]), e.hi[1]) - e.lo[1]);
+			bi.AddForce(id, JPH::Vec3(0.f, up, 0.f), JPH::RVec3(JPH::Real(x), JPH::Real(y), JPH::Real(z)));
+		}
+		// Drag, by how much of it is under: 1/2 rho Cd A v^2 over its mass, solved implicitly so a fast entry never overshoots; a little linear drag for slow
+		// drift; and its spin.
+		const JPH::Vec3 v = bi.GetLinearVelocity(id);
+		const float mass = std::max(e.density * volume, 1e-3f);
+		// The face it moves into: its bounds projected along the velocity (a slab falling flat drags most).
+		const float ex = float(e.hi[0] - e.lo[0]), ey = float(e.hi[1] - e.lo[1]), ez = float(e.hi[2] - e.lo[2]);
+		const float vl = std::max(v.Length(), 1e-6f);
+		const float area = (std::fabs(v.GetX()) * ey * ez + std::fabs(v.GetY()) * ex * ez + std::fabs(v.GetZ()) * ex * ey) / vl;
+		const float kq = 0.5f * WATER_DENSITY * WATER_CD * area / mass * wet;
+		const float keep = std::max(0.f, 1.f - dt * WATER_DRAG * wet) / (1.f + kq * v.Length() * dt);
+		const float keep_spin = std::max(0.f, 1.f - dt * WATER_SPIN_DRAG * wet);
+		bi.SetLinearVelocity(id, v * keep);
+		bi.SetAngularVelocity(id, bi.GetAngularVelocity(id) * keep_spin);
+	}
+	stats_.water_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
 void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &write) {
@@ -440,6 +518,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 			waiting_shapes_.erase(it);
 		}
 	}
+	buoyancy(dt);
 	// Step.
 	const auto t0 = Clock::now();
 	world_.step(std::clamp(dt, 0.0f, 1.0f / 30.0f));
