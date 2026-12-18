@@ -44,6 +44,8 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_sea_level"), &VoxelWater::get_sea_level);
 	ClassDB::bind_method(D_METHOD("set_flow_substeps", "n"), &VoxelWater::set_flow_substeps);
 	ClassDB::bind_method(D_METHOD("get_flow_substeps"), &VoxelWater::get_flow_substeps);
+	ClassDB::bind_method(D_METHOD("set_flow_threads", "n"), &VoxelWater::set_flow_threads);
+	ClassDB::bind_method(D_METHOD("get_flow_threads"), &VoxelWater::get_flow_threads);
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
 }
@@ -67,6 +69,7 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 	cfg.column_vox = column_vox;
 	cfg.budget_columns = budget_columns;
 	cfg.flow_substeps = flow_substeps_;
+	cfg.flow_threads = flow_threads_;
 	if (rings_.is_valid()) {
 		const vox::SimRegion *reg = rings_->sim_region();
 		std::shared_ptr<std::atomic<size_t>> need = ops_needed_;
@@ -109,6 +112,17 @@ void VoxelWater::attach_rings(const Ref<VoxelRings> &rings) {
 		ops_needed_->store(ops_seen_);
 		reset(sim_->column_vox(), sim_->config().budget_columns);
 	});
+}
+
+void VoxelWater::set_flow_threads(int n) {
+	run([this, n]() {
+		flow_threads_ = n;
+		sim_->set_flow_threads(n);
+	});
+}
+
+int VoxelWater::get_flow_threads() const {
+	return flow_threads_;
 }
 
 void VoxelWater::set_flow_substeps(int n) {
@@ -631,6 +645,12 @@ Dictionary VoxelWater::get_stats() const {
 	d["flow_capped_last"] = int64_t(s.flow_capped_last);
 	d["flow_fixes_last"] = int64_t(s.flow_fixes_last);
 	d["flow_ms_total"] = s.flow_ms_total;
+	d["flow_threads_last"] = int64_t(s.flow_threads_last);
+	d["flow_build_ms_total"] = s.flow_build_ms_total;
+	d["flow_sub_ms_total"] = s.flow_sub_ms_total;
+	d["flow_fix_ms_total"] = s.flow_fix_ms_total;
+	d["flow_write_ms_total"] = s.flow_write_ms_total;
+	d["films_waiting_last"] = int64_t(s.films_waiting_last);
 	d["frac_pool"] = s.frac_pool;
 	d["wet_columns"] = int64_t(wet);
 	d["fed_columns"] = int64_t(fed);

@@ -31,7 +31,7 @@ Branch `p5-water`.
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
   (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
   (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 87, `water_ring_probe` 10,
-  `water_bench_probe` 9, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 14, `--flood` 8.
+  `water_bench_probe` 10, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 14, `--flood` 8.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
 - **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.44 with the sea pass, quiet
   rerun 2026-12-17), march 0.69 ms.
@@ -39,6 +39,9 @@ Branch `p5-water`.
 - **Waterfalls and foam (2026-12-18, WaterPlan section 11):** a motion word per column (falls,
   foam, surface velocity) packed with each tile; the water pass draws falling sheets, foam and
   drifting ripples. `debug_motion(column)` reads a word. The column pool's slots are 3 uints a column.
+
+- **Cheaper pipes (2026-12-18, WaterPlan section 12):** the substeps on 4 threads (deterministic),
+  neighbour tiles kept, resting spans remembered. The flood's water tick is 25 ms (was ~44), busiest 39.
 
 ## Start here: after the P5 gate
 
@@ -48,11 +51,10 @@ The build order (WaterPlan section 4) is done. What is left, as the user wants i
 - Water past the 100 m table (frozen water outside the region): the per-tile top summary (3.4).
 - The sea: waves; a channel cut off from the sea stays sea (sources); sea deeper than 51 m is never
   simulated.
-- The pipes (WaterPlan section 10, "Consequences"): floods leave films that keep ~80,000 columns
-  active for a minute (~35 ms a tick on the worker); water in a passage under a ceiling has no
-  pressure; a flood past the 100,000 nearest columns waits. If the worker's cost matters, the pipes'
-  nodes are rebuilt every tick (seeds and lookups are half of it): keeping the graph between ticks is
-  the next saving.
+- The pipes (WaterPlan sections 10 and 12): a flood keeps ~80,000 columns active for a minute, most of
+  it water still running (25 ms a tick on the worker since section 12); water in a passage under a
+  ceiling has no pressure; a flood past the 100,000 nearest columns waits. Making the nodes is now the
+  largest part: keeping the node graph between ticks is the next saving.
 
 What the water gives the next steps:
 - `VoxelWater.frame(camera, cap)` once a frame does everything (wake, poll, pack, tick); between ticks

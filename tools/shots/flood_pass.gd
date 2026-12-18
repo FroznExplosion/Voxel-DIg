@@ -289,7 +289,7 @@ func _run() -> void:
 			# wet column: a frame with it is counted apart).
 			var st: Dictionary = water.get_stats()
 			if not bool(st.get("busy", false)):
-				samples.append([elapsed, st.active, st.processed_last, st.flow_nodes_last, st.flow_substeps_last, st.tick_ms_last])
+				samples.append([elapsed, st.active, st.processed_last, st.flow_nodes_last, st.flow_moving_last, st.films_waiting_last, st.flow_substeps_last, st.tick_ms_last])
 				next_sample += 1.0
 				readback = true
 		for at in shots.keys():
@@ -340,9 +340,14 @@ func _run() -> void:
 	var tick_mean := (float(st1.tick_ms_total) - float(st_b.tick_ms_total)) / maxf(1.0, ticks)
 	print("[flood] water: %d ticks, %.2f ms mean, busiest %.2f ms (since create); pipes %.2f ms a tick" % [
 			ticks, tick_mean, float(st1.tick_ms_max), (float(st1.flow_ms_total) - float(st_b.flow_ms_total)) / maxf(1.0, ticks)])
+	print("[flood] the tick's split (ms a tick): decide %.2f, dry %.2f, level %.2f; pipes: build %.2f, substeps %.2f, fixes %.2f, write %.2f" % [
+			(float(st1.decide_ms_total) - float(st_b.decide_ms_total)) / maxf(1.0, ticks), (float(st1.dry_ms_total) - float(st_b.dry_ms_total)) / maxf(1.0, ticks),
+			(float(st1.level_ms_total) - float(st_b.level_ms_total)) / maxf(1.0, ticks), (float(st1.flow_build_ms_total) - float(st_b.flow_build_ms_total)) / maxf(1.0, ticks),
+			(float(st1.flow_sub_ms_total) - float(st_b.flow_sub_ms_total)) / maxf(1.0, ticks), (float(st1.flow_fix_ms_total) - float(st_b.flow_fix_ms_total)) / maxf(1.0, ticks),
+			(float(st1.flow_write_ms_total) - float(st_b.flow_write_ms_total)) / maxf(1.0, ticks)])
 	for s in samples:
 		if int(s[0]) % 5 == 0 or s == samples[0]:
-			print("[flood]   t %4.1f s: %d active, %d processed, %d pipe nodes, %d substeps, tick %.2f ms" % s)
+			print("[flood]   t %4.1f s: %d active, %d processed, %d pipe nodes (%d moving), %d films waiting to dry, %d substeps, tick %.2f ms" % s)
 	var fronts := []
 	for at in [2.0, 10.0, 20.0, 40.0]:
 		fronts.append("%.0f s %.1f m" % [at, front.get(at, -1.0)])

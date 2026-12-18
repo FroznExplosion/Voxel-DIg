@@ -55,6 +55,30 @@ private:
 	std::atomic<int> running_{ 0 };
 };
 
+// A fork-join team for data-parallel loops (the water's pipes, Docs/WaterPlan.md section 12): `run`
+// splits [0, n) into chunks that the calling thread and the helpers take in turn, and returns when all
+// are done. The helpers sleep between runs and run below normal OS priority, as the pools'. Results
+// must not depend on which thread takes which chunk.
+class WorkerTeam {
+public:
+	explicit WorkerTeam(int threads);  // threads in all, the caller included (helpers: threads - 1)
+	~WorkerTeam();
+	int size() const { return int(threads_.size()) + 1; }
+	void run(size_t n, size_t chunk, const std::function<void(size_t, size_t)> &fn);
+
+private:
+	void work();
+	std::vector<std::thread> threads_;
+	std::mutex mutex_;
+	std::condition_variable start_cv_, done_cv_;
+	const std::function<void(size_t, size_t)> *fn_ = nullptr;
+	size_t n_ = 0, chunk_ = 1;
+	std::atomic<size_t> next_{ 0 };
+	int busy_ = 0;
+	uint64_t gen_ = 0;
+	bool stop_ = false;
+};
+
 struct IVec3s {
 	int32_t v[3] = { 0, 0, 0 };
 	int32_t &operator[](int i) { return v[i]; }

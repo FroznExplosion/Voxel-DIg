@@ -1,13 +1,15 @@
 extends "res://tools/probes/probe.gd"
 ## Water cost (Docs/WaterPlan.md step 1 and its A/B): columns of 10, 20 and 40 cm, on a box ground,
-## ticks run here (one thread, as the water's worker would), 100,000 columns a tick at most (the default; 10 cm: 40,000).
+## ticks run here (on this thread, as the water's worker would; the pipes' substeps on its team), 100,000 columns a tick at most (the default; 10 cm: 40,000).
 ##   - rules ns a column (all tick time / columns processed, busy runs);
 ##   - a pond spill: 10 x 10 x 1 m of water let go on flat ground, 30 s (300 ticks);
 ##   - a valley breach: a lake 30 x 30 m, 9 m deep (4 m over the valley floor), its dam removed, into a
 ##     valley 30 m wide and 100 m long, 40 s (400 ticks): busy-tick mean / p95 / worst, how far the
 ##     flood front got at 10, 20 and 40 s, how much of the lake is left; with the pipes (WaterPlan
 ##     section 10, the default) and without them (the old head rule, flow_substeps 0);
-##   - a calm tick (a settled pond, and the full lake before the breach).
+##   - a calm tick (a settled pond, and the full lake before the breach);
+##   - the pipes' substeps on the team's threads (WaterPlan section 12, 4 by default) against one: the
+##     20 cm breach ends as the same water to the hash, and how much faster the tick is.
 ## Writes the table to user://dev/water_bench.txt.
 ##     godot --headless --path . --script res://tools/probes/water_bench_probe.gd
 
@@ -103,9 +105,11 @@ func _breach(c: int, substeps: int) -> Dictionary:
 	var s0: Dictionary = w.get_stats()
 	var r := _run_ticks(400, sample)
 	var s1: Dictionary = w.get_stats()
-	r.split = "decide %.0f, apply %.0f, dry %.0f, level %.0f, ground %.0f ms" % [
+	r.split = "decide %.0f, apply %.0f, dry %.0f, level %.0f, ground %.0f ms; pipes: build %.0f, substeps %.0f, fixes %.0f, write %.0f ms" % [
 			s1.decide_ms_total - s0.decide_ms_total, s1.apply_ms_total - s0.apply_ms_total, s1.dry_ms_total - s0.dry_ms_total,
-			s1.level_ms_total - s0.level_ms_total, s1.ground_ms_total - s0.ground_ms_total]
+			s1.level_ms_total - s0.level_ms_total, s1.ground_ms_total - s0.ground_ms_total,
+			s1.flow_build_ms_total - s0.flow_build_ms_total, s1.flow_sub_ms_total - s0.flow_sub_ms_total,
+			s1.flow_fix_ms_total - s0.flow_fix_ms_total, s1.flow_write_ms_total - s0.flow_write_ms_total]
 	r.units = units
 	r.calm_full_lake = calm.mean
 	r.front_10s = front[0]
@@ -120,6 +124,8 @@ func _breach(c: int, substeps: int) -> Dictionary:
 	for k in range(0, a.size(), 6):
 		lake += a[k + 3]
 	r.lake_left = float(lake) / maxf(1.0, float(units))
+	r.hash = w.state_hash()
+	r.threads = int(s1.flow_threads_last)
 	r.vol_ok = w.count_finite() + int(w.get_stats().units_dried) + int(w.get_stats().units_displaced) + int(w.get_stats().units_absorbed) == int(w.get_stats().units_added)
 	return r
 
@@ -138,7 +144,7 @@ func _calm(c: int) -> float:
 
 func _run() -> void:
 	w = VoxelWater.new()
-	_row("water bench, %s, %d columns a tick at most (10 cm: %d), one thread" % [Time.get_datetime_string_from_system(), BUDGET, BUDGET_BY_SIZE[2]])
+	_row("water bench, %s, %d columns a tick at most (10 cm: %d), the pipes on 4 threads" % [Time.get_datetime_string_from_system(), BUDGET, BUDGET_BY_SIZE[2]])
 	var res := {}
 	for c in SIZES:
 		var cm: int = c * 5
@@ -164,6 +170,16 @@ func _run() -> void:
 		# The water's worker ticks at 10 Hz: a tick must finish inside 100 ms, nearest columns first.
 		check("%d cm: the busiest tick fits a 10 Hz worker (under 100 ms)" % cm, sp.worst < 100.0 and br.worst < 100.0,
 				"spill %.1f, breach %.1f ms" % [sp.worst, br.worst])
+	# The substeps on one thread: the same water, and the time the team saves.
+	w.set_flow_threads(1)
+	var one := _breach(4, -1)
+	w.set_flow_threads(4)
+	var team: Dictionary = res[4].br
+	_row("20 cm: breach on 1 thread: mean %.2f ms, p95 %.2f, worst %.2f; split %s" % [one.mean, one.p95, one.worst, one.split])
+	_row("20 cm: breach on %d threads: mean %.2f ms, p95 %.2f, worst %.2f (%.0f%% of one thread's mean)" % [
+			team.threads, team.mean, team.p95, team.worst, 100.0 * team.mean / maxf(0.001, one.mean)])
+	check("20 cm: the pipes on %d threads make the same water as on one" % team.threads, team.hash == one.hash and team.threads > 1,
+			"hash %d / %d, %d threads" % [team.hash, one.hash, team.threads])
 	DirAccess.make_dir_recursive_absolute("user://dev")
 	var f := FileAccess.open("user://dev/water_bench.txt", FileAccess.WRITE)
 	if f:

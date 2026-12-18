@@ -3,6 +3,29 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-18: Cheaper pipes (the flood's water tick 44 -> 25 ms)
+
+Details: [WaterPlan.md](WaterPlan.md) section 12.
+
+- **Measured first:** the flood's tick (43.9 ms at 35-40 s) was substeps 18.6 ms, decide 10.2, making
+  the nodes 8.8, write-back 3.6. ~65,000 of ~80,000 active columns are water still moving; films
+  waiting to dry are ~15,000 (not the cost the handoff guessed).
+- **The pipes' substeps run on 4 threads** (a fork-join team, 3 helpers below normal priority, used
+  from 16,384 nodes) in gather form: the same water to the hash on any number of threads
+  (`water_bench_probe` check). `VoxelWater.set_flow_threads(n)`; 1 turns it off.
+- **Neighbour tiles kept** (no hash lookup across a tile's edge) and **resting spans remembered**
+  while their tile's ground is unchanged.
+- **Now** (quiet machine): `--flood` water tick 25.1 ms mean, busiest 39.0 (was ~44 / 87 today, 35 / 58
+  on 12-17); split decide 6.8, nodes 8.9, substeps 4.5, write-back 3.0. Bench breach at 20 cm 10.3 ms
+  (was 16.3), worst 16.3 (24.5); at 10 cm 14.8 (27.8); pond spill 6.1 (8.3). Frames unchanged: 0 of
+  23,658 over 20 ms.
+- On the way: an `alignas(64)` node made Windows Defender quarantine the built DLL as
+  `Trojan:Win64/DLLHijack.MK!MTB` (a heuristic false positive on our debug build); the plain struct is not
+  flagged. Ad hoc timings taken while Unreal Editor ran (~1 core) were thrown away.
+- Probes: `water_probe` 87, `water_ring_probe` 10, `water_bench_probe` 10 (1 new), `--flood` 8,
+  `--water` 14.
+- Next if it matters: keep the node graph between ticks (making the nodes is now the largest part).
+
 ## 2026-12-18: Waterfalls and foam (water poured over a drop is drawn falling)
 
 Details: [WaterPlan.md](WaterPlan.md) section 11.

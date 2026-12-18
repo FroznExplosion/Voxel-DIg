@@ -24,6 +24,77 @@ namespace vox {
 // ---------------------------------------------------------------------------------------------
 // JobPool
 
+WorkerTeam::WorkerTeam(int threads) {
+	for (int i = 1; i < std::max(1, threads); ++i) {
+		threads_.emplace_back([this]() {
+#ifdef _WIN32
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+			uint64_t seen = 0;
+			for (;;) {
+				{
+					std::unique_lock<std::mutex> lock(mutex_);
+					start_cv_.wait(lock, [&]() { return stop_ || gen_ != seen; });
+					if (stop_) {
+						return;
+					}
+					seen = gen_;
+				}
+				work();
+				std::lock_guard<std::mutex> lock(mutex_);
+				if (--busy_ == 0) {
+					done_cv_.notify_one();
+				}
+			}
+		});
+	}
+}
+
+WorkerTeam::~WorkerTeam() {
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		stop_ = true;
+	}
+	start_cv_.notify_all();
+	for (std::thread &t : threads_) {
+		t.join();
+	}
+}
+
+void WorkerTeam::work() {
+	for (;;) {
+		const size_t b = next_.fetch_add(chunk_);
+		if (b >= n_) {
+			return;
+		}
+		(*fn_)(b, std::min(n_, b + chunk_));
+	}
+}
+
+void WorkerTeam::run(size_t n, size_t chunk, const std::function<void(size_t, size_t)> &fn) {
+	if (n == 0) {
+		return;
+	}
+	if (threads_.empty() || n <= chunk) {
+		fn(0, n);
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> lock(mutex_);
+		fn_ = &fn;
+		n_ = n;
+		chunk_ = std::max<size_t>(1, chunk);
+		next_.store(0);
+		busy_ = int(threads_.size());
+		gen_++;
+	}
+	start_cv_.notify_all();
+	work();
+	std::unique_lock<std::mutex> lock(mutex_);
+	done_cv_.wait(lock, [&]() { return busy_ == 0; });
+	fn_ = nullptr;
+}
+
 JobPool::JobPool(int threads, bool lowest) {
 	threads = std::max(1, threads);
 	for (int i = 0; i < threads; ++i) {
