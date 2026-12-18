@@ -48,6 +48,7 @@
 #include "core/occupancy.h"
 #include "core/rings.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -120,6 +121,8 @@ struct WaterConfig {
 	float flow_depth_cap_m = 3.f;        // substeps are picked for water up to this deep; deeper water
 	                                     // drives its pipes as if ~4 m deep (its waves no faster)
 	int flow_max_nodes = 400000;         // pipe nodes a tick at most (further water waits a tick)
+	int flow_threads = 4;                // the substeps' threads (the tick's own included; 1: on the tick's thread)
+	int flow_parallel_nodes = 16384;     // ... used from this many nodes (fewer are not worth waking them)
 };
 
 struct WaterStats {
@@ -162,6 +165,12 @@ struct WaterStats {
 	uint32_t flow_capped_last = 0;
 	uint32_t flow_fixes_last = 0;
 	double flow_ms_total = 0.0;
+	double flow_build_ms_total = 0.0;  // ... of it: making the nodes (seeds, the rings a wave reaches, those the substeps add)
+	double flow_sub_ms_total = 0.0;    // ... the substeps' arithmetic
+	double flow_fix_ms_total = 0.0;    // ... whole-unit transfers and their fixes
+	double flow_write_ms_total = 0.0;  // ... the write-back
+	uint32_t flow_threads_last = 0;    // threads the last tick's substeps ran on
+	uint32_t films_waiting_last = 0;   // calm films kept active only for their dry timer (last tick)
 	int64_t frac_pool = 0;         // fractions (1/256 unit) of spans that went away, until they make a unit (counted dried)
 };
 
@@ -173,6 +182,8 @@ public:
 	const WaterConfig &config() const { return cfg_; }
 	// The pipes' substeps (WaterConfig::flow_substeps; 0: off). Between ticks.
 	void set_flow_substeps(int n) { cfg_.flow_substeps = n; }
+	// The substeps' threads (WaterConfig::flow_threads; 1: none but the tick's). Between ticks.
+	void set_flow_threads(int n) { cfg_.flow_threads = n; }
 	int column_vox() const { return C_; }
 
 	// --- Commands (between ticks). Coordinates in level-0 voxels.
@@ -261,7 +272,12 @@ private:
 		std::vector<FlowRec> flow;      // n*n*WATER_SPANS beside spans, empty until water moves by the pipes
 		std::vector<uint32_t> fn_tick;  // n*n*2: this tick's pipe nodes of a column (stamp, index)
 		std::vector<int32_t> fn;
-		Tile *nb[4] = { nullptr, nullptr, nullptr, nullptr };  // the tiles beside it, once found (tiles stay)
+		// A span found resting on the ground with no ground in it (decide), per column x 2, kept while the
+		// tile's ground is unchanged (ground_epoch, bumped by ground_changed). Section 12.
+		uint32_t ground_epoch = 1;
+		struct RestOk { int32_t bottom; uint32_t epoch; };
+		std::vector<RestOk> rest_ok;
+		Tile *nb[4] = { nullptr, nullptr, nullptr, nullptr };  // the tiles beside it, once found (tiles are never freed)
 		uint32_t nb_bumped[4] = { 0, 0, 0, 0 };  // pack_epoch_ when bump() last bumped that neighbour
 		uint32_t wet = 0;               // columns holding a span
 		uint32_t version = 1;           // bumped on every change (uploads compare it)
@@ -304,20 +320,28 @@ private:
 	std::vector<Col> fill_;
 	// The pipes (flow): this tick's nodes, a node per (column, run) taking part.
 	static constexpr int32_t FN_UNRES = -2, FN_WALL = -1;
+	// The first 64 bytes hold all a substep reads of a node and its neighbours (the edge loop reads a
+	// neighbour at random: the substeps were most of a flood's tick).
 	struct FNode {
-		Col c;
-		int32_t floor, ceil;  // the run (water from floor up, under ceil)
-		int32_t V0, V;        // volume in 1/256 units, at the start and as written back
 		float d;              // depth during the substeps (voxels)
-		float out[4];         // outflow a substep toward each neighbour
-		float moved[4];       // ... summed over the tick
-		int32_t nb[4];        // the neighbour's node, FN_WALL or FN_UNRES
-		int32_t T[4];         // the tick's transfers (1/256 units)
+		float lev, surf;      // this substep's level its neighbours see, and its water's surface
+		float room;           // voxels under its ceiling above the water (fed: no limit)
+		int32_t floor;        // the run (water from floor up, under ceil)
 		uint8_t sink;         // fed water (a stream, a spring, the sea): a fixed top that takes water in
 		uint8_t wait;         // a neighbour was not known (ground) or over the cap: look again next tick
+		int32_t nb[4];        // the neighbour's node, FN_WALL or FN_UNRES
+		float out[4];         // outflow a substep toward each neighbour
+		// Cold: the tick's set-up and write-back.
+		Col c;
+		int32_t ceil;
+		int32_t V0, V;        // volume in 1/256 units, at the start and as written back
+		float moved[4];       // ... summed over the tick
+		int32_t T[4];         // the tick's transfers (1/256 units)
 	};
+	static_assert(offsetof(FNode, c) <= 64, "a node's substep fields fit one cache line");
 	std::vector<FNode> fnodes_;
-	std::vector<float> flev_, fsurf_, froom_;  // a substep's levels and surfaces (flow)
+	std::vector<uint32_t> fone_;  // one-way links (node * 4 + direction): their receiver does not gather them
+	std::unique_ptr<WorkerTeam> team_;  // the substeps' threads (cfg_.flow_threads), made when first needed
 	std::vector<uint32_t> fin_start_;  // incoming transfers per node (CSR) for the write-back fixes
 	std::vector<uint32_t> fin_;
 	std::vector<int32_t> fwork_;
@@ -356,6 +380,8 @@ private:
 	int32_t run_floor(const Col &c, int32_t y);
 	// The lowest blocked voxel above y (INT32_MAX when none within the scan).
 	int32_t run_ceil(const Col &c, int32_t y, int32_t cap = INT32_MAX);
+	bool rest_known(const Col &c, int32_t bottom) const;
+	void rest_note(const Col &c, int32_t bottom);
 	// The highest open voxel in [lo, hi); INT32_MIN when none.
 	int32_t highest_open(const Col &c, int32_t lo, int32_t hi);
 	// The highest blocked voxel in [lo, hi); INT32_MIN when none.

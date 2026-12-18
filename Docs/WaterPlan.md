@@ -506,3 +506,57 @@ the same build with the new tile bumps switched off read 19.2 ms, so the differe
 foam that lingers and drifts after the water calms (it is the current state only); foam at shores
 and on the sea; sheets for water falling in the air (a bucket poured from height is still a block
 dropping 20 cm a tick).
+
+
+## 12. Cheaper pipes (2026-12-18)
+
+`core/rings` (`WorkerTeam`), `core/water` (the substeps on the team, `rest_known`, neighbour tiles kept,
+the pipes' time split), VoxelWater (`set_flow_threads`). `water_bench_probe` 10 (new: the same water on
+4 threads as on 1), the `--flood` pass prints the tick's split.
+
+**What the flood's tick was spent on** (the `--flood` pass, 43.9 ms a tick at 35-40 s): substeps 18.6
+ms, decide 10.2, making the nodes 8.8, write-back 3.6, fixes 1.7. Of ~80,000 active columns, ~65,000
+are pipe nodes still moving (thin water running down the mountain) and only ~15,000 are films waiting
+to dry. Letting films sleep (the handoff's guess) would have saved little. The game runs the same work
+about 3x slower than the bench (a below-normal thread sharing the CPU with the uncapped frame loop
+and the region's workers).
+
+**The substeps on threads:** each phase of a substep works node by node from what the phase before it
+left: levels and room; each edge's flux, by the lower node of a pair (both outflows) or the giver of a
+one-way link; the outflows scaled to what the node can give; then **gathered**: each node takes off its
+outflows and adds what its pair neighbours send it, and the few one-way links (`fone_`, made when a
+neighbour's link already points elsewhere) are added after in the order they were made. So threads may
+split the nodes any way and the result is the same: the bench's breach ends as the same water to the
+hash on 4 threads as on 1. `WorkerTeam` (`core/rings`): a fork-join team (the tick's thread and 3
+helpers below normal priority, asleep between runs) used from 16,384 nodes (`flow_parallel_nodes`);
+`flow_threads` 4 (1: the tick's thread only). The gathered sum adds in a fixed order that differs from
+step 5's scatter, so a flood's water differs in the last float bits from step 5's (fronts within 0.2 m).
+
+**Tweaks on the tick's thread:**
+- **Neighbour tiles kept:** `nbr()` across a tile's edge looked the tile up in the hash map every time
+  (a quarter of all neighbour reads at 20 cm); each tile now keeps the four beside it (tiles are never
+  freed). The largest single saving: decide 45% less, write-back 30%, a breach tick 20%.
+- **Resting spans remembered:** a span found resting on the ground with no ground in it is kept per
+  column with the tile's ground epoch (bumped by `ground_changed`); while the ground is unchanged decide
+  and the pipes' seeds skip its ground checks (water only moves into open voxels under a ceiling). Spans
+  resting on other water are looked at every tick (they fall when that water goes).
+- Tried and taken out (no measurable gain): keeping each run's ceiling and each link's neighbour run
+  per ground epoch; packing a node's substep fields into its first 64 bytes (kept: harmless). The node
+  as `alignas(64)` made Windows Defender quarantine the DLL as a trojan (a heuristic false positive,
+  `DLLHijack.MK!MTB`); the plain struct is not flagged.
+
+**Measured** (quiet machine, 2026-12-18; tick ms mean / worst):
+
+| | step 5 | now |
+|---|---|---|
+| `--flood` (the game, 20 cm) | 35-44 / 58-87 | 25.1 / 39.0 |
+| bench breach 20 cm | 16.3 / 24.5 | 10.3 / 16.3 (1 thread: 15.6) |
+| bench breach 10 cm (40,000 a tick) | 27.8 / 34.0 | 14.8 / 17.2 |
+| bench pond spill 20 cm | 8.3 / 12.6 | 6.1 / 9.7 |
+
+The `--flood` split now: decide 6.8, making the nodes 8.9, substeps 4.5 (on 4 threads), write-back
+3.0, fixes 1.3 ms. Frames are unchanged (0 of 23,658 over 20 ms, mean 1.67 ms).
+
+**Next, if the worker's cost matters again:** making the nodes is now the largest part (~22 ns a seed,
+the rest linking neighbours: creating nodes, finding existing ones). Keeping the node graph between
+ticks would remove most of it. Water under a ceiling still has no pressure.
