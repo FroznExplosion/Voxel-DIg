@@ -80,6 +80,18 @@
 //                rest are not drawn.
 //                After the table, two more uvec4: the box of every drawn span (level-0 voxels: lo.xyz,
 //                then hi.xyz, as ints; lo > hi: none), so rays that miss it skip the walk.
+//
+// Far water (Docs/WaterPlan.md section 13; core/water pack_far; mirrored in shaders/voxel_water.glsl), a
+// third buffer of the water pass, WATER_FAR_UINTS uints:
+//   far table   WATER_FAR_TABLE entries of 2 uints {key, slot + 1} at (tx & 255) + 256 * (tz & 255): a
+//               window of 256 x 256 tiles (819 m) around the camera; key = (tx & 0xFFFF) | (tz << 16)
+//               (a key of another tile, or slot + 1 = 0: no far water there). Only wet tiles the near
+//               table does not draw are here.
+//   far box     at WATER_FAR_BOX, 8 uints: lo.xyz, 0, hi.xyz, 0 (ints, level-0 voxels; lo > hi: none).
+//   far pool    at WATER_FAR_POOL, WATER_FAR_SLOTS slots of 64 uints: a tile's 8 x 8 cells of 8 voxels
+//               (40 cm), cell (lx, lz) at lz * 8 + lx, each packed as water_pack_span: from the lowest
+//               bottom to the highest top of the top spans of the columns over it (the sea left out: its
+//               plane draws it); 0 = no water.
 #pragma once
 
 #include <cstdint>
@@ -98,6 +110,16 @@ constexpr uint32_t water_slot_uints(int column_vox) {
 constexpr uint32_t water_pool_slots(int column_vox) {
 	return WATER_POOL_UINTS / water_slot_uints(column_vox);
 }
+
+constexpr uint32_t WATER_FAR_EDGE = 256;
+constexpr uint32_t WATER_FAR_TABLE = WATER_FAR_EDGE * WATER_FAR_EDGE;
+constexpr uint32_t WATER_FAR_CELL_VOX = 8;   // a cell is 8 x 8 level-0 voxels (40 cm)
+constexpr uint32_t WATER_FAR_CELLS = 64u / WATER_FAR_CELL_VOX;  // per tile edge
+constexpr uint32_t WATER_FAR_SLOT_UINTS = WATER_FAR_CELLS * WATER_FAR_CELLS;
+constexpr uint32_t WATER_FAR_SLOTS = 2048;
+constexpr uint32_t WATER_FAR_BOX = WATER_FAR_TABLE * 2u;
+constexpr uint32_t WATER_FAR_POOL = WATER_FAR_BOX + 8u;
+constexpr uint32_t WATER_FAR_UINTS = WATER_FAR_POOL + WATER_FAR_SLOTS * WATER_FAR_SLOT_UINTS;  // ~1 MB
 
 constexpr float VOXEL_SIZE_M = 0.05f;  // one constant, so it can change later (SystemDesign.md 0)
 

@@ -257,6 +257,7 @@ func _run() -> void:
 	var wgpu := []
 	var ups := []
 	var slots_max := 0
+	var far_max := 0
 	var apart := []  # frames with a picture or a read-back (a shot pass's own)
 	var samples := []  # [s, active, processed, flow nodes, substeps, tick ms]
 	var front := {}
@@ -284,6 +285,7 @@ func _run() -> void:
 		wgpu.append(r.get("water_gpu_ms", 0.0))
 		ups.append(r.get("water_upload_bytes", 0))
 		slots_max = maxi(slots_max, int(r.get("water_slots", 0)))
+		far_max = maxi(far_max, int(r.get("water_far_tiles", 0)))
 		if elapsed >= next_sample:
 			# Once a second, when the worker is idle (its stats are read on this thread and count every
 			# wet column: a frame with it is counted apart).
@@ -334,8 +336,8 @@ func _run() -> void:
 		over[2] += 1 if v > 33.4 else 0
 	print("[flood] %.0f s after the breach, %d frames (+%d apart): frame mean %.2f ms, p99 %.2f, max %.2f; over 16.7 ms %d, over 20 ms %d, over 33 ms %d; apart: max %.1f ms" % [
 			FLOOD_S, dt.size(), apart.size(), _mean(dt), _pct(dt, 0.99), dt.max() if dt.size() > 0 else 0.0, over[0], over[1], over[2], apart.max() if apart.size() > 0 else 0.0])
-	print("[flood] GPU ms: march mean %.2f, max %.2f; water pass mean %.3f, max %.3f; water uploads %.1f MB, max %.0f KB a frame; up to %d tiles drawn" % [
-			_mean(march), march.max(), _mean(wgpu), wgpu.max(), _sum(ups) / 1e6, ups.max() / 1024.0, slots_max])
+	print("[flood] GPU ms: march mean %.2f, max %.2f; water pass mean %.3f, max %.3f; water uploads %.1f MB, max %.0f KB a frame; up to %d tiles drawn (%d far)" % [
+			_mean(march), march.max(), _mean(wgpu), wgpu.max(), _sum(ups) / 1e6, ups.max() / 1024.0, slots_max, far_max])
 	var ticks := int(st1.ticks) - int(st_b.ticks)
 	var tick_mean := (float(st1.tick_ms_total) - float(st_b.tick_ms_total)) / maxf(1.0, ticks)
 	print("[flood] water: %d ticks, %.2f ms mean, busiest %.2f ms (since create); pipes %.2f ms a tick" % [

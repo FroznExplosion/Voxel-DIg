@@ -139,8 +139,10 @@ private:
 	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
 	Ref<VoxelWater> water_;
-	RID water_shader_, water_pipeline_, water_tiles_buf_, water_cols_buf_;
+	RID water_shader_, water_pipeline_, water_tiles_buf_, water_cols_buf_, water_far_buf_;
 	std::vector<vox::WaterUpload> water_ups_;
+	std::vector<vox::WaterFarUpload> water_far_ups_;
+	uint32_t water_far_tiles_ = 0;
 	uint32_t water_slots_ = 0;
 	uint64_t water_upload_bytes_ = 0;
 	bool run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);

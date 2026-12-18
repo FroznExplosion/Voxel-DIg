@@ -10,7 +10,9 @@ extends Node
 ##   - the pixel at the pond's middle is water: bluer than the ground there was;
 ##   - the water pass costs under 0.5 ms with the pond in view (WaterPlan risk 2), and the rest of the
 ##     frame is not slowed: looking away it costs next to nothing.
-## Step 4: the pond seen from 65 m is still water (the tile table reaches 100 m). The generated sea (terrain_gen.h SEA_LEVEL): from the spawn's mountain (the sea far below),
+## Step 4: the pond seen from 65 m is still water (the tile table reaches 100 m). Section 13: from
+## 230 m (past the table and the simulation region) it is still water, from its tile's far summary,
+## under 0.5 ms. The generated sea (terrain_gen.h SEA_LEVEL): from the spawn's mountain (the sea far below),
 ## then at the nearest coast (a teleport; the rings and the simulation region are waited for):
 ##   - looking out to sea, the middle of the picture is water, and it costs under 0.5 ms;
 ##   - with the camera under the sea level over the sea bed, the picture is tinted (blue-green);
@@ -266,6 +268,20 @@ func _run() -> void:
 			"%.3f above, %.3f grazing" % [gpu_above.y, gpu_grazing.y])
 	_check("looking away it costs next to nothing (under 0.1 ms)", gpu_away.y < 0.1, "%.3f ms" % gpu_away.y)
 	_check("the pond is drawn from 65 m (simulated water past the old 25 m window)", far.b > far.r + 0.03, "%s" % far)
+	# Section 13: from 230 m the pond is past the table (its window ~100 m) and the simulation region:
+	# frozen water, drawn from its tile's summary.
+	scene.camera.look_from(t + Vector3(-125.0, 170.0, -100.0), t)
+	var t_far := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t_far < 3000:
+		await _frame()
+	var far2 := _centre(_shot("pond_230m"))
+	var gpu_far2 := await _measure(120)
+	r = scene.renderer.get_stats()
+	print("[water] from 230 m: %d far tiles, %d near tiles; GPU ms march %.2f, water %.3f" % [
+			int(r.get("water_far_tiles", 0)), int(r.get("water_slots", 0)), gpu_far2.x, gpu_far2.y])
+	_check("the pond is drawn from 230 m, past the table (its tile's far summary)", int(r.get("water_far_tiles", 0)) >= 1 and far2.b > far2.r + 0.03,
+			"%d far tiles, %s" % [int(r.get("water_far_tiles", 0)), far2])
+	_check("far water costs under 0.5 ms", gpu_far2.y < 0.5, "%.3f ms" % gpu_far2.y)
 	await _sea()
 	print("[water] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
 	get_tree().quit(0 if _failed == 0 else 1)
