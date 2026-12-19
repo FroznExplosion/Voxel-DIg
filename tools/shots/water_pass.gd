@@ -120,6 +120,19 @@ func _sea() -> void:
 		await _frame()
 	var under := _centre(_shot("sea_under"))
 	var swim: float = water.surface_at(deep - Vector3(0.0, 0.8, 0.0), 1.8)
+	var swim_want: float = water.get_sea_surface(deep.x, deep.z)
+	# Section 18: the waves, seen from 2.5 m over the sea; the surface over one point for 2 s.
+	scene.camera.look_from(Vector3(deep.x, sea_m + 2.5, deep.z), Vector3(deep.x, sea_m, deep.z) + dir * 25.0)
+	var wave_lo := INF
+	var wave_hi := -INF
+	var tw := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tw < 2000:
+		await _frame()
+		var hs: float = water.get_sea_surface(deep.x, deep.z) - sea_m
+		wave_lo = minf(wave_lo, hs)
+		wave_hi = maxf(wave_hi, hs)
+	_shot("sea_waves")
+	var gpu_waves := await _measure(120)
 	# The shore on the line out to sea: the first generated column under the level.
 	var shore := land
 	for k in 400:
@@ -152,7 +165,12 @@ func _sea() -> void:
 	_check("the sea costs under 0.5 ms (from the mountain, at the coast)", gpu_far.y < 0.5 and gpu_coast.y < 0.5,
 			"%.3f far, %.3f coast" % [gpu_far.y, gpu_coast.y])
 	_check("under the sea the picture is tinted (blue-green over red)", under.g > under.r and under.b > under.r, "%s" % under)
-	_check("swimming finds the sea's surface there (never simulated)", absf(swim - sea_m) < 0.001, "%.3f m" % swim)
+	_check("swimming finds the sea's surface there (never simulated): the level and the waves", absf(swim - swim_want) < 0.01 and absf(swim - sea_m) <= water.sea_waves + 0.001,
+			"%.3f m (the sea there %.3f, level %.1f)" % [swim, swim_want, sea_m])
+	_check("the sea has waves: the surface over a point moves (over 10 cm in 2 s, within the %.1f m set)" % water.sea_waves,
+			wave_hi - wave_lo > 0.1 and wave_hi <= water.sea_waves + 0.001 and wave_lo >= -water.sea_waves - 0.001,
+			"%.2f..%.2f m" % [wave_lo, wave_hi])
+	_check("the sea with waves close by costs under 0.5 ms", gpu_waves.y < 0.5, "%.3f ms" % gpu_waves.y)
 	_check("a trench dug from the shore fills with sea up to the level", n > 0 and full == n, "%d of %d spans 4 m inland" % [full, n])
 	# T: back on the mountain, then to the nearest beach: standing on land, the sea just ahead.
 	scene.camera.look_from(spawn, spawn + Vector3(10.0, 0.0, 10.0))

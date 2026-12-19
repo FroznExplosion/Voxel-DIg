@@ -48,6 +48,7 @@
 #include "core/occupancy.h"
 #include "core/rings.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -76,6 +77,54 @@ struct WaterSpan {
 	int32_t top() const { return bottom + int32_t(depth); }
 };
 static_assert(sizeof(WaterSpan) == 8, "WaterSpan is 8 bytes");
+
+// The sea's waves (Docs/WaterPlan.md section 18; mirrored in shaders/voxel_water.glsl sea_wave): four
+// swells from about the same way, 31 to 6.5 m long, their heights shares of `amp` (metres: the highest
+// crest over the level). t is the water pass's clock (seconds, wrapping each hour: each swell's
+// frequency is a whole number of cycles an hour, so the wrap is seamless). Returns the surface over
+// the level (metres) at world (x, z) metres; `vel` (optional) the water's surface velocity there (m/s,
+// x and z: the swell's orbit), `grad` (optional) the surface's slope (dh/dx, dh/dz).
+struct SeaSwell {
+	float length, share, angle, phase;
+};
+inline constexpr SeaSwell SEA_SWELLS[4] = {
+	{ 31.0f, 0.45f, 0.6f, 0.0f },
+	{ 19.0f, 0.28f, 1.05f, 1.7f },
+	{ 11.0f, 0.17f, -0.1f, 4.1f },
+	{ 6.5f, 0.10f, 1.7f, 2.9f },
+};
+inline float sea_wave(double x, double z, float t, float amp, float *vel = nullptr, float *grad = nullptr) {
+	constexpr double TAU = 6.283185307179586;
+	float h = 0.f;
+	if (vel) {
+		vel[0] = vel[1] = 0.f;
+	}
+	if (grad) {
+		grad[0] = grad[1] = 0.f;
+	}
+	if (!(amp > 0.f)) {
+		return 0.f;
+	}
+	for (const SeaSwell &w : SEA_SWELLS) {
+		const double k = TAU / double(w.length);
+		const double cycles = std::round(std::sqrt(9.81 * k) * 3600.0 / TAU);  // whole cycles an hour
+		const double omega = TAU * cycles / 3600.0;
+		const double dx = std::cos(double(w.angle)), dz = std::sin(double(w.angle));
+		const double th = std::fmod(k * (dx * x + dz * z) - omega * double(t) + double(w.phase), TAU);
+		const float a = amp * w.share;
+		const float s = float(std::sin(th)), c = float(std::cos(th));
+		h += a * s;
+		if (vel) {
+			vel[0] += a * float(omega) * s * float(dx);
+			vel[1] += a * float(omega) * s * float(dz);
+		}
+		if (grad) {
+			grad[0] += a * float(k) * c * float(dx);
+			grad[1] += a * float(k) * c * float(dz);
+		}
+	}
+	return h;
+}
 
 // A span as the GPU reads it (gpu_layout.h, water buffers): bits 0-19 bottom (signed, level-0 voxels:
 // +-26 km), 20-29 depth (voxels; deeper water is drawn 1023 deep, 51 m), 30-31 kind; 0 = no span.

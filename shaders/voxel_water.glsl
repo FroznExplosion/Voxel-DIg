@@ -154,6 +154,7 @@ float foam_pattern(vec2 w) {
 // a crown of spray rising and falling back, a jet in the middle, and rings running out over the top.
 #define SPLASHES 8
 #define SPLASH_BASE 4098
+#define WAVES_AT (SPLASH_BASE + 2 * SPLASHES)
 
 // Splash i: its centre on the surface (camera-relative level-0 voxels), strength, age (s) and radius
 // (voxels); false when there is none or it is over.
@@ -256,7 +257,8 @@ float splash_spray(vec3 o, vec3 rd, float t_max, float time, float vs, out float
 
 // Is the plane point p (camera-relative level-0 voxels) generated sea, as the ring drawing it sees the
 // ground? Ring L spans 8 sectors of 64 << L voxels each way from a centre near the camera.
-bool sea_here(vec3 p) {
+bool sea_here(vec3 p, out int top) {
+	top = pc.sea.x;
 	vec3 a = abs(p);
 	float d = max(a.x, max(a.y, a.z));
 	int rings = max(pc.sea.z, 1);
@@ -271,8 +273,130 @@ bool sea_here(vec3 p) {
 	ivec2 v = pc.cam.xz + ivec2(floor(p.xz));
 	ivec2 col = ivec2(floor_div(v.x, s), floor_div(v.y, s));
 	int h = tg_height(uint(pc.sea.y), col.x * s + (s >> 1), col.y * s + (s >> 1), L);
-	int top = (floor_div(h - tg_solid_threshold(s), s) + 1) * s;  // above its highest solid voxel
+	top = (floor_div(h - tg_solid_threshold(s), s) + 1) * s;  // above its highest solid voxel
 	return top < pc.sea.x;
+}
+
+// The sea's waves (WaterPlan section 18; core/water.h sea_wave and SEA_SWELLS, change both together):
+// four swells, their heights shares of `amp` (metres). Returns the height over the level (metres) at
+// world xz (metres); grad its slope. `fade` thins the shorter swells far away (they would shimmer).
+float sea_wave(vec2 w, float time, float amp, float fade, out vec2 grad) {
+	const float TAU = 6.283185307;
+	const vec4 LEN = vec4(31.0, 19.0, 11.0, 6.5);
+	const vec4 SHARE = vec4(0.45, 0.28, 0.17, 0.10);
+	const vec4 ANGLE = vec4(0.6, 1.05, -0.1, 1.7);
+	const vec4 PHASE = vec4(0.0, 1.7, 4.1, 2.9);
+	float h = 0.0;
+	grad = vec2(0.0);
+	for (int i = 0; i < 4; i++) {
+		float k = TAU / LEN[i];
+		float omega = TAU * round(sqrt(9.81 * k) * 3600.0 / TAU) / 3600.0;  // whole cycles an hour
+		vec2 dir = vec2(cos(ANGLE[i]), sin(ANGLE[i]));
+		float a = amp * SHARE[i] * clamp(1.0 - fade * 6.5 / LEN[i], 0.0, 1.0);
+		float th = mod(k * dot(dir, w), TAU) - mod(omega * time, TAU) + PHASE[i];
+		h += a * sin(th);
+		grad += a * k * cos(th) * dir;
+	}
+	return h;
+}
+
+// Is p (camera-relative voxels) a sea column the water simulates (a source up to the level)?
+bool sim_sea(vec3 p) {
+	if ((pc.sea.w & 1) == 0) {
+		return false;
+	}
+	int C = pc.cam.w;
+	ivec2 col = ivec2(floor_div(pc.cam.x + int(floor(p.x)), C), floor_div(pc.cam.z + int(floor(p.z)), C));
+	uint b, m;
+	if (!column_at(col, C, b, m)) {
+		return false;
+	}
+	for (uint k = 0u; k < 2u; k++) {
+		uint s = cols[b + k];
+		if (s != 0u && ((s >> 30u) & 3u) == 2u && (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu) == pc.sea.x) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The sea's surface along the ray (camera-relative voxels) before t_max: the waves' height field,
+// marched between their crests and troughs, then refined. Rays from under the troughs are the
+// under-water path's.
+bool sea_trace(vec3 o, vec3 rd, float t_max, float amp_m, float vs, float time, out float t_out) {
+	t_out = 1e30;
+	float y0 = float(pc.sea.x - pc.cam.y);
+	float amp = amp_m / vs;
+	float top = y0 + amp;
+	float bot = y0 - amp;
+	float t0 = 0.0;
+	float t1 = t_max;
+	if (o.y > top) {
+		if (rd.y >= -1e-7) {
+			return false;
+		}
+		t0 = (top - o.y) / rd.y;
+	} else if (o.y < bot) {
+		return false;
+	}
+	if (rd.y < -1e-7) {
+		t1 = min(t1, (bot - o.y) / rd.y);
+	}
+	if (amp <= 0.0) {
+		if (rd.y >= -1e-7 || o.y < y0) {
+			return false;
+		}
+		t_out = (y0 - o.y) / rd.y;
+		return t_out < t_max;
+	}
+	// Past ~300 m the swell is drawn by its normals only (a flat plane at the level).
+	const float FAR_T = 6000.0;
+	if (t0 > FAR_T) {
+		if (rd.y >= -1e-7 || o.y < y0) {
+			return false;
+		}
+		t_out = (y0 - o.y) / rd.y;
+		return t_out < t_max;
+	}
+	t1 = min(t1, max(FAR_T, t0));
+	if (t0 >= t1) {
+		return false;
+	}
+	vec2 g;
+	vec2 cam_m = vec2(pc.cam.xz) * vs;
+	float prev_t = t0;
+	float prev_f = o.y + rd.y * t0 - (y0 + sea_wave(cam_m + (o.xz + rd.xz * t0) * vs, time, amp_m, t0 * vs / 60.0, g) / vs);
+	if (prev_f <= 0.0) {
+		t_out = t0;
+		return true;
+	}
+	const int N = 24;
+	for (int i = 1; i <= N; i++) {
+		float u = float(i) / float(N);
+		float t = mix(t0, t1, u * u);  // finer near the camera
+		float f = o.y + rd.y * t - (y0 + sea_wave(cam_m + (o.xz + rd.xz * t) * vs, time, amp_m, t * vs / 60.0, g) / vs);
+		if (f <= 0.0) {
+			float a = prev_t, b = t;
+			for (int j = 0; j < 6; j++) {
+				float m = 0.5 * (a + b);
+				float fm = o.y + rd.y * m - (y0 + sea_wave(cam_m + (o.xz + rd.xz * m) * vs, time, amp_m, m * vs / 60.0, g) / vs);
+				if (fm > 0.0) {
+					a = m;
+				} else {
+					b = m;
+				}
+			}
+			t_out = b;
+			return true;
+		}
+		prev_t = t;
+		prev_f = f;
+	}
+	if (t1 >= FAR_T && rd.y < -1e-7 && o.y >= y0) {
+		t_out = (y0 - o.y) / rd.y;  // past the traced part: the level
+		return t_out < t_max;
+	}
+	return false;
 }
 
 void main() {
@@ -329,6 +453,9 @@ void main() {
 			t_walk = min(t_end, leave + 1.0);
 		}
 	}
+	// The sea's waves (section 18): their height (metres), from the list after the splashes.
+	float sea_amp = (pc.sea.w & 2) != 0 ? uintBitsToFloat(tiles[WAVES_AT].x) : 0.0;
+	bool sea_waves_on = sea_amp > 0.0 && (pc.sea.w & 4) == 0;
 	bool hit = false;
 	float t_hit = 0.0;
 	float t_out = 0.0;
@@ -362,6 +489,9 @@ void main() {
 			uint s = cols[base + k];
 			if (s == 0u) {
 				continue;
+			}
+			if (sea_waves_on && ((s >> 30u) & 3u) == 2u && (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu) == pc.sea.x) {
+				continue;  // a sea column: the sea's waves draw it (section 18)
 			}
 			int ax;
 			float te;
@@ -475,20 +605,25 @@ void main() {
 	// The generated sea.
 	bool sea_under = false;
 	float t_surf = 1e30;
+	int sea_bed = pc.sea.x;  // the generated sea's top where the ray meets it (shallows foam)
 	if ((pc.sea.w & 2) != 0) {
-		float plane = float(pc.sea.x - pc.cam.y) - o.y;  // the plane over the ray's origin
-		if (abs(rd.y) > 1e-7 && plane / rd.y > 0.0) {
-			t_surf = plane / rd.y;
-		}
 		if ((pc.sea.w & 4) != 0) {
 			sea_under = true;
-		} else if (plane < 0.0 && t_surf < t_terrain && (!hit || t_surf < t_hit) && sea_here(o + rd * t_surf)) {
-			hit = true;
-			t_hit = t_surf;
-			axis = 1;
-			kind = 2u;
-			wtop = pc.sea.x;
-			t_end = t_terrain;
+		} else {
+			float ts;
+			float lim = min(t_terrain, hit ? t_hit : 1e30);
+			if (sea_trace(o, rd, lim, sea_amp, vs, pc.sun_dir.w, ts)) {
+				vec3 sp = o + rd * ts;
+				if (sea_here(sp, sea_bed) || sim_sea(sp)) {
+					t_surf = ts;
+					hit = true;
+					t_hit = ts;
+					axis = 1;
+					kind = 2u;
+					wtop = pc.sea.x;
+					t_end = t_terrain;
+				}
+			}
 		}
 	}
 	// Spray thrown up by splashes (bit 4), in front of the water or the ground (not from under water).
@@ -567,6 +702,19 @@ void main() {
 		float fade = 1.0 / (1.0 + length(rel) / 40.0);
 		float rough = 1.0 + min(speed, 4.0) * 0.35;
 		vec2 sl = mix(ripple(wpos.xz - off1, time), ripple(wpos.xz - off0, time), w0) * rough * fade;
+		if (kind == 2u && t_hit == t_surf && sea_amp > 0.0) {
+			// The swell's slope, and foam on its crests where the sea is shallow (waves breaking).
+			vec2 g;
+			float dist_m = length(rel);
+			float hw = sea_wave(wpos.xz, time, sea_amp, dist_m / 60.0, g);
+			sl -= g;
+			float depth_m = float(pc.sea.x - sea_bed) * vs;
+			if (depth_m > 0.0 && depth_m < 3.0) {
+				float shallow = 1.0 - smoothstep(0.3, 3.0, depth_m);
+				float crest = smoothstep(0.25, 0.85, hw / sea_amp);
+				foam = max(foam, shallow * (crest * 0.95 + 0.12));
+			}
+		}
 		if ((pc.sea.w & 16) != 0) {
 			splash_rings(p, time, vs, sl, foam);
 		}

@@ -3,6 +3,17 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-19: Sea waves
+
+Details: [WaterPlan.md](WaterPlan.md) section 18.
+
+- The sea has a moving swell (four swells, crests up to 0.4 m: `VoxelWater.sea_waves`), drawn as a
+  height field near the camera, with foam on the crests in the shallows. Swimmers and floating bodies
+  bob and sway on it (the same wave function on the CPU).
+- Cost: the water pass 0.104 ms looking along the sea close by (0.036 from the mountain, 0.083 at the
+  coast).
+- Probes: `--water` 21, `water_probe` 87.
+
 ## 2026-12-19: The bucket drawn
 
 Details: [WaterPlan.md](WaterPlan.md) section 17.
