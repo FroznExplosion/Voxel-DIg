@@ -240,7 +240,9 @@ func _run() -> void:
 	var p := Vector3(25.6, 0.0, 19.2)  # sector-aligned corner (64 voxels = 3.2 m)
 	var h := rings.terrain_height(p.x + 1.6, p.z + 1.6)
 	var floor_y := floorf((h - 1.5) / 0.05) * 0.05
-	rings.edit_box(Vector3(p.x - 0.5, floor_y - 1.0, p.z - 0.5), Vector3(p.x + 3.7, floor_y, p.z + 3.7), 1, rock)
+	# Its walls rock too, 1.5 m high: the ground slopes, and on its low side the pit was only 25 cm
+	# deep (the pour's slosh left a puddle over the rim or not, by the last bits of the floats).
+	rings.edit_box(Vector3(p.x - 0.5, floor_y - 1.0, p.z - 0.5), Vector3(p.x + 3.7, floor_y + 1.5, p.z + 3.7), 1, rock)
 	rings.edit_box(Vector3(p.x, floor_y, p.z), Vector3(p.x + 3.2, h + 4.0, p.z + 3.2), 0, 0)
 	await _frames(30)
 	note("pit at %s, floor %.2f m (voxel %d), surface %.2f m" % [p, floor_y, roundi(floor_y / 0.05), h])
@@ -270,6 +272,8 @@ func _run() -> void:
 	check("volume conserved to the unit every frame", vol_ok and _volume_ok())
 
 	# Uploads: the pit's tile is packed; once calm nothing more is.
+	# (The tick that calmed it is packed in the frames after: those are let through first.)
+	await _frames(5)
 	var up: Dictionary = water.debug_take_uploads()
 	await _frames(20)
 	var up2: Dictionary = water.debug_take_uploads()

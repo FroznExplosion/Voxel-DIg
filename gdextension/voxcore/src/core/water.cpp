@@ -1535,7 +1535,11 @@ int32_t WaterSim::flow_new(const Col &c, int32_t floor) {
 			}
 		}
 	}
+	const bool missing_before = ground_missing_;
+	ground_missing_ = false;
 	const int32_t ceil = run_ceil(c, floor, top + 64);
+	const bool ceil_unknown = ground_missing_;  // a sector not there yet: this node is not kept
+	ground_missing_ = ground_missing_ || missing_before;
 	if (const WaterSpan *s = c.spans()) {
 		for (int k = 0; k < WATER_SPANS; ++k) {
 			if (s[k].depth == 0 || s[k].bottom < floor || s[k].bottom >= ceil) {
@@ -1567,7 +1571,14 @@ int32_t WaterSim::flow_new(const Col &c, int32_t floor) {
 		n.moved[k] = 0.f;
 		n.nb[k] = FN_UNRES;
 		n.T[k] = 0;
+		n.lhi[k] = LINK_REDO;
+		n.ly[k] = INT32_MIN;
+		n.lep[k] = 0;
 	}
+	n.gep = ceil_unknown ? 0u : t.ground_epoch;  // epochs start at 1
+	n.ccap = top + 64;
+	n.slot = uint8_t(slot);
+	n.keep = 0;
 	if (own) {
 		n.V0 = int32_t(own->depth) * 256;
 		if (own->kind == WATER_FINITE) {
@@ -1599,14 +1610,22 @@ int32_t WaterSim::flow_resolve(int32_t i, int k) {
 	ground_missing_ = false;
 	const uint32_t capped = st_.flow_capped_last;
 	int32_t j = FN_WALL;
+	bool redo = false;  // a wall for this tick only (no slot, no room, the cap): not kept
 	const int32_t y = highest_open(b, f, hi);
+	// Kept while a look-up top would find the same: under it nothing open (none found), the same voxel,
+	// or (a run found) any top whose voxel below is in that run, from its floor (or this floor) to its
+	// ceiling (looked up to 64 over this top).
+	int32_t lo_ok = y, hi_ok = hi;
 	if (y != INT32_MIN) {
 		const int32_t fb = run_floor(b, y);
 		if (fb != INT32_MIN) {
 			j = flow_find(b, fb);
 			if (j < 0) {
 				j = flow_new(b, fb);
+				redo = j < 0;
 			}
+			lo_ok = std::max(f, fb);
+			hi_ok = std::max(hi, run_ceil(b, y, hi + 64));
 		}
 	}
 	FNode &a = fnodes_[size_t(i)];
@@ -1614,13 +1633,205 @@ int32_t WaterSim::flow_resolve(int32_t i, int k) {
 		a.wait = 1;  // its ground is being worked out, or the cap: this water looks again next tick
 	}
 	a.nb[k] = j;
+	a.lhi[k] = (redo || ground_missing_) ? LINK_REDO : hi_ok;
+	a.ly[k] = lo_ok;
+	a.lep[k] = b.t->ground_epoch;
 	if (j >= 0 && fnodes_[size_t(j)].nb[k ^ 1] == FN_UNRES) {
 		fnodes_[size_t(j)].nb[k ^ 1] = i;
+		fnodes_[size_t(j)].lhi[k ^ 1] = LINK_REDO;  // set from this side: made again from it next tick
 	}
 	if (j >= 0 && fnodes_[size_t(j)].nb[k ^ 1] != i) {
 		fone_.push_back(uint32_t(i) * 4u + uint32_t(k));  // one-way: its receiver does not gather it
 	}
 	return j;
+}
+
+// Section 15: the node graph kept from tick to tick. A node stays while what it was made from holds: its
+// tile's ground (epoch), its run's water (one span resting on its floor, or none and room for one) and
+// its ceiling; it is refreshed from its span (volume, outflows) as flow_new would make it. A link stays
+// while the neighbour tile's ground is unchanged and the look-up would find the same voxel (its top
+// still between the voxel found and the top it was looked up to), and its node was kept. Kept: the
+// nodes of the columns this tick looks at, and the nodes those with water to give link to (the ring a
+// wave reaches first). Links made from the other side (pairs set by a neighbour) are set again from it.
+void WaterSim::flow_keep() {
+	const size_t N = fnodes_.size();
+	const uint32_t old = fgraph_tick_;
+	const size_t nn = size_t(n_) * size_t(n_);
+	for (const Col &c : cur_) {
+		Tile &t = *c.t;
+		if (t.fcur.empty()) {
+			t.fcur.assign(nn, 0);
+		}
+		t.fcur[c.i] = tick_;
+	}
+	const int threads = std::clamp(cfg_.flow_threads, 1, 16);
+	const bool use_team = threads > 1 && N >= size_t(std::max(1, cfg_.flow_parallel_nodes));
+	if (use_team && (!team_ || team_->size() != threads)) {
+		team_ = std::make_unique<WorkerTeam>(threads);
+	}
+	auto par = [&](size_t n, const std::function<void(size_t, size_t)> &fn) {
+		if (use_team) {
+			team_->run(n, 2048, fn);
+		} else {
+			fn(0, n);
+		}
+	};
+	// Each node against its own column (on the team: nothing but the node is written).
+	par(N, [&](size_t i0, size_t i1) {
+		for (size_t i = i0; i < i1; ++i) {
+			FNode &a = fnodes_[i];
+			a.keep = 0;
+			const Tile &t = *a.c.t;
+			if (t.ground_epoch != a.gep) {
+				continue;
+			}
+			const WaterSpan *own = nullptr;
+			bool falling = false;
+			int count = 0;
+			if (const WaterSpan *s = a.c.spans()) {
+				for (int k = 0; k < WATER_SPANS; ++k) {
+					if (s[k].depth == 0) {
+						continue;
+					}
+					count++;
+					if (s[k].bottom < a.floor || s[k].bottom >= a.ceil) {
+						continue;
+					}
+					if (s[k].bottom != a.floor) {
+						falling = true;  // water falling in the run: a wall until it lands
+					} else {
+						own = &s[k];
+					}
+				}
+			}
+			if (falling) {
+				continue;
+			}
+			if (!own) {
+				const size_t o = size_t(a.c.i) * 2 + size_t(a.slot ^ 1);
+				const int other = (!t.fn.empty() && t.fn_tick[o] == old) ? 1 : 0;
+				if (count + other >= WATER_SPANS) {
+					continue;  // no room for a span (flow_new's rule)
+				}
+			}
+			a.V0 = 0;
+			a.sink = 0;
+			a.wait = 0;
+			for (int k = 0; k < 4; ++k) {
+				a.out[k] = 0.f;
+				a.moved[k] = 0.f;
+				a.T[k] = 0;
+			}
+			if (own) {
+				a.V0 = int32_t(own->depth) * 256;
+				if (own->kind == WATER_FINITE) {
+					if (!t.flow.empty()) {
+						const FlowRec &r = t.flow[size_t(a.c.i) * WATER_SPANS + size_t(own - a.c.spans())];
+						a.V0 += r.frac;
+						for (int k = 0; k < 4; ++k) {
+							a.out[k] = r.q[k] / float(fsub_);
+						}
+					}
+				} else {
+					a.sink = 1;
+				}
+			}
+			a.V = a.V0;
+			a.d = float(a.V0) / 256.f;
+			const int32_t top = a.floor + (a.V0 >> 8);
+			a.keep = (a.ceil < a.ccap || top + 64 <= a.ccap) ? 1 : 2;  // 2: its ceiling looked up higher
+		}
+	});
+	// Ceilings looked up higher (ground reads: on this thread); which nodes stay.
+	for (size_t i = 0; i < N; ++i) {
+		FNode &a = fnodes_[i];
+		if (a.keep == 2) {
+			a.ccap = a.floor + (a.V0 >> 8) + 64;
+			ground_missing_ = false;
+			a.ceil = run_ceil(a.c, a.floor, a.ccap);
+			a.keep = ground_missing_ ? 0 : 1;
+		}
+		if (a.keep == 1 && !a.sink && a.V0 > 0 && !a.c.t->fcur.empty() && a.c.t->fcur[a.c.i] == tick_) {
+			a.keep = 3;  // finite water of a column this tick looks at (a seed)
+		}
+	}
+	for (size_t i = 0; i < N; ++i) {
+		const FNode &a = fnodes_[i];
+		if (a.keep != 3 || a.sink || a.V0 <= 256) {
+			continue;
+		}
+		for (int k = 0; k < 4; ++k) {
+			const int32_t j = a.nb[k];
+			if (j >= 0 && fnodes_[size_t(j)].keep == 1) {
+				fnodes_[size_t(j)].keep = 4;  // beside water that can give
+			}
+		}
+	}
+	fmap_.assign(N, -1);
+	size_t M = 0;
+	for (size_t i = 0; i < N; ++i) {
+		if (fnodes_[i].keep >= 3) {
+			fmap_[i] = int32_t(M);
+			if (M != i) {
+				fnodes_[M] = fnodes_[i];
+			}
+			FNode &a = fnodes_[M];
+			Tile &t = *a.c.t;
+			const size_t s = size_t(a.c.i) * 2 + size_t(a.slot);
+			t.fn[s] = int32_t(M);
+			t.fn_tick[s] = tick_;
+			M++;
+		}
+	}
+	fnodes_.resize(M);
+	// Links (on the team: each node writes only its own).
+	par(M, [&](size_t i0, size_t i1) {
+		for (size_t i = i0; i < i1; ++i) {
+			FNode &a = fnodes_[i];
+			const int32_t hi = std::min(a.ceil, a.floor + (a.V0 >> 8) + 2);
+			const int lx = a.c.i % n_, lz = a.c.i / n_;
+			for (int k = 0; k < 4; ++k) {
+				const int32_t j = a.nb[k];
+				if (j == FN_UNRES || a.lhi[k] == LINK_REDO) {
+					a.nb[k] = FN_UNRES;
+					continue;
+				}
+				const int nx = lx + DX[k], nz = lz + DZ[k];
+				const Tile *bt = (nx >= 0 && nx < n_ && nz >= 0 && nz < n_) ? a.c.t : a.c.t->nb[k];
+				const bool same = bt && bt->ground_epoch == a.lep[k] &&
+						(a.ly[k] == INT32_MIN ? hi <= a.lhi[k] : (hi > a.ly[k] && hi <= a.lhi[k]));
+				if (!same) {
+					a.nb[k] = FN_UNRES;
+				} else if (j >= 0) {
+					a.nb[k] = fmap_[size_t(j)] >= 0 ? fmap_[size_t(j)] : FN_UNRES;
+				}
+			}
+		}
+	});
+	// Pairs set from the giving side, the one-way links in node order (as flow_resolve makes them).
+	uint32_t links = 0;
+	for (size_t i = 0; i < M; ++i) {
+		for (int k = 0; k < 4; ++k) {
+			const int32_t j = fnodes_[i].nb[k];
+			if (j == FN_UNRES) {
+				continue;
+			}
+			links++;
+			if (j < 0) {
+				continue;
+			}
+			FNode &b = fnodes_[size_t(j)];
+			if (b.nb[k ^ 1] == FN_UNRES) {
+				b.nb[k ^ 1] = int32_t(i);
+				b.lhi[k ^ 1] = LINK_REDO;
+			}
+			if (b.nb[k ^ 1] != int32_t(i)) {
+				fone_.push_back(uint32_t(i) * 4u + uint32_t(k));
+			}
+		}
+	}
+	st_.flow_kept_last = uint32_t(M);
+	st_.flow_links_kept_last = links;
 }
 
 void WaterSim::flow() {
@@ -1629,10 +1840,12 @@ void WaterSim::flow() {
 	st_.flow_moving_last = 0;
 	st_.flow_capped_last = 0;
 	st_.flow_fixes_last = 0;
+	st_.flow_kept_last = 0;
+	st_.flow_links_kept_last = 0;
 	if (cfg_.flow_substeps == 0) {
+		fgraph_tick_ = 0;
 		return;
 	}
-	fnodes_.clear();
 	fone_.clear();
 	int32_t hmax = 0;
 	for (const Col &c : cur_) {
@@ -1645,6 +1858,8 @@ void WaterSim::flow() {
 		}
 	}
 	if (hmax <= 1) {
+		fnodes_.clear();
+		fgraph_tick_ = 0;
 		return;  // films only: the thin and dry rules
 	}
 	// Substeps: a wave runs at sqrt(g h). The pipes are stable while it crosses under 1/sqrt(2) of a
@@ -1662,6 +1877,13 @@ void WaterSim::flow() {
 	fG_ = fdt_ * fdt_ * 9.81f * vm / (dx * dx);
 	fhu_ = 0.39f / fG_;  // G h under (1 / 1.6)^2: the Courant number the substeps were picked for
 	auto tp = Clock::now();
+	// The last tick's nodes and links still true (section 15), or none.
+	if (cfg_.flow_keep_graph && fgraph_tick_ != 0 && !fnodes_.empty()) {
+		flow_keep();
+	} else {
+		fnodes_.clear();
+	}
+	fgraph_tick_ = tick_;
 	// The resting finite water of the columns this tick looks at.
 	for (const Col &c : cur_) {
 		const WaterSpan *s = c.spans();

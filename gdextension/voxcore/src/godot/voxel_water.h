@@ -48,6 +48,9 @@ public:
 	// The pipes' substeps run on this many threads in a big flood (1: the water's worker only; default 4).
 	void set_flow_threads(int n);
 	int get_flow_threads() const;
+	// Keep the pipes' node graph from tick to tick (WaterPlan section 15; default on).
+	void set_flow_keep_graph(bool on);
+	bool get_flow_keep_graph() const;
 	// Debug: the pipes' outflows (+x, -x, +z, -z: voxels a tick) and fraction of a span slot.
 	PackedFloat32Array debug_flow(Vector2i column, int slot) const;
 	// Debug: column's motion word as the GPU reads it (gpu_layout.h, water cols): falls in, their
@@ -154,6 +157,7 @@ private:
 	double tick_interval_ms_ = 100.0;
 	int flow_substeps_ = -1;
 	int flow_threads_ = 4;
+	bool flow_keep_graph_ = true;
 	uint64_t last_tick_usec_ = 0;
 
 	// What each GPU table entry and pool slot holds (main thread, gpu_layout.h "Water"), and the packed
