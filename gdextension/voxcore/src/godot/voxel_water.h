@@ -13,6 +13,7 @@
 #include <godot_cpp/variant/vector3i.hpp>
 
 #include <atomic>
+#include <mutex>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -122,7 +123,16 @@ public:
 	float surface_at(Vector3 feet, float height);
 	// C++ (bodies): the highest water top (metres) of a span in the column over (x, z) that reaches into
 	// [lo, hi] metres; NAN when none. Main thread; while a tick runs, the column's last reading.
-	float surface_between(double x, double z, double lo, double hi);
+	float surface_between(double x, double z, double lo, double hi, float *velocity = nullptr);
+	// A splash (WaterPlan section 16) where something lands in water at `at` (metres, on the surface),
+	// `radius` metres across its half, falling at `speed` m/s, `volume` m^3 of it: drawn (spray and a
+	// ring), and the water under it pushed out to a ring (simulated finite water: a wave the pipes carry).
+	void splash(Vector3 at, float radius, float speed, float volume);
+	// The water pass's clock (seconds, wraps each hour): splashes are stamped with it.
+	static float pass_time();
+	// Render thread: the splash list (gpu_layout.h, WATER_SPLASHES x 8 uints) when it changed since the
+	// last call; `active`: one is young enough to draw.
+	bool take_splashes(uint32_t out[vox::WATER_SPLASHES * 8], bool &active);
 	// PROBES: take the queued uploads as the renderer would: {uploads, bytes, slots_with_water,
 	// far_uploads, far_bytes, far_tiles}.
 	Dictionary debug_take_uploads();
@@ -210,11 +220,19 @@ private:
 	uint64_t ops_woken_ = 0;
 	struct SurfCol {
 		vox::WaterSpan sp[vox::WATER_SPANS];
+		uint32_t motion = 0;  // the column's motion word (its surface velocity)
 		int n = 0;
 		uint32_t used = 0;  // surf_frame_ when last asked about (dropped 120 frames later)
 	};
 	std::unordered_map<uint64_t, SurfCol> surf_cache_;  // surface_between's columns, read between ticks
 	uint32_t surf_frame_ = 0;
+	// Splashes for the renderer (gpu_layout.h): a ring of WATER_SPLASHES, the newest replacing the oldest.
+	mutable std::mutex splash_mutex_;
+	uint32_t splash_gpu_[vox::WATER_SPLASHES * 8] = {};
+	uint32_t splash_next_ = 0;
+	bool splash_dirty_ = false;
+	float splash_last_ = -1e9f;  // pass_time of the newest
+	uint64_t splashes_ = 0;
 };
 
 } // namespace godot

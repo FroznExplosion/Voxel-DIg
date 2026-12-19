@@ -2406,6 +2406,93 @@ int64_t WaterSim::take_finite(int32_t cx, int32_t cz, int32_t bottom, int64_t un
 	return need;
 }
 
+int64_t WaterSim::splash(int32_t x, int32_t z, int32_t y, int32_t r, int64_t units, float speed) {
+	if (units <= 0) {
+		return 0;
+	}
+	const int32_t cx0 = floor_div(x, C_), cz0 = floor_div(z, C_);
+	const int ri = std::max(1, (r + C_ - 1) / C_);  // under the body (columns)
+	const int ro = 2 * ri + 1;                      // the ring the water goes to
+	struct Pick {
+		Col c;
+		int k;  // span slot
+		int dx, dz;
+	};
+	std::vector<Pick> in, ring;
+	for (int dz = -ro; dz <= ro; ++dz) {
+		for (int dx = -ro; dx <= ro; ++dx) {
+			const int d2 = dx * dx + dz * dz;
+			if (d2 > ro * ro) {
+				continue;
+			}
+			const int32_t cx = cx0 + dx, cz = cz0 + dz;
+			if (!tile(floor_div(cx, n_), floor_div(cz, n_), false)) {
+				continue;  // no water there
+			}
+			const Col c = col(cx, cz);
+			WaterSpan *s = c.spans();
+			for (int k = 0; s && k < WATER_SPANS; ++k) {
+				if (s[k].depth == 0 || s[k].kind != WATER_FINITE || std::abs(s[k].top() - y) > 8) {
+					continue;
+				}
+				if (d2 <= ri * ri) {
+					in.push_back(Pick{ c, k, dx, dz });
+				} else if (run_ceil(c, s[k].top(), s[k].top() + 16) >= s[k].top() + 16) {
+					ring.push_back(Pick{ c, k, dx, dz });  // open over it: it can rise
+				}
+				break;
+			}
+		}
+	}
+	if (in.empty() || ring.empty()) {
+		return 0;
+	}
+	// Taken evenly from under the body, each column keeping its voxel; given evenly to the ring.
+	const int64_t share = std::max<int64_t>(1, units / int64_t(in.size()));
+	int64_t taken = 0;
+	for (const Pick &p : in) {
+		WaterSpan &s = p.c.spans()[p.k];
+		const int64_t t = std::min<int64_t>(share, int64_t(s.depth) - 1);
+		if (t > 0) {
+			s.depth = uint16_t(s.depth - t);
+			s.aux = 0;
+			taken += t;
+		}
+	}
+	if (taken == 0) {
+		return 0;
+	}
+	const int64_t each = taken / int64_t(ring.size()), extra = taken % int64_t(ring.size());
+	const float k = cfg_.flow_tick_s / (float(C_) * float(VOXEL_SIZE_M));  // m/s to voxels of flux a tick, per voxel of depth
+	auto push_out = [&](const Pick &p, float v) {
+		WaterSpan &s = p.c.spans()[p.k];
+		const float len = std::sqrt(float(p.dx * p.dx + p.dz * p.dz));
+		if (len < 0.5f) {
+			return;
+		}
+		if (FlowRec *f = flow_rec(p.c, &s, true)) {
+			// The top layer moves (20 cm): driven by the whole depth, a deep pool's column emptied under the body.
+			const float q = v * std::clamp(float(s.depth), 3.f, 4.f) * k / len;
+			f->q[p.dx > 0 ? 0 : 1] += q * float(std::abs(p.dx));
+			f->q[p.dz > 0 ? 2 : 3] += q * float(std::abs(p.dz));
+		}
+	};
+	for (size_t i = 0; i < ring.size(); ++i) {
+		WaterSpan &s = ring[i].c.spans()[ring[i].k];
+		s.depth = uint16_t(std::min<int64_t>(65535, int64_t(s.depth) + each + (int64_t(i) < extra ? 1 : 0)));
+		s.aux = 0;
+		push_out(ring[i], speed * 0.5f);
+		mark_changed(ring[i].c);
+	}
+	for (const Pick &p : in) {
+		push_out(p, speed * 0.25f);
+		mark_changed(p.c);
+	}
+	st_.splashes++;
+	st_.units_splashed += uint64_t(taken);
+	return taken;
+}
+
 bool WaterSim::raycast(const double o[3], const double d[3], double max_t, int32_t &cx, int32_t &cz, int32_t &bottom, int &kind, double &t) const {
 	// A 2D walk over columns (as shaders/voxel_water.glsl), testing each column's spans as boxes.
 	const double C = C_;

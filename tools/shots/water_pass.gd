@@ -232,6 +232,24 @@ func _run() -> void:
 		await _frame()
 	_shot("grazing")
 	var gpu_grazing := await _measure(120)
+	# Section 16: a splash in the pond's middle (as a body or the player falling in makes it): a crown of
+	# spray, a jet, rings running out; the water under it pushed out to a ring.
+	scene.camera.look_from(t + Vector3(-5.0, 1.6, -2.0), t + Vector3(0.0, -0.4, 0.0))
+	for i in 20:
+		await _frame()
+	var calm := _centre(_shot("splash_before"))
+	water.splash(Vector3(t.x, floor_y + 1.0, t.z), 0.4, 7.0, 0.1)
+	var ts := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - ts < 300:
+		await _frame()
+	var spl := _centre(_shot("splash"))
+	var gpu_splash := await _measure(60)
+	while Time.get_ticks_msec() - ts < 700:
+		await _frame()
+	_shot("splash_ring")
+	while Time.get_ticks_msec() - ts < 1300:
+		await _frame()
+	_shot("splash_rings")
 	# Step 3: under the pond's surface, and the spring's stream (it runs toward the nearest drop).
 	scene.camera.look_from(Vector3(t.x - 2.0, floor_y + 0.5, t.z), Vector3(t.x + 3.0, floor_y + 0.4, t.z))
 	for i in 10:
@@ -272,6 +290,9 @@ func _run() -> void:
 	_check("the water pass costs under 0.5 ms with the pond in view", gpu_above.y < 0.5 and gpu_grazing.y < 0.5,
 			"%.3f above, %.3f grazing" % [gpu_above.y, gpu_grazing.y])
 	_check("looking away it costs next to nothing (under 0.1 ms)", gpu_away.y < 0.1, "%.3f ms" % gpu_away.y)
+	_check("a splash is drawn: spray whitens the view of its middle", spl.r + spl.g + spl.b > calm.r + calm.g + calm.b + 0.15,
+			"%s before, %s at 0.3 s" % [calm, spl])
+	_check("the water pass with a splash costs under 0.5 ms", gpu_splash.y < 0.5, "%.3f ms" % gpu_splash.y)
 	_check("the pond is drawn from 65 m (simulated water past the old 25 m window)", far.b > far.r + 0.03, "%s" % far)
 	# Section 13: from 230 m the pond is past the table (its window ~100 m) and the simulation region:
 	# frozen water, drawn from its tile's summary.

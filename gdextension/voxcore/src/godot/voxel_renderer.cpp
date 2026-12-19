@@ -1125,7 +1125,16 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	water->take_far_uploads(water_far_ups_, far);
 	const int column_vox = water->get_column_voxels();
 	const int32_t sea_level = water->sea_level_voxels();
+	uint32_t splash[vox::WATER_SPLASHES * 8];
+	bool splashing = false;
+	const bool splash_new = water->take_splashes(splash, splashing);
 	water = Ref<VoxelWater>();
+	if (splash_new) {
+		PackedByteArray b;
+		b.resize(int64_t(sizeof(splash)));
+		std::memcpy(b.ptrw(), splash, sizeof(splash));
+		rd_->buffer_update(water_tiles_buf_, vox::WATER_SPLASH_BASE * 16u, uint32_t(sizeof(splash)), b);
+	}
 	uint64_t bytes = 0;
 	for (const vox::WaterUpload &u : water_ups_) {
 		PackedByteArray h;
@@ -1157,7 +1166,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	water_slots_ = with;
 	water_far_tiles_ = far;
 	const bool sea = sea_level != INT32_MIN;
-	if (with == 0 && far == 0 && !sea) {
+	if (with == 0 && far == 0 && !sea && !splashing) {
 		return false;
 	}
 	// The ring march's push constants; cam.w the column width, sun_dir.w the time, ground_color.w how
@@ -1168,7 +1177,8 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	// The sea (WaterPlan step 4): its level, the terrain's seed, the rings, flags (bit 0 slots with
 	// water, bit 1 the sea, bit 2 the camera in the sea: under the level over the generated bed).
 	// Bit 3: far water (WaterPlan section 13).
-	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], (with > 0 ? 1 : 0) | (far > 0 ? 8 : 0) };
+	// Bit 4: splashes to draw (WaterPlan section 16).
+	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], (with > 0 ? 1 : 0) | (far > 0 ? 8 : 0) | (splashing ? 16 : 0) };
 	if (sea) {
 		sea_push[3] |= 2;
 		const int32_t bed = vox::TerrainGen(water_seed_).height(cam[0], cam[2], 0);
@@ -1180,7 +1190,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	std::memcpy(push.ptrw() + sizeof(RingsPush), sea_push, 16);
 	const int32_t c = column_vox;
 	std::memcpy(push.ptrw() + 12, &c, 4);
-	const float time = float(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 3600.0));
+	const float time = VoxelWater::pass_time();  // the splashes' clock too
 	std::memcpy(push.ptrw() + 44, &time, 4);
 	const float reach = float(vox::WATER_TABLE_EDGE / 2 - 1) * 64.0f;  // the table's window (gpu_layout.h)
 	std::memcpy(push.ptrw() + 92, &reach, 4);

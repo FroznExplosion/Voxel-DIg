@@ -180,6 +180,8 @@ struct WaterStats {
 	uint32_t flow_kept_last = 0;       // nodes kept from the tick before (flow_keep_graph)
 	uint32_t flow_links_kept_last = 0; // ... and their links kept
 	uint32_t films_waiting_last = 0;   // calm films kept active only for their dry timer (last tick)
+	uint64_t splashes = 0;         // splash() calls that moved water
+	uint64_t units_splashed = 0;   // ... units they moved
 	int64_t frac_pool = 0;         // fractions (1/256 unit) of spans that went away, until they make a unit (counted dried)
 };
 
@@ -210,6 +212,11 @@ public:
 	// water (a spring, a stream) is never used up: `units` is returned and nothing changes. Returns the
 	// units taken (0: no water there).
 	int64_t take_finite(int32_t cx, int32_t cz, int32_t bottom, int64_t units);
+	// A splash (WaterPlan section 16): a body landing in water at voxel (x, y, z), `r` voxels across its
+	// half: up to `units` finite units under it are pushed out to a ring around it (each column keeps
+	// its voxel), moving outward at `speed` m/s, and the pipes carry the wave on. Only the water whose
+	// top is within 8 voxels of y; fed water (the sea, a stream) is left as it is. Returns the units moved.
+	int64_t splash(int32_t x, int32_t z, int32_t y, int32_t r, int64_t units, float speed);
 	// The first water box along a ray (level-0 voxels, from o along d, at most max_t voxels): true and
 	// its column, span bottom and kind, and the distance t.
 	bool raycast(const double o[3], const double d[3], double max_t, int32_t &cx, int32_t &cz, int32_t &bottom, int &kind, double &t) const;

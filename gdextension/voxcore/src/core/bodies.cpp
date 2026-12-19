@@ -424,30 +424,51 @@ void BodySet::buoyancy(float dt) {
 		float frac[9];
 		float surf[9];
 		float wet = 0.f;
+		float flow[2] = { 0.f, 0.f };  // the current, by how much of each ninth is under
+		double surf_sum = 0.0;
 		for (int j = 0; j < 9; ++j) {
 			const double x = e.lo[0] + (e.hi[0] - e.lo[0]) * (0.5 + double(j % 3)) / 3.0;
 			const double z = e.lo[2] + (e.hi[2] - e.lo[2]) * (0.5 + double(j / 3)) / 3.0;
-			const float y = water_(x, z, e.lo[1], e.hi[1]);
+			float vel[2] = { 0.f, 0.f };
+			const float y = water_(x, z, e.lo[1], e.hi[1], vel);
 			surf[j] = y;
 			frac[j] = std::isnan(y) ? 0.f : float(std::clamp((double(y) - e.lo[1]) / h, 0.0, 1.0));
 			wet += frac[j] / 9.f;
+			flow[0] += vel[0] * frac[j];
+			flow[1] += vel[1] * frac[j];
+			surf_sum += std::isnan(y) ? 0.0 : double(y) * frac[j];
 		}
+		const float was_wet = e.wet;
 		e.wet = wet;
 		if (wet <= 0.f) {
 			continue;
 		}
+		flow[0] /= wet * 9.f;
+		flow[1] /= wet * 9.f;
 		stats_.in_water++;
+		const float volume = float(e.grid ? e.grid->voxels : 0) * vs * vs * vs;
 		const bool active = bi.IsActive(id);
 		if (!active) {
-			// Asleep: wake it only when the water around it changed (rising or falling), so a piece resting
-			// on a lake's floor can still sleep and be written back.
-			if (std::fabs(wet - e.wet_slept) < 0.1f) {
+			// Asleep: wake it only when the water around it changed (rising or falling, or its current by
+			// half a metre a second), so a piece resting on a lake's floor can still sleep and be written back.
+			const float dfx = flow[0] - e.flow_slept[0], dfz = flow[1] - e.flow_slept[1];
+			if (std::fabs(wet - e.wet_slept) < 0.1f && dfx * dfx + dfz * dfz < 0.25f) {
 				continue;
 			}
 			bi.ActivateBody(id);
+		} else if (was_wet < 0.02f && wet >= 0.02f) {
+			// It hit the water (section 16): a splash where it went in, if it fell fast enough.
+			const JPH::Vec3 v0 = bi.GetLinearVelocity(id);
+			if (v0.GetY() < -1.5f) {
+				const double sy = surf_sum / std::max(1e-6, double(wet) * 9.0);
+				const float rad = 0.5f * float(std::max(e.hi[0] - e.lo[0], e.hi[2] - e.lo[2]));
+				splashes_.push_back(Splash{ 0.5 * (e.lo[0] + e.hi[0]), sy, 0.5 * (e.lo[2] + e.hi[2]), rad, -v0.GetY(), volume });
+				stats_.splashes_total++;
+			}
 		}
 		e.wet_slept = wet;
-		const float volume = float(e.grid ? e.grid->voxels : 0) * vs * vs * vs;
+		e.flow_slept[0] = flow[0];
+		e.flow_slept[1] = flow[1];
 		for (int j = 0; j < 9; ++j) {
 			if (frac[j] <= 0.f) {
 				continue;
@@ -461,7 +482,10 @@ void BodySet::buoyancy(float dt) {
 		}
 		// Drag, by how much of it is under: 1/2 rho Cd A v^2 over its mass, solved implicitly so a fast entry never overshoots; a little linear drag for slow
 		// drift; and its spin.
-		const JPH::Vec3 v = bi.GetLinearVelocity(id);
+		// Drag works on the body's motion through the water: a current (the surface's velocity, level)
+		// carries it along.
+		const JPH::Vec3 w(flow[0], 0.f, flow[1]);
+		const JPH::Vec3 v = bi.GetLinearVelocity(id) - w;
 		const float mass = std::max(e.density * volume, 1e-3f);
 		// The face it moves into: its bounds projected along the velocity (a slab falling flat drags most).
 		const float ex = float(e.hi[0] - e.lo[0]), ey = float(e.hi[1] - e.lo[1]), ez = float(e.hi[2] - e.lo[2]);
@@ -470,7 +494,7 @@ void BodySet::buoyancy(float dt) {
 		const float kq = 0.5f * WATER_DENSITY * WATER_CD * area / mass * wet;
 		const float keep = std::max(0.f, 1.f - dt * WATER_DRAG * wet) / (1.f + kq * v.Length() * dt);
 		const float keep_spin = std::max(0.f, 1.f - dt * WATER_SPIN_DRAG * wet);
-		bi.SetLinearVelocity(id, v * keep);
+		bi.SetLinearVelocity(id, w + v * keep);
 		bi.SetAngularVelocity(id, bi.GetAngularVelocity(id) * keep_spin);
 	}
 	stats_.water_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
