@@ -1125,9 +1125,10 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	water->take_far_uploads(water_far_ups_, far);
 	const int column_vox = water->get_column_voxels();
 	const int32_t sea_level = water->sea_level_voxels();
-	uint32_t splash[vox::WATER_SPLASHES * 8];
+	uint32_t splash[vox::WATER_EXTRA_UINTS];
 	bool splashing = false;
 	const bool splash_new = water->take_splashes(splash, splashing);
+	const float waves = water->get_sea_waves();
 	water = Ref<VoxelWater>();
 	if (splash_new) {
 		PackedByteArray b;
@@ -1182,7 +1183,10 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	if (sea) {
 		sea_push[3] |= 2;
 		const int32_t bed = vox::TerrainGen(water_seed_).height(cam[0], cam[2], 0);
-		if (cam[1] < sea_level && bed < sea_level && cam[1] >= bed - 2) {
+		// Under the waves (section 18): the surface over the camera is the level and the swell there.
+		const double vs = vox::VOXEL_SIZE_M;
+		const double surface = double(sea_level) + double(vox::sea_wave(double(cam[0]) * vs, double(cam[2]) * vs, VoxelWater::pass_time(), waves)) / vs;
+		if (double(cam[1]) + 0.5 < surface && bed < sea_level && cam[1] >= bed - 2) {
 			sea_push[3] |= 4;
 		}
 	}

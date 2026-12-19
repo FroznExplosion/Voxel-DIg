@@ -327,7 +327,7 @@ func _sea(c: int) -> void:
 	var swim := w.surface_at(Vector3(-8.0, 0.4, 3.0), 1.8)
 	var land := w.surface_at(Vector3(2.0, 2.0, -3.0), 1.8)
 	check("%d cm: sea: the raycast, a bucket and swimming find the sea where it was never simulated" % cm,
-			ok_ray and took == 500 and w.state_hash() == h0 and absf(swim - 1.5) < 0.001 and is_nan(land),
+			ok_ray and took == 500 and w.state_hash() == h0 and absf(swim - w.get_sea_surface(-8.0, 3.0)) < 0.01 and absf(swim - 1.5) <= w.sea_waves + 0.001 and is_nan(land),
 			"ray %s, scooped %d, surface %.2f in the sea, %.2f on land" % [r, took, swim, land])
 	w.ground_sea(0, 0, Vector2i.ZERO, Vector2i.ZERO)
 

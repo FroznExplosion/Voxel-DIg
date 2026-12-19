@@ -103,9 +103,12 @@ constexpr uint32_t WATER_TABLE = WATER_TABLE_EDGE * WATER_TABLE_EDGE;
 // Splashes (WaterPlan section 16): after the table and the box, WATER_SPLASHES of 2 uvec4: {x, y, z
 // (ints, level-0 voxels: the water's surface where it landed), strength (float bits; 0: none)},
 // {start time (float bits, seconds on the water pass's clock), radius (float bits, level-0 voxels), 0, 0}.
+// Then the sea's waves (WaterPlan section 18): one uvec4 {amplitude (float bits, metres), 0, 0, 0}.
 constexpr uint32_t WATER_SPLASHES = 8;
 constexpr uint32_t WATER_SPLASH_BASE = WATER_TABLE + 2;
-constexpr uint32_t WATER_TABLE_UVEC4 = WATER_TABLE + 2 + WATER_SPLASHES * 2;  // the table, the water's box, the splashes
+constexpr uint32_t WATER_WAVES = WATER_SPLASH_BASE + WATER_SPLASHES * 2;
+constexpr uint32_t WATER_EXTRA_UINTS = WATER_SPLASHES * 8 + 4;  // the splashes and the waves, uploaded together
+constexpr uint32_t WATER_TABLE_UVEC4 = WATER_WAVES + 1;  // the table, the water's box, the splashes, the waves
 constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 3u;  // 256 tiles of 10 cm columns (the finest)
 // A tile's columns x (2 spans + the motion word); a flood down a valley at 20 cm is about 450 tiles.
 constexpr uint32_t water_slot_uints(int column_vox) {

@@ -132,7 +132,13 @@ public:
 	static float pass_time();
 	// Render thread: the splash list (gpu_layout.h, WATER_SPLASHES x 8 uints) when it changed since the
 	// last call; `active`: one is young enough to draw.
-	bool take_splashes(uint32_t out[vox::WATER_SPLASHES * 8], bool &active);
+	bool take_splashes(uint32_t out[vox::WATER_EXTRA_UINTS], bool &active);
+	// The sea's waves (WaterPlan section 18): the highest crest over the level, metres (default 0.4;
+	// 0: a flat sea). Drawn, and the surface swimming and bodies float by (core/water.h sea_wave).
+	void set_sea_waves(float metres);
+	float get_sea_waves() const { return sea_waves_.load(); }
+	// The sea's surface now at world (x, z) metres: the level and the waves (NAN: no sea).
+	float get_sea_surface(double x, double z) const;
 	// PROBES: take the queued uploads as the renderer would: {uploads, bytes, slots_with_water,
 	// far_uploads, far_bytes, far_tiles}.
 	Dictionary debug_take_uploads();
@@ -228,7 +234,8 @@ private:
 	uint32_t surf_frame_ = 0;
 	// Splashes for the renderer (gpu_layout.h): a ring of WATER_SPLASHES, the newest replacing the oldest.
 	mutable std::mutex splash_mutex_;
-	uint32_t splash_gpu_[vox::WATER_SPLASHES * 8] = {};
+	uint32_t splash_gpu_[vox::WATER_EXTRA_UINTS] = {};  // the splashes, then the waves (gpu_layout.h)
+	std::atomic<float> sea_waves_{ 0.4f };
 	uint32_t splash_next_ = 0;
 	bool splash_dirty_ = false;
 	float splash_last_ = -1e9f;  // pass_time of the newest

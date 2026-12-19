@@ -42,6 +42,10 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bucket_units"), &VoxelWater::get_bucket_units);
 	ClassDB::bind_method(D_METHOD("surface_at", "feet", "height"), &VoxelWater::surface_at);
 	ClassDB::bind_method(D_METHOD("splash", "at", "radius", "speed", "volume"), &VoxelWater::splash);
+	ClassDB::bind_method(D_METHOD("set_sea_waves", "metres"), &VoxelWater::set_sea_waves);
+	ClassDB::bind_method(D_METHOD("get_sea_waves"), &VoxelWater::get_sea_waves);
+	ClassDB::bind_method(D_METHOD("get_sea_surface", "x", "z"), &VoxelWater::get_sea_surface);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sea_waves"), "set_sea_waves", "get_sea_waves");
 	ClassDB::bind_method(D_METHOD("ground_sea", "level", "bed", "lo", "hi"), &VoxelWater::ground_sea);
 	ClassDB::bind_method(D_METHOD("get_sea_level"), &VoxelWater::get_sea_level);
 	ClassDB::bind_method(D_METHOD("set_flow_substeps", "n"), &VoxelWater::set_flow_substeps);
@@ -55,6 +59,7 @@ void VoxelWater::_bind_methods() {
 }
 
 VoxelWater::VoxelWater() {
+	set_sea_waves(sea_waves_.load());  // the waves' slot of the renderer's list
 	ground_ = std::make_shared<vox::WaterBoxGround>();
 	pool_ = std::make_unique<vox::JobPool>(1);
 	reset(4, 100000);
@@ -717,11 +722,15 @@ float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi
 	const double f = lo_m / vs, h = hi_m / vs;
 	// The generated sea (simulated or not): from its bed up to the level. The sea is a function, so
 	// this needs no tick to be finished.
+	// Its surface is the level and the waves (section 18), as are sea columns the water simulates.
 	float sea = NAN;
 	int32_t surf = 0;
 	const int32_t L = sim_->sea_level();
-	if (L != INT32_MIN && f < L && sim_->sea_column(cx, cz, &surf) && f >= surf - 2.5) {
-		sea = float(L * vs);
+	float wave_vel[2] = { 0.f, 0.f };
+	const float wave = L != INT32_MIN ? vox::sea_wave(x_m, z_m, pass_time(), sea_waves_.load(), wave_vel) : 0.f;
+	const double sea_top = L != INT32_MIN ? double(L) * vs + double(wave) : 0.0;
+	if (L != INT32_MIN && lo_m < sea_top && sim_->sea_column(cx, cz, &surf) && f >= surf - 2.5) {
+		sea = float(sea_top);
 	}
 	// The column's spans: read between ticks, kept per column for while a tick runs (bodies and the
 	// player ask every frame; a flood's tick runs a third of the time).
@@ -734,21 +743,43 @@ float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi
 	}
 	float best = sea;
 	bool from_span = false;
+	bool from_sea = !std::isnan(sea);
 	for (int k = 0; k < col.n; ++k) {
 		if (col.sp[k].bottom <= h && col.sp[k].top() >= f) {
-			const float top = float(col.sp[k].top() * vs);
+			const bool sea_span = col.sp[k].kind == vox::WATER_SOURCE && col.sp[k].top() == L;
+			const float top = sea_span ? float(sea_top) : float(col.sp[k].top() * vs);
 			if (std::isnan(best) || top >= best) {
 				from_span = k == col.n - 1;  // the motion word's velocity is the top span's
+				from_sea = sea_span;
 			}
 			best = std::isnan(best) ? top : std::max(best, top);
 		}
 	}
-	if (velocity && from_span) {
+	if (velocity && from_sea) {
+		velocity[0] = wave_vel[0];
+		velocity[1] = wave_vel[1];
+	} else if (velocity && from_span) {
 		// gpu_layout.h, the motion word: bits 20-25 / 26-31 surface velocity x / z (signed, 0.25 m/s).
 		velocity[0] = float(int32_t(col.motion << 6) >> 26) * 0.25f;
 		velocity[1] = float(int32_t(col.motion) >> 26) * 0.25f;
 	}
 	return best;
+}
+
+void VoxelWater::set_sea_waves(float metres) {
+	const float a = std::clamp(metres, 0.f, 3.f);
+	sea_waves_.store(a);
+	std::lock_guard<std::mutex> lock(splash_mutex_);
+	std::memcpy(&splash_gpu_[vox::WATER_SPLASHES * 8], &a, 4);
+	splash_dirty_ = true;
+}
+
+float VoxelWater::get_sea_surface(double x, double z) const {
+	const int32_t L = sea_vox_.load();
+	if (L == INT32_MIN) {
+		return NAN;
+	}
+	return float(double(L) * vox::VOXEL_SIZE_M + double(vox::sea_wave(x, z, pass_time(), sea_waves_.load())));
 }
 
 float VoxelWater::pass_time() {
@@ -791,7 +822,7 @@ void VoxelWater::splash(Vector3 at, float radius, float speed, float volume) {
 	run([this, x, y, z, r, units, speed]() { sim_->splash(x, z, y, r, units, std::min(speed, 6.f)); });
 }
 
-bool VoxelWater::take_splashes(uint32_t out[vox::WATER_SPLASHES * 8], bool &active) {
+bool VoxelWater::take_splashes(uint32_t out[vox::WATER_EXTRA_UINTS], bool &active) {
 	std::lock_guard<std::mutex> lock(splash_mutex_);
 	float age = pass_time() - splash_last_;
 	if (age < 0.f) {

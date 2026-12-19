@@ -725,3 +725,31 @@ water_bucket_pour_20cm.png).
 - Shown while it holds water and for 4 s after B; hidden while a test drives the camera unless
   `force_visible` (the shot pass).
 - Cost: one mesh of ~1,000 triangles and two small transparent meshes, drawn by Godot.
+
+## 18. Sea waves (2026-12-19)
+
+`core/water.h` (`sea_wave`, `SEA_SWELLS`), VoxelWater (`sea_waves`, `get_sea_surface`, the sea's
+surface and velocity in `surface_between`), the renderer (the camera under the waves), `gpu_layout.h`
+(the waves' uvec4 after the splashes), `shaders/voxel_water.glsl` (`sea_wave`, `sea_trace`,
+`sim_sea`). `--water` 21 (2 new and one changed: the waves move, they cost under 0.5 ms close by,
+swimming finds the wavy surface; picture shots/water_sea_waves_20cm.png), `water_probe` 87 (its
+swimming check takes the waves).
+
+- **The swell:** four sine swells from about the same way (31, 19, 11 and 6.5 m long, a share each of
+  `sea_waves`, default 0.4 m: the highest crest over the level), moving at deep water's speed, each a
+  whole number of cycles an hour so the pass's clock wrapping each hour is seamless. The same function
+  in C++ and GLSL (change both together).
+- **Drawn as a height field:** the sea is traced between the crests and the troughs (24 steps, finer
+  near the camera, then 6 bisections) out to ~300 m, past it the plane at the level; its normal takes
+  the swell's slope, the shorter swells thinned with distance. Sea columns the water simulates (sources
+  up to the level, near the camera) are drawn by the same traced surface (the column walk skips them
+  while the camera is over the sea), so no flat patch sits in the waves.
+- **Shallows:** where the generated sea is under 3 m deep, the crests foam (waves breaking at the
+  beach).
+- **Swimming and bodies:** the sea's surface is the level plus the swell where asked, and its velocity
+  the swell's orbit, so a swimmer or a floating body bobs and sways with it. The camera counts as under
+  the sea by the swell over it.
+- Cost (quiet, RTX 3070 Ti): looking along the sea from 2.5 m over it, the water pass 0.104 ms; from
+  the mountain 0.036, at the coast 0.083.
+- Not yet: waves running up the beach (the sea is drawn only where the generated ground is under the
+  level), waves on lakes and simulated water, weather.
