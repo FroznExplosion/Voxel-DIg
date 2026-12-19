@@ -199,12 +199,22 @@ bool VoxelPhysics::player_step(float delta, Vector3 wish, bool jump) {
 	if (!player_ || !is_ready_at(get_player_position())) {
 		return false;
 	}
+	const float was_under = player_->submerged();
+	float vel0[3];
+	player_->velocity(vel0);
 	if (water_.is_valid()) {
 		player_->set_water_surface(water_->surface_at(get_player_position(), player_->params().height));
 	} else {
 		player_->set_water_surface(NAN);
 	}
 	player_->step(delta, wish.x, wish.z, jump);
+	// Jumping or falling in (WaterPlan section 16): a splash where the player went in.
+	if (water_.is_valid() && was_under < 0.02f && player_->submerged() >= 0.02f && vel0[1] < -3.0f) {
+		const Vector3 feet = get_player_position();
+		const float r = player_->params().radius;
+		const float h = player_->params().height;
+		water_->splash(Vector3(feet.x, feet.y + player_->submerged() * h, feet.z), r, -vel0[1], 3.14159f * r * r * h);
+	}
 	last_step_ran_ = true;
 	return true;
 }
@@ -242,11 +252,19 @@ void VoxelPhysics::step_bodies(float delta) {
 		// Buoyancy (WaterPlan section 14): the water layer's surface, read on this thread.
 		VoxelWater *water = water_.is_valid() ? water_.ptr() : nullptr;
 		if (water) {
-			bodies_->set_water([water](double x, double z, double lo, double hi) { return water->surface_between(x, z, lo, hi); });
+			bodies_->set_water([water](double x, double z, double lo, double hi, float vel[2]) { return water->surface_between(x, z, lo, hi, vel); });
 		} else {
 			bodies_->set_water(vox::BodySet::WaterSurface());
 		}
 		bodies_->update(*terrain_, delta, write);
+		// Bodies that hit the water this update splash it (WaterPlan section 16).
+		splash_buf_.clear();
+		bodies_->take_splashes(splash_buf_);
+		if (water) {
+			for (const vox::BodySet::Splash &s : splash_buf_) {
+				water->splash(Vector3(real_t(s.x), real_t(s.y), real_t(s.z)), s.radius, s.speed, s.volume);
+			}
+		}
 	}
 }
 
@@ -272,6 +290,7 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["settled_voxels_last"] = int64_t(s.settled_voxels_last);
 	d["settle_ms_last"] = s.settle_ms_last;
 	d["in_water"] = s.in_water;
+	d["splashes_total"] = int64_t(s.splashes_total);
 	d["water_ms_last"] = s.water_ms_last;
 	return d;
 }

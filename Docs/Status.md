@@ -3,6 +3,19 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-19: Splashes and currents
+
+Details: [WaterPlan.md](WaterPlan.md) section 16.
+
+- **Currents:** the drag on bodies in water works on their motion relative to the water's surface
+  velocity, so a current carries what floats (a light plank drifts 1.6 m down a stream in 8 s).
+- **Splashes:** a body or the player falling into water splashes: a crown of spray, a jet, white
+  water and rings with foam running out (drawn, 0.128 ms with one in view), and in simulated water
+  the water under it pushed out to a ring with outward momentum, a wave the pipes carry (volume kept).
+  `VoxelWater.splash(at, radius, speed, volume)` for scripts.
+- Rock now crosses the 2 m test pool at 4.1 m/s (3.9 before: the splash's cavity).
+- Probes: `water_ring_probe` 16, `--water` 18 (pictures shots/water_splash_20cm.png, _ring, _rings).
+
 ## 2026-12-19: The pipes' node graph kept between ticks
 
 Details: [WaterPlan.md](WaterPlan.md) section 15.

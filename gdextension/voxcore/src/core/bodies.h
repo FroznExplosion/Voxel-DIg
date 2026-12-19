@@ -87,8 +87,18 @@ public:
 	// reaching into [lo, hi] metres, NAN for none (main thread). Empty: no water. Each update samples
 	// every live body's bounds on a 3 x 3 grid and pushes it up by the water it displaces (at those
 	// points, so it rights itself or tips), slows it in the water, and wakes one the water reaches.
-	using WaterSurface = std::function<float(double x, double z, double lo, double hi)>;
+	// `vel` (m/s, x and z) is the water's surface velocity there: the drag pulls a body toward it, so a
+	// current carries what floats or drifts in it (section 16).
+	using WaterSurface = std::function<float(double x, double z, double lo, double hi, float vel[2])>;
 	void set_water(WaterSurface w) { water_ = std::move(w); }
+	// A body that hit the water this update (section 16): where (metres, on the surface), its half
+	// size (metres), how fast it fell in (m/s) and its volume (m^3).
+	struct Splash {
+		double x, y, z;
+		float radius, speed, volume;
+	};
+	// The splashes since the last call (main thread).
+	void take_splashes(std::vector<Splash> &out) { out.swap(splashes_); splashes_.clear(); }
 	// kg/m^3 of new bodies (2,000: rock and earth; under 1,000 floats). Water is 1,000.
 	void set_density(float d) { density_ = d; }
 	float density() const { return density_; }
@@ -107,6 +117,7 @@ public:
 		uint32_t settled_voxels_last = 0;
 		double settle_ms_last = 0;    // worker ms of the last voxelization
 		int in_water = 0;             // live bodies partly under water (last update)
+		uint64_t splashes_total = 0;  // bodies that hit the water falling
 		double water_ms_last = 0;     // buoyancy's main-thread ms
 	};
 	Stats stats() const;
@@ -130,6 +141,7 @@ private:
 		float density = 2000.f;   // kg/m^3 it was made with
 		float wet = 0.f;          // the share of it under water at the last update
 		float wet_slept = 0.f;    // ... when it was last seen asleep (the water moving wakes it)
+		float flow_slept[2] = { 0.f, 0.f };  // ... and the current then
 	};
 	PhysicsWorld &world_;
 	std::unique_ptr<JobPool> pool_;
@@ -144,6 +156,7 @@ private:
 	uint64_t next_order_ = 0;
 	int max_bodies_ = 32;
 	WaterSurface water_;
+	std::vector<Splash> splashes_;
 	float density_ = 2000.0f;
 	void buoyancy(float dt);
 	Stats stats_;

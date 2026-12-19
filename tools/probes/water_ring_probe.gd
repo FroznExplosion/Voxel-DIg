@@ -115,6 +115,7 @@ func _swim(rock: int) -> void:
 		high = maxf(high, phys.get_player_position().y)
 	check("jump held swims up", high > rest + 0.15, "%.2f m up" % (high - rest))
 	await _bodies(phys, rock, q, fy)
+	await _current(phys, rock)
 
 
 ## The lowest and highest y of a body's box (corners rotated): Vector2(low, high).
@@ -195,6 +196,16 @@ func _bodies(phys: VoxelPhysics, rock: int, q: Vector3, fy: float) -> void:
 	check("rock sinks through the water slowed by it (under 4.5 m/s; free fall 6.1), and rests on the floor",
 			t_in >= 0 and t_floor > t_in and 2.0 / secs < 4.5 and absf(last[1] - fy) < 0.2,
 			"%.2f s through 2 m (%.2f m/s), lowest %.2f m over the floor" % [secs, 2.0 / secs, last[1] - fy])
+	# Section 16: it splashed: drawn, and the water under it pushed out to a ring (the pool's water moved,
+	# its volume kept to the unit).
+	while not water.poll():
+		OS.delay_usec(100)
+	var ws: Dictionary = water.get_stats()
+	var bsplash := int(phys.get_body_stats().get("splashes_total", 0))
+	note("splash: %d from bodies, %d drawn, %d in the water (%d units moved)" % [bsplash, ws.splashes, ws.splashes_sim, ws.units_splashed])
+	check("the rock splashes as it goes in: drawn, and water pushed out from under it (volume kept)",
+			bsplash >= 1 and int(ws.splashes) >= 1 and int(ws.splashes_sim) >= 1 and int(ws.units_splashed) > 0 and _volume_ok(),
+			"%d body splashes, %d drawn, %d moved water (%d units)" % [bsplash, ws.splashes, ws.splashes_sim, ws.units_splashed])
 	r = await _drop_arm(phys, rock, q, fy, 0.4, 500.0)
 	tr = r.track
 	phys.set_body_density(2000.0)
@@ -207,6 +218,63 @@ func _bodies(phys: VoxelPhysics, rock: int, q: Vector3, fy: float) -> void:
 	check("a light arm (500 kg/m^3) floats: the surface between its bottom and top, at rest",
 			last[1] < surface and last[2] > surface and last[1] > fy + 0.3 and absf(last[1] - early[1]) < 0.05,
 			"bottom %.2f, top %.2f, surface %.2f; moved %.3f m in the last second" % [last[1], last[2], surface, absf(last[1] - early[1])])
+
+
+## Section 16: a current carries what floats. A spring at the head of a rock channel 1.6 m long runs
+## to a drop at its end (fed water flows toward the nearest drop, ~1 m/s); a light plank (500 kg/m^3)
+## cut loose over it falls in and drifts down the stream.
+func _current(phys: VoxelPhysics, rock: int) -> void:
+	var s := Vector3(25.6, 0.0, 25.6)
+	var h := rings.terrain_height(s.x + 0.8, s.z + 0.4)
+	var fy := floorf((h - 1.0) / 0.05) * 0.05
+	var top := maxf(h, fy + 1.0) + 4.0
+	rings.edit_box(Vector3(s.x - 0.5, fy - 1.5, s.z - 0.5), Vector3(s.x + 2.9, fy + 1.0, s.z + 1.3), 1, rock)
+	rings.edit_box(Vector3(s.x, fy, s.z), Vector3(s.x + 1.6, top, s.z + 0.8), 0, 0)
+	rings.edit_box(Vector3(s.x + 1.6, fy - 1.0, s.z), Vector3(s.x + 2.4, top, s.z + 0.8), 0, 0)
+	# The plank, against the channel's -z wall, 0.5 m over its floor.
+	rings.edit_box(Vector3(s.x + 0.3, fy + 0.5, s.z), Vector3(s.x + 0.8, fy + 0.6, s.z + 0.3), 1, rock)
+	var focus := Vector3(s.x + 0.8, fy + 0.5, s.z + 0.4)
+	for i in 40:
+		await _bframe(phys, focus)
+	while not water.poll():
+		OS.delay_usec(100)
+	# A spring at the head of each of the channel's first three columns (fed water runs straight to the
+	# drop; the fourth column holds a voxel of the wall as the edit rounds it).
+	var ok := true
+	for k in 3:
+		ok = water.add_source(roundi((s.x + 0.1) / 0.05), roundi((s.z + 0.1 + 0.2 * k) / 0.05), roundi(fy / 0.05) + 4) and ok
+	for i in 300:  # 5 s: the stream runs to the drop
+		await _bframe(phys, focus)
+	while not water.poll():
+		OS.delay_usec(100)
+	var mo := water.debug_motion(Vector2i(floori((s.x + 0.9) / 0.2), floori((s.z + 0.4) / 0.2)))
+	var vx := (((mo >> 20) & 63) - (64 if ((mo >> 25) & 1) == 1 else 0)) * 0.25
+	note("stream: spring %s; surface velocity x at its middle %.2f m/s" % [ok, vx])
+	phys.set_body_density(500.0)
+	var before := phys.get_bodies().size()
+	rings.edit_box(Vector3(s.x + 0.25, fy + 0.45, s.z - 0.05), Vector3(s.x + 0.85, fy + 0.65, s.z + 0.05), 0, 0)
+	var id := -1
+	var x0 := INF
+	var x1 := INF
+	var wet := 0
+	for f in 480:  # 8 s
+		await _bframe(phys, focus)
+		wet = maxi(wet, int(phys.get_body_stats().get("in_water", 0)))
+		var bs: Array = phys.get_bodies()
+		if id < 0 and bs.size() > before:
+			for b in bs:
+				id = maxi(id, int(b.id))
+		for b in bs:
+			if b.id == id:
+				var c: Vector3 = b.position + b.rotation * (Vector3(b.size) * 0.025)
+				if x0 == INF:
+					x0 = c.x
+				x1 = c.x
+	phys.set_body_density(2000.0)
+	note("plank: centre x %.2f -> %.2f m (%.2f m down the stream), in water %d" % [x0, x1, x1 - x0, wet])
+	check("a current carries a floating plank down the stream (over 0.5 m)",
+			ok and wet >= 1 and x0 != INF and x1 - x0 > 0.5,
+			"moved %.2f m, in water %d" % [x1 - x0, wet])
 
 
 func _pframe(phys: VoxelPhysics) -> void:

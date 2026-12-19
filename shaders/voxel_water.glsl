@@ -22,6 +22,7 @@
 //   tiles[64 * 64] uvec4 {tx, tz, flags (bit 0: water, bits 8-31: pool slot), column_vox}, entry
 //         (tx & 63) + 64 * (tz & 63): a window of 205 m around the camera (the simulation region);
 //         then tiles[4096], tiles[4097]: the box of all drawn water (level-0 voxels, lo.xyz, hi.xyz);
+//   tiles[4098 + 2 i], tiles[4099 + 2 i] (i < 8): the splashes (WaterPlan section 16; gpu_layout.h);
 //   far: wet tiles the table does not draw, out to 410 m, as 8 x 8 cells of 40 cm (a span each: the
 //         lowest bottom to the highest top of the columns over it), in a 256 x 256 tile table
 //         {key, slot + 1}, with their box; walked like the columns after them (flag bit 3).
@@ -147,6 +148,110 @@ vec2 ripple(vec2 w, float time) {
 // Foam's pattern at world xz (metres): bubbles in clumps, 0..1.
 float foam_pattern(vec2 w) {
 	return 0.65 * vnoise(w * 7.0) + 0.35 * vnoise(w * 19.0 + 3.1);
+}
+
+// Splashes (WaterPlan section 16; gpu_layout.h WATER_SPLASH_BASE): where something went into the water,
+// a crown of spray rising and falling back, a jet in the middle, and rings running out over the top.
+#define SPLASHES 8
+#define SPLASH_BASE 4098
+
+// Splash i: its centre on the surface (camera-relative level-0 voxels), strength, age (s) and radius
+// (voxels); false when there is none or it is over.
+bool splash_get(int i, float time, out vec3 c, out float strength, out float age, out float radius) {
+	uvec4 a = tiles[SPLASH_BASE + 2 * i];
+	uvec4 b = tiles[SPLASH_BASE + 2 * i + 1];
+	strength = uintBitsToFloat(a.w);
+	age = time - uintBitsToFloat(b.x);
+	age += age < 0.0 ? 3600.0 : 0.0;  // the clock wraps each hour
+	radius = uintBitsToFloat(b.y);
+	c = vec3(ivec3(a.xyz) - pc.cam.xyz);
+	return strength > 0.0 && age < 4.0;
+}
+
+// The rings on the top at p (camera-relative voxels): their slopes added to `sl`, their foam to `foam`.
+void splash_rings(vec3 p, float time, float vs, inout vec2 sl, inout float foam) {
+	for (int i = 0; i < SPLASHES; i++) {
+		vec3 c;
+		float strength, age, radius;
+		if (!splash_get(i, time, c, strength, age, radius) || abs(p.y - c.y) > 40.0) {
+			continue;
+		}
+		vec2 d = (p.xz - c.xz) * vs;
+		float dist = length(d);
+		float r0 = radius * vs;
+		float R = r0 + 1.4 * age;  // a shallow-water wave, ~1.4 m/s
+		float w = 0.15 + 0.12 * age;
+		float amp = strength * exp(-0.8 * age) / (1.0 + 0.4 * R);
+		float x1 = (dist - R) / w;
+		float x2 = (dist - 0.6 * R) / w;
+		float g1 = exp(-x1 * x1);
+		float g2 = exp(-x2 * x2);
+		vec2 dir = dist > 1e-3 ? d / dist : vec2(0.0);
+		sl += dir * amp * (-1.4 * x1 * g1 - 0.7 * x2 * g2);
+		foam = max(foam, clamp(g1 * amp * 2.6, 0.0, 1.0));
+		// White water where it went in, fading in a second.
+		foam = max(foam, clamp((1.0 - dist / (r0 * 1.3 + 0.2)) * 2.0, 0.0, 1.0) * min(strength, 1.0) * exp(-2.0 * age));
+	}
+}
+
+// The spray along the ray before t_max: a crown (a thin wall of droplets around where it went in,
+// rising and falling back) and a jet in its middle a moment later. Returns its opacity; t_spray the
+// nearest point seen.
+float splash_spray(vec3 o, vec3 rd, float t_max, float time, float vs, out float t_spray) {
+	float alpha = 0.0;
+	t_spray = 1e30;
+	for (int i = 0; i < SPLASHES; i++) {
+		vec3 c;
+		float strength, age, radius;
+		if (!splash_get(i, time, c, strength, age, radius)) {
+			continue;
+		}
+		float life = 0.9 + 0.3 * strength;
+		for (int part = 0; part < 2; part++) {
+			float a, H, R;
+			if (part == 0) {
+				a = age / life;
+				H = (0.25 + 0.55 * strength) * 4.0 * a * (1.0 - a) / vs;
+				R = (radius * vs * 1.1 + 0.9 * age * (0.6 + strength)) / vs;
+			} else {
+				a = (age - 0.25) / 0.8;
+				H = (0.3 + 0.7 * strength) * 4.0 * a * (1.0 - a) / vs;
+				R = (0.05 + 0.05 * strength) / vs;
+				if (strength < 0.3) {
+					continue;
+				}
+			}
+			if (a <= 0.0 || a >= 1.0 || H < 1.0) {
+				continue;
+			}
+			// A vertical cylinder of radius R around the centre, from the surface up H.
+			vec2 oc = o.xz - c.xz;
+			float A = dot(rd.xz, rd.xz);
+			float B = dot(oc, rd.xz);
+			float disc = B * B - A * (dot(oc, oc) - R * R);
+			if (disc <= 0.0 || A < 1e-8) {
+				continue;
+			}
+			float sq = sqrt(disc);
+			for (int k = 0; k < 2; k++) {
+				float t = (-B + (k == 0 ? -sq : sq)) / A;
+				float y = o.y + rd.y * t - c.y;
+				if (t <= 0.0 || t >= t_max || y < 0.0 || y > H) {
+					continue;
+				}
+				vec2 hp = oc + rd.xz * t;
+				float ang = atan(hp.y, hp.x);
+				float u = y / H;
+				float dens = part == 0
+						? 0.6 * vnoise(vec2(ang * 9.0 + float(i) * 3.1, y * vs * 14.0 - age * 6.0)) + 0.4 * vnoise(vec2(ang * 23.0, y * vs * 31.0 + float(i)))
+						: vnoise(vec2(ang * 4.0 + float(i), y * vs * 20.0 - age * 8.0));
+				float drop = smoothstep(0.42, 0.72, dens) * (1.0 - u * u) * (1.0 - 0.6 * a) * min(strength * 1.5, 1.0);
+				alpha += (1.0 - alpha) * drop * 0.85;
+				t_spray = min(t_spray, t);
+			}
+		}
+	}
+	return alpha;
 }
 
 // Is the plane point p (camera-relative level-0 voxels) generated sea, as the ring drawing it sees the
@@ -386,7 +491,17 @@ void main() {
 			t_end = t_terrain;
 		}
 	}
+	// Spray thrown up by splashes (bit 4), in front of the water or the ground (not from under water).
+	float spray = 0.0;
+	float t_spray = 1e30;
+	if ((pc.sea.w & 16) != 0 && !sea_under && !(hit && t_hit <= 0.0)) {
+		spray = splash_spray(o, rd, hit ? t_hit : t_terrain, pc.sun_dir.w, vs, t_spray);
+	}
+	vec3 spray_white = 0.9 * (pc.sun_color.rgb * max(normalize(pc.sun_dir.xyz).y, 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04));
 	if (!hit && !sea_under) {
+		if (spray > 0.004) {
+			imageStore(out_color, px, vec4(mix(imageLoad(out_color, px).rgb, spray_white, spray), 1.0));
+		}
 		return;
 	}
 	if (sea_under) {
@@ -451,8 +566,11 @@ void main() {
 		// Ripples fade with distance (a pixel far away covers many of them: they would shimmer).
 		float fade = 1.0 / (1.0 + length(rel) / 40.0);
 		float rough = 1.0 + min(speed, 4.0) * 0.35;
-		vec2 sl = mix(ripple(wpos.xz - off1, time), ripple(wpos.xz - off0, time), w0) * rough;
-		N = normalize(vec3(sl.x * fade, 1.0, sl.y * fade));
+		vec2 sl = mix(ripple(wpos.xz - off1, time), ripple(wpos.xz - off0, time), w0) * rough * fade;
+		if ((pc.sea.w & 16) != 0) {
+			splash_rings(p, time, vs, sl, foam);
+		}
+		N = normalize(vec3(sl.x, 1.0, sl.y));
 	}
 	if (kind == 4u && face.y < 0.5) {
 		// Streaks running down the sheet: across it the edge's horizontal coordinate, down it the
@@ -543,6 +661,7 @@ void main() {
 			color = mix(color, fog_color, fog);
 		}
 	}
+	color = mix(color, spray_white, spray);
 	int debug_view = int(pc.sky_color.w);
 	if (debug_view == DEBUG_NORMALS) {
 		color = N * 0.5 + 0.5;

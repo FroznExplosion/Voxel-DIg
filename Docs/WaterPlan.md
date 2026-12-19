@@ -672,3 +672,38 @@ frames 1.69 ms mean, 0 of 23,325 over 20 ms.
 
 `water_ring_probe`'s pit was found to be only 25 cm deep on its low side (the ground slopes): the
 pour's slosh left a puddle over the rim or not by the last float bits. The pit now has rock walls.
+
+## 16. Splashes and currents (2026-12-19)
+
+`core/water` (`splash`), `core/bodies` (the current in the drag, splash events), VoxelPhysics (bodies'
+and the player's splashes to the water), VoxelWater (`splash`, the splash list for the renderer, the
+surface velocity in `surface_between`), `gpu_layout.h` (8 splashes after the water table and box),
+`shaders/voxel_water.glsl` (spray, rings). Probes: `water_ring_probe` 16 (2 new), `--water` 18 (2 new,
+pictures shots/water_splash*_20cm.png).
+
+**Currents:** `surface_between` gives the water's surface velocity with its top (the column's motion
+word, section 11: the pipes' outflow for finite water, 1 m/s along a stream for fed water). A body's
+drag (section 14) now works on its motion relative to that velocity (level), so a current carries
+what floats or drifts in it; a sleeping body is woken when the current around it changes by 0.5 m/s.
+`water_ring_probe`: a 500 kg/m^3 plank dropped into a spring-fed channel drifts 1.6 m down it in 8 s.
+
+**Splashes:** a body whose wet share goes from none to some while falling faster than 1.5 m/s, or the
+player going in faster than 3 m/s, calls `VoxelWater.splash(at, radius, speed, volume)`:
+- **Drawn:** a list of the 8 newest splashes (centre on the surface, strength from speed and size,
+  start time on the water pass's clock, radius) after the table. The water pass draws, for up to 4 s:
+  a crown of spray (a thin cylinder wall of droplet streaks around where it went in, rising and
+  falling back in ~1 s, widening), a jet in its middle a moment later, white water where it went in,
+  and rings (a crest and a smaller one behind it) running out at ~1.4 m/s with foam on the crest.
+  Spray is drawn in front of water or ground (also where no water is behind it), not from under water.
+- **Simulated:** finite water under the body (its top within 8 voxels of where it went in) is pushed
+  out to a ring twice as wide, each column keeping its voxel, and given outward momentum in its top
+  20 cm; the pipes carry the wave on. A quarter of the body's volume at most (less the slower it
+  fell): the water knows nothing of bodies, so taking what the body displaces lowered the surface it
+  floats by. Fed water (the sea, streams) is not changed (drawn only). Volume is kept to the unit.
+- Found on the way: the outward momentum first scaled with the column's whole depth; in the 2 m pool
+  that emptied the columns under the rock and it sank at 4.6 m/s. The rock now crosses the pool at
+  4.1 m/s (3.9 without splashes: the cavity lets it in a little faster).
+- Cost: the water pass with a splash in view 0.128 ms (the pond grazing: 0.111 without).
+
+**Not yet:** splashes from water falling on water (waterfalls make foam, section 11), from bodies
+moving fast along the surface; sound.

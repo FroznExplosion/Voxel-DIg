@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 using namespace godot;
 
@@ -40,6 +41,7 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("pour_units", "at", "units"), &VoxelWater::pour_units);
 	ClassDB::bind_method(D_METHOD("get_bucket_units"), &VoxelWater::get_bucket_units);
 	ClassDB::bind_method(D_METHOD("surface_at", "feet", "height"), &VoxelWater::surface_at);
+	ClassDB::bind_method(D_METHOD("splash", "at", "radius", "speed", "volume"), &VoxelWater::splash);
 	ClassDB::bind_method(D_METHOD("ground_sea", "level", "bed", "lo", "hi"), &VoxelWater::ground_sea);
 	ClassDB::bind_method(D_METHOD("get_sea_level"), &VoxelWater::get_sea_level);
 	ClassDB::bind_method(D_METHOD("set_flow_substeps", "n"), &VoxelWater::set_flow_substeps);
@@ -285,6 +287,7 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 			}
 			const int32_t ccx = int32_t(uint32_t(it->first >> 32)), ccz = int32_t(uint32_t(it->first));
 			it->second.n = sim_->column_spans_c(ccx, ccz, it->second.sp);
+			it->second.motion = it->second.n > 0 ? sim_->motion_word(ccx, ccz) : 0u;
 			++it;
 		}
 		const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -702,7 +705,11 @@ float VoxelWater::surface_at(Vector3 feet, float height) {
 	return surface_between(feet.x, feet.z, feet.y - 0.5 * vs, feet.y + height);
 }
 
-float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi_m) {
+float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi_m, float *velocity) {
+	if (velocity) {
+		velocity[0] = 0.f;
+		velocity[1] = 0.f;
+	}
 	const double vs = vox::VOXEL_SIZE_M;
 	const int32_t x = int32_t(std::floor(x_m / vs)), z = int32_t(std::floor(z_m / vs));
 	const int C = sim_->column_vox();
@@ -723,15 +730,80 @@ float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi
 	col.used = surf_frame_;
 	if (!busy_.load()) {
 		col.n = sim_->column_spans_c(cx, cz, col.sp);
+		col.motion = col.n > 0 ? sim_->motion_word(cx, cz) : 0u;
 	}
 	float best = sea;
+	bool from_span = false;
 	for (int k = 0; k < col.n; ++k) {
 		if (col.sp[k].bottom <= h && col.sp[k].top() >= f) {
 			const float top = float(col.sp[k].top() * vs);
+			if (std::isnan(best) || top >= best) {
+				from_span = k == col.n - 1;  // the motion word's velocity is the top span's
+			}
 			best = std::isnan(best) ? top : std::max(best, top);
 		}
 	}
+	if (velocity && from_span) {
+		// gpu_layout.h, the motion word: bits 20-25 / 26-31 surface velocity x / z (signed, 0.25 m/s).
+		velocity[0] = float(int32_t(col.motion << 6) >> 26) * 0.25f;
+		velocity[1] = float(int32_t(col.motion) >> 26) * 0.25f;
+	}
 	return best;
+}
+
+float VoxelWater::pass_time() {
+	return float(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 3600.0));
+}
+
+void VoxelWater::splash(Vector3 at, float radius, float speed, float volume) {
+	if (!(speed > 0.f) || !(radius > 0.f)) {
+		return;
+	}
+	const double vs = vox::VOXEL_SIZE_M;
+	const int32_t x = int32_t(std::floor(at.x / vs)), y = int32_t(std::lround(at.y / vs)), z = int32_t(std::floor(at.z / vs));
+	const float r_vox = float(radius / vs);
+	// Drawn: spray and a ring, stronger the faster and bigger (WaterPlan section 16).
+	const float strength = std::clamp(speed / 6.f, 0.15f, 1.5f) * std::clamp(radius / 0.4f, 0.5f, 1.5f);
+	{
+		std::lock_guard<std::mutex> lock(splash_mutex_);
+		const float now = pass_time();
+		uint32_t *e = &splash_gpu_[(splash_next_ % vox::WATER_SPLASHES) * 8u];
+		splash_next_++;
+		const float st[2] = { strength, now };
+		e[0] = uint32_t(x);
+		e[1] = uint32_t(y);
+		e[2] = uint32_t(z);
+		std::memcpy(&e[3], &st[0], 4);
+		std::memcpy(&e[4], &st[1], 4);
+		std::memcpy(&e[5], &r_vox, 4);
+		e[6] = 0;
+		e[7] = 0;
+		splash_dirty_ = true;
+		splash_last_ = now;
+		splashes_++;
+	}
+	// Simulated: water under it pushed out to a ring: a quarter of its volume at most, less the slower
+	// it fell (the water it displaces is not taken: the water knows nothing of bodies, and taking it
+	// lowered the surface the body floats by; WaterPlan section 16).
+	const double unit = get_unit_m3();
+	const int64_t units = int64_t(0.25 * double(volume) * std::clamp(double(speed) / 4.0, 0.1, 1.0) / unit);
+	const int32_t r = std::max(1, int32_t(std::lround(r_vox)));
+	run([this, x, y, z, r, units, speed]() { sim_->splash(x, z, y, r, units, std::min(speed, 6.f)); });
+}
+
+bool VoxelWater::take_splashes(uint32_t out[vox::WATER_SPLASHES * 8], bool &active) {
+	std::lock_guard<std::mutex> lock(splash_mutex_);
+	float age = pass_time() - splash_last_;
+	if (age < 0.f) {
+		age += 3600.f;
+	}
+	active = splash_next_ > 0 && age < 4.f;
+	if (!splash_dirty_) {
+		return false;
+	}
+	std::memcpy(out, splash_gpu_, sizeof(splash_gpu_));
+	splash_dirty_ = false;
+	return true;
 }
 
 int64_t VoxelWater::add_finite(Vector3i lo, Vector3i size) {
@@ -820,6 +892,12 @@ Dictionary VoxelWater::get_stats() const {
 	d["ground_waits_last"] = int64_t(s.ground_waits_last);
 	d["drop_searches_last"] = int64_t(s.drop_searches_last);
 	d["units_scooped"] = s.units_scooped;
+	d["splashes_sim"] = int64_t(s.splashes);
+	d["units_splashed"] = int64_t(s.units_splashed);
+	{
+		std::lock_guard<std::mutex> lock(splash_mutex_);
+		d["splashes"] = int64_t(splashes_);
+	}
 	d["sea_filled"] = s.sea_filled;
 	d["sea_filled_last"] = int64_t(s.sea_filled_last);
 	d["moves_last"] = int64_t(s.moves_last);
