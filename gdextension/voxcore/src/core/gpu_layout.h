@@ -127,7 +127,19 @@ constexpr uint32_t WATER_FAR_SLOT_UINTS = WATER_FAR_CELLS * WATER_FAR_CELLS;
 constexpr uint32_t WATER_FAR_SLOTS = 2048;
 constexpr uint32_t WATER_FAR_BOX = WATER_FAR_TABLE * 2u;
 constexpr uint32_t WATER_FAR_POOL = WATER_FAR_BOX + 8u;
-constexpr uint32_t WATER_FAR_UINTS = WATER_FAR_POOL + WATER_FAR_SLOTS * WATER_FAR_SLOT_UINTS;  // ~1 MB
+// Distant water (WaterPlan section 19), after the far pool in the same buffer: wet tiles past the far
+// table (or past its slots) in entries of 8 x 8 tiles (25.6 m), a cell a tile (one span: its water's
+// lowest bottom to its highest top), in a 256 x 256 entry table {key (entry x & 0xFFFF | z << 16),
+// slot + 1} (a window of 6.5 km: out to ~3.3 km, the last ring), its box, and a pool of 1,024 slots.
+constexpr uint32_t WATER_DIST_EDGE = 256;
+constexpr uint32_t WATER_DIST_TABLE = WATER_DIST_EDGE * WATER_DIST_EDGE;
+constexpr uint32_t WATER_DIST_TILES = 8;  // tiles along an entry's edge (a cell is a tile)
+constexpr uint32_t WATER_DIST_SLOT_UINTS = WATER_DIST_TILES * WATER_DIST_TILES;
+constexpr uint32_t WATER_DIST_SLOTS = 1024;
+constexpr uint32_t WATER_DIST_BASE = WATER_FAR_POOL + WATER_FAR_SLOTS * WATER_FAR_SLOT_UINTS;
+constexpr uint32_t WATER_DIST_BOX = WATER_DIST_BASE + WATER_DIST_TABLE * 2u;
+constexpr uint32_t WATER_DIST_POOL = WATER_DIST_BOX + 8u;
+constexpr uint32_t WATER_FAR_UINTS = WATER_DIST_POOL + WATER_DIST_SLOTS * WATER_DIST_SLOT_UINTS;  // ~1.8 MB
 
 constexpr float VOXEL_SIZE_M = 0.05f;  // one constant, so it can change later (SystemDesign.md 0)
 

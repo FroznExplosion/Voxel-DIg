@@ -753,3 +753,34 @@ swimming check takes the waves).
   the mountain 0.036, at the coast 0.083.
 - Not yet: waves running up the beach (the sea is drawn only where the generated ground is under the
   level), waves on lakes and simulated water, weather.
+
+## 19. Water past 410 m (2026-12-19)
+
+`gpu_layout.h` (distant water after the far pool), `core/water` (`pack_distant`), VoxelWater (the far
+bookkeeping as two levels: `FarLevel`, `pack_level`; `debug_take_uploads` gives `dist_entries`), the
+renderer (flag bit 5, `water_dist_entries`), `shaders/voxel_water.glsl` (`far_walk`, run for both
+levels). `water_ring_probe` 17 (new: from 600 m the pit is distant, near again when back), `--water`
+23 (new: the pond from ~700 m, against the same view without the water pass; pictures
+shots/water_pond_700m_20cm.png and its enlarged crop).
+
+- **Distant water:** wet tiles past the far table's window (410 m), or past its 2,048 slots, are
+  grouped in entries of 8 x 8 tiles (25.6 m), a cell a tile: one span from the tile's lowest water to
+  its highest top (the sea left out). A 256 x 256 entry table (6.5 km: out to ~3.3 km, where the last
+  ring ends), 1,024 slots of 64 uints, a box; ~0.8 MB more in the far buffer. An entry's version is a
+  hash of its tiles' versions, so frozen water is sent once.
+- **The far walk** (section 13) is now one function walked for each level (cells of 40 cm in tiles,
+  then cells of 3.2 m in entries), only through each level's box.
+- **Coarse ground:** far away the rings' voxels are 2^L of ring 0's, and a pond in a small pit lay
+  under its coarse rim (at 700 m only a sliver showed; section 13 listed this as not done). Far and
+  distant water now show through ground up to two of that ring's voxels in front of them (from ring 3
+  on), and are drawn at least a metre deep.
+- Cost: the pond from 700 m, 2 distant entries: water pass 0.036-0.039 ms. The `--flood` pass (no far
+  water) unchanged: see below.
+
+**Measured again** (2026-12-19 afternoon, quiet by tasklist, RTX 3070 Ti, uncapped): the `--flood`
+pass's water tick was 26.3-27.0 ms mean (busiest 44-46) where it was 22.8 in the morning. An A/B in
+the same hour, this morning's build (section 15) against today's last: 26.8 against 27.0 ms, frames
+1.70 against 1.74 ms mean (0 over 20 ms in both), water pass 0.479 against 0.509 ms. So sections 16-19
+did not slow the tick (the bench, the simulation alone, is unchanged too: 8.18 ms); the machine was
+slower in the afternoon. The water pass's +0.03 ms is the sea's trace and the splash checks. Fly
+pass: 1.45 ms frame mean (baseline 1.43), 0 over 20 ms.
