@@ -129,6 +129,7 @@ struct WaterConfig {
 	int flow_max_nodes = 400000;         // pipe nodes a tick at most (further water waits a tick)
 	int flow_threads = 4;                // the substeps' threads (the tick's own included; 1: on the tick's thread)
 	int flow_parallel_nodes = 16384;     // ... used from this many nodes (fewer are not worth waking them)
+	bool flow_keep_graph = true;         // keep the pipes' nodes and links from tick to tick (section 15; false: made anew each tick)
 };
 
 struct WaterStats {
@@ -176,6 +177,8 @@ struct WaterStats {
 	double flow_fix_ms_total = 0.0;    // ... whole-unit transfers and their fixes
 	double flow_write_ms_total = 0.0;  // ... the write-back
 	uint32_t flow_threads_last = 0;    // threads the last tick's substeps ran on
+	uint32_t flow_kept_last = 0;       // nodes kept from the tick before (flow_keep_graph)
+	uint32_t flow_links_kept_last = 0; // ... and their links kept
 	uint32_t films_waiting_last = 0;   // calm films kept active only for their dry timer (last tick)
 	int64_t frac_pool = 0;         // fractions (1/256 unit) of spans that went away, until they make a unit (counted dried)
 };
@@ -190,6 +193,8 @@ public:
 	void set_flow_substeps(int n) { cfg_.flow_substeps = n; }
 	// The substeps' threads (WaterConfig::flow_threads; 1: none but the tick's). Between ticks.
 	void set_flow_threads(int n) { cfg_.flow_threads = n; }
+	// Keep the pipes' node graph between ticks (WaterConfig::flow_keep_graph). Between ticks.
+	void set_flow_keep_graph(bool on) { cfg_.flow_keep_graph = on; fgraph_tick_ = 0; }
 	int column_vox() const { return C_; }
 
 	// --- Commands (between ticks). Coordinates in level-0 voxels.
@@ -281,6 +286,7 @@ private:
 		std::vector<FlowRec> flow;      // n*n*WATER_SPANS beside spans, empty until water moves by the pipes
 		std::vector<uint32_t> fn_tick;  // n*n*2: this tick's pipe nodes of a column (stamp, index)
 		std::vector<int32_t> fn;
+		std::vector<uint32_t> fcur;     // n*n: the tick a column was last in the active list when the pipes ran
 		// A span found resting on the ground with no ground in it (decide), per column x 2, kept while the
 		// tile's ground is unchanged (ground_epoch, bumped by ground_changed). Section 12.
 		uint32_t ground_epoch = 1;
@@ -346,7 +352,16 @@ private:
 		int32_t V0, V;        // volume in 1/256 units, at the start and as written back
 		float moved[4];       // ... summed over the tick
 		int32_t T[4];         // the tick's transfers (1/256 units)
+		// Kept from tick to tick (section 15): what the node and its links were worked out from.
+		uint32_t gep;         // its tile's ground epoch
+		int32_t ccap;         // the height its ceiling was looked up to (ceil == ccap: open that high)
+		uint8_t slot;         // its slot in the tile's fn
+		uint8_t keep;         // the keep pass's verdict
+		int32_t lhi[4];       // a link holds while the look-up top is in (ly, lhi] (LINK_REDO: look again next tick)
+		int32_t ly[4];        // ... (INT32_MIN: none open under lhi)
+		uint32_t lep[4];      // ... the neighbour tile's ground epoch then
 	};
+	static constexpr int32_t LINK_REDO = INT32_MIN;
 	static_assert(offsetof(FNode, c) <= 64, "a node's substep fields fit one cache line");
 	std::vector<FNode> fnodes_;
 	std::vector<uint32_t> fone_;  // one-way links (node * 4 + direction): their receiver does not gather them
@@ -356,6 +371,9 @@ private:
 	std::vector<int32_t> fwork_;
 	std::vector<uint32_t> fwork_cursor_;
 	std::vector<uint8_t> fqueued_;
+	std::vector<int32_t> fmap_;     // the keep pass: old node index to new (-1: dropped)
+	uint32_t fgraph_tick_ = 0;      // the tick fnodes_ was made in (0: none to keep)
+	void flow_keep();               // section 15: the last tick's nodes still true, and their links
 	int fsub_ = 1;
 	float fG_ = 0.f, fdt_ = 0.f, fhu_ = 0.f;  // fhu_: the most water over a sill a pipe is driven by (stability)
 	int32_t flow_find(const Col &c, int32_t floor) const;

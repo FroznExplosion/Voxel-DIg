@@ -637,3 +637,38 @@ their own density yet.
 
 **Not yet:** splashes and waves from bodies (a body does not move the water; the water does not
 carry it sideways: no current); materials with their own density; god rays.
+
+## 15. The pipes' node graph kept between ticks (2026-12-19)
+
+`core/water` (`flow_keep`, the node's and link's records), VoxelWater (`set_flow_keep_graph`, stats
+`flow_kept_last`, `flow_links_kept_last`). `water_bench_probe` 12 (new: the breach with the graph
+made anew each tick against kept).
+
+Each tick made every pipe node again (a node per column run with water, and the dry runs beside it)
+and looked up each node's four neighbours in the ground. Now the last tick's graph is kept and
+checked instead:
+- **A node stays** while its tile's ground epoch is unchanged, its run holds one span resting on its
+  floor (or none, and room for one), and its ceiling still holds (looked up again only when its
+  water rose past where it was looked up to). It is refreshed from its span (volume, fraction,
+  outflows) as a new node would be. A node made while a ground sector was missing is not kept.
+- **Kept:** the nodes of columns with finite water this tick looks at (the seeds), and those that
+  nodes with water to give link to (the ring a wave reaches first): the same set a fresh build makes.
+- **A link stays** while the neighbour tile's ground epoch is unchanged and a look-up from the
+  node's present water would find the same run: the link records the range of look-up tops for
+  which that holds (from the run's floor to its ceiling, or up to the top used when nothing open was
+  found). Links a neighbour set from its side are set again from it; walls that were walls for one
+  tick only (no slot, no room, the cap, ground missing) are looked up again.
+- The checks run on the substeps' team; ceilings looked up again, the keep marks, compaction and the
+  pairs on the tick's thread.
+
+A first version dropped links whenever the water rose a voxel (it kept the exact top looked up):
+the build fell only to 55%. The water is the same: the bench's breach ends at the same hash with the
+graph kept as made anew, on 1 thread and on 4.
+
+**Measured** (quiet, 2026-12-19): bench breach 20 cm 8.14 ms a tick mean / 12.6 worst (anew in the
+same run 13.0 / 20.6; section 12: 10.3 / 16.3); building the nodes 2.0 ms a tick (anew 6.0), 99% of
+nodes kept. `--flood`: the water's tick 22.8 ms mean (24.7), building 4.96 ms (8.9), busiest 36.8;
+frames 1.69 ms mean, 0 of 23,325 over 20 ms.
+
+`water_ring_probe`'s pit was found to be only 25 cm deep on its low side (the ground slopes): the
+pour's slosh left a puddle over the rim or not by the last float bits. The pit now has rock walls.

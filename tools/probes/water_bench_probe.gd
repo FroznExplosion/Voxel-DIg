@@ -91,11 +91,13 @@ func _breach(c: int, substeps: int) -> Dictionary:
 	# Breach: the dam goes.
 	w.ground_box(Vector3i(0, 0, 0), Vector3i(600, 120, 40), false)
 	var front := [0.0, 0.0, 0.0]  # metres past the dam at tick 100, 200 and 400
-	var fl := [0, 0, 0.0]  # flow nodes, substeps at most; flow ms
+	var fl := [0, 0, 0.0, 0, 0]  # flow nodes, substeps at most; flow ms; nodes and kept nodes summed
 	var sample := func(i: int) -> void:
 		var st: Dictionary = w.get_stats()
 		fl[0] = maxi(fl[0], int(st.flow_nodes_last))
 		fl[1] = maxi(fl[1], int(st.flow_substeps_last))
+		fl[3] += int(st.flow_nodes_last)
+		fl[4] += int(st.flow_kept_last)
 		if i == 99 or i == 199 or i == 399:
 			var a := w.spans_in(280, 40, 320, 2000)
 			var zmax := 0
@@ -117,6 +119,8 @@ func _breach(c: int, substeps: int) -> Dictionary:
 	r.front_40s = front[2]
 	r.flow_nodes = fl[0]
 	r.flow_sub = fl[1]
+	r.kept = float(fl[4]) / maxf(1.0, float(fl[3]))
+	r.build = float(s1.flow_build_ms_total) - float(s0.flow_build_ms_total)
 	r.flow_ms = (float(s1.flow_ms_total) - float(s0.flow_ms_total)) / 400.0
 	# What is left of the lake (columns behind the dam), as a share of what it held.
 	var lake := 0
@@ -180,6 +184,19 @@ func _run() -> void:
 			team.threads, team.mean, team.p95, team.worst, 100.0 * team.mean / maxf(0.001, one.mean)])
 	check("20 cm: the pipes on %d threads make the same water as on one" % team.threads, team.hash == one.hash and team.threads > 1,
 			"hash %d / %d, %d threads" % [team.hash, one.hash, team.threads])
+	# The node graph made anew every tick (WaterPlan section 15 keeps it): the same flood, a dearer build.
+	w.set_flow_keep_graph(false)
+	var fresh := _breach(4, -1)
+	w.set_flow_keep_graph(true)
+	_row("20 cm: breach, nodes made anew each tick: mean %.2f ms, worst %.2f; build %.0f ms; front %.1f m at 10 s, %.1f at 20 s, %.1f at 40 s; %.0f%% of the lake left" % [
+			fresh.mean, fresh.worst, fresh.build, fresh.front_10s, fresh.front_20s, fresh.front_40s, fresh.lake_left * 100.0])
+	_row("20 cm: breach, nodes kept: mean %.2f ms, worst %.2f; build %.0f ms (%.0f%% of anew); %.0f%% of nodes kept from the tick before" % [
+			team.mean, team.worst, team.build, 100.0 * team.build / maxf(0.001, fresh.build), team.kept * 100.0])
+	check("20 cm: the kept node graph floods as the fresh one does (front at 40 s within 10%, lake within 3 points)",
+			absf(team.front_40s - fresh.front_40s) <= 0.1 * fresh.front_40s and absf(team.lake_left - fresh.lake_left) <= 0.03 and fresh.vol_ok,
+			"front %.1f / %.1f m, lake %.0f%% / %.0f%%" % [team.front_40s, fresh.front_40s, team.lake_left * 100.0, fresh.lake_left * 100.0])
+	check("20 cm: keeping the node graph makes the build cheaper (under 70% of anew)", team.build < 0.7 * fresh.build,
+			"%.0f / %.0f ms" % [team.build, fresh.build])
 	DirAccess.make_dir_recursive_absolute("user://dev")
 	var f := FileAccess.open("user://dev/water_bench.txt", FileAccess.WRITE)
 	if f:

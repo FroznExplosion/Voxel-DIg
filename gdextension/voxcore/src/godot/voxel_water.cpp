@@ -46,6 +46,8 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_flow_substeps"), &VoxelWater::get_flow_substeps);
 	ClassDB::bind_method(D_METHOD("set_flow_threads", "n"), &VoxelWater::set_flow_threads);
 	ClassDB::bind_method(D_METHOD("get_flow_threads"), &VoxelWater::get_flow_threads);
+	ClassDB::bind_method(D_METHOD("set_flow_keep_graph", "on"), &VoxelWater::set_flow_keep_graph);
+	ClassDB::bind_method(D_METHOD("get_flow_keep_graph"), &VoxelWater::get_flow_keep_graph);
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
 }
@@ -70,6 +72,7 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 	cfg.budget_columns = budget_columns;
 	cfg.flow_substeps = flow_substeps_;
 	cfg.flow_threads = flow_threads_;
+	cfg.flow_keep_graph = flow_keep_graph_;
 	if (rings_.is_valid()) {
 		const vox::SimRegion *reg = rings_->sim_region();
 		std::shared_ptr<std::atomic<size_t>> need = ops_needed_;
@@ -134,6 +137,17 @@ void VoxelWater::set_flow_threads(int n) {
 
 int VoxelWater::get_flow_threads() const {
 	return flow_threads_;
+}
+
+void VoxelWater::set_flow_keep_graph(bool on) {
+	run([this, on]() {
+		flow_keep_graph_ = on;
+		sim_->set_flow_keep_graph(on);
+	});
+}
+
+bool VoxelWater::get_flow_keep_graph() const {
+	return flow_keep_graph_;
 }
 
 void VoxelWater::set_flow_substeps(int n) {
@@ -830,6 +844,8 @@ Dictionary VoxelWater::get_stats() const {
 	d["flow_fixes_last"] = int64_t(s.flow_fixes_last);
 	d["flow_ms_total"] = s.flow_ms_total;
 	d["flow_threads_last"] = int64_t(s.flow_threads_last);
+	d["flow_kept_last"] = int64_t(s.flow_kept_last);
+	d["flow_links_kept_last"] = int64_t(s.flow_links_kept_last);
 	d["flow_build_ms_total"] = s.flow_build_ms_total;
 	d["flow_sub_ms_total"] = s.flow_sub_ms_total;
 	d["flow_fix_ms_total"] = s.flow_fix_ms_total;

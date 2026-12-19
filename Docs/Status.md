@@ -3,6 +3,18 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-19: The pipes' node graph kept between ticks
+
+Details: [WaterPlan.md](WaterPlan.md) section 15.
+
+- The pipes keep last tick's nodes and links while their ground and water hold, instead of making
+  them all again. The same water (bench hash unchanged), on 1 or 4 threads.
+- Measured (quiet): bench breach 20 cm 8.1 ms a tick (was 10.3; anew in the same run 13.0), node
+  building 2.0 ms (6.0). `--flood`: water tick 22.8 ms mean (24.7), building 5.0 ms (8.9), busiest
+  36.8; 0 of 23,325 frames over 20 ms.
+- `water_bench_probe` 12, `water_ring_probe` 14 (its pit now has rock walls: the sloping ground made
+  one side 25 cm deep).
+
 ## 2026-12-18: Under water, and bodies in water
 
 Details: [WaterPlan.md](WaterPlan.md) section 14.
