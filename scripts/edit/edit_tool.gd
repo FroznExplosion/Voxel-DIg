@@ -31,6 +31,8 @@ var last_action := ""
 ## Finite water units in the bucket (VoxelWater: one bucket is get_bucket_units(), 1 m^3).
 var bucket_units := 0
 var _bucket_pending := false
+## The bucket drawn (Docs/WaterPlan.md section 17), held in view.
+var bucket_view: BucketView
 var last_target := {}
 var _held := -1
 var _repeat := 0.0
@@ -52,6 +54,9 @@ func _ready() -> void:
 	_crosshair.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_crosshair.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	layer.add_child(_crosshair)
+	bucket_view = BucketView.new()
+	bucket_view.name = "Bucket"
+	scene.camera.add_child(bucket_view)
 
 
 func radius() -> float:
@@ -145,19 +150,28 @@ func _bucket() -> void:
 		var w: Dictionary = water.raycast(cam.global_position, dir, minf(BUCKET_REACH, ground_d + 0.1))
 		if w.is_empty():
 			last_action = "the bucket is empty: aim at water within %.0f m (N makes a spring)" % BUCKET_REACH
+			bucket_view.shown()
 			return
 		bucket_units = maxi(0, water.scoop(w.column, w.bottom, water.get_bucket_units()))
 		last_action = "scooped %.2f m^3%s" % [bucket_units * water.get_unit_m3(), " from a spring" if int(w.kind) != 1 else ""]
+		bucket_view.scoop()
 	elif t.is_empty():
 		last_action = "aim at the ground to pour"
+		bucket_view.shown()
 	else:
 		var poured: int = water.pour_units(t.position + Vector3(0, 1.0, 0), bucket_units)
 		bucket_units -= maxi(poured, 0)
 		last_action = "poured %.2f m^3%s" % [poured * water.get_unit_m3(), "" if bucket_units == 0 else " (no room for the rest)"]
+		bucket_view.pour()
+		if poured > 0:
+			# It lands with a splash (drawn; the water poured is new, nothing to push).
+			water.splash(t.position + Vector3(0, 0.05, 0), 0.5, 4.4, 0.0)
 
 
 func _process(delta: float) -> void:
 	_crosshair.visible = scene.camera != null and scene.camera.is_captured()
+	if "water" in scene and scene.water != null:
+		bucket_view.fill = float(bucket_units) / float(maxi(1, scene.water.get_bucket_units()))
 	if _bucket_pending:
 		_bucket()
 	if _held < 0:
