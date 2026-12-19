@@ -250,6 +250,29 @@ func _run() -> void:
 	while Time.get_ticks_msec() - ts < 1300:
 		await _frame()
 	_shot("splash_rings")
+	# Section 17: the bucket drawn, full, then pouring (its view is forced on: the camera is scripted).
+	var bv: BucketView = scene.edit_tool.bucket_view
+	var no_bucket := _shot("bucket_none")
+	scene.edit_tool.bucket_units = water.get_bucket_units()
+	bv.force_visible = true
+	for i in 10:
+		await _frame()
+	var with_bucket := _shot("bucket")
+	bv.pour()
+	var tp := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tp < 450:
+		await _frame()
+	_shot("bucket_pour")
+	bv.force_visible = false
+	scene.edit_tool.bucket_units = 0
+	var bpx := Vector2i(int(no_bucket.get_width() * 0.72), int(no_bucket.get_height() * 0.82))
+	var bdiff := 0.0
+	for dy in range(-20, 21, 4):
+		for dx in range(-20, 21, 4):
+			var c0 := no_bucket.get_pixel(bpx.x + dx, bpx.y + dy)
+			var c1 := with_bucket.get_pixel(bpx.x + dx, bpx.y + dy)
+			bdiff += absf(c0.r - c1.r) + absf(c0.g - c1.g) + absf(c0.b - c1.b)
+	bdiff /= 121.0
 	# Step 3: under the pond's surface, and the spring's stream (it runs toward the nearest drop).
 	scene.camera.look_from(Vector3(t.x - 2.0, floor_y + 0.5, t.z), Vector3(t.x + 3.0, floor_y + 0.4, t.z))
 	for i in 10:
@@ -293,6 +316,7 @@ func _run() -> void:
 	_check("a splash is drawn: spray whitens the view of its middle", spl.r + spl.g + spl.b > calm.r + calm.g + calm.b + 0.15,
 			"%s before, %s at 0.3 s" % [calm, spl])
 	_check("the water pass with a splash costs under 0.5 ms", gpu_splash.y < 0.5, "%.3f ms" % gpu_splash.y)
+	_check("the bucket is drawn in view, bottom right", bdiff > 0.15, "mean change %.3f around %s" % [bdiff, bpx])
 	_check("the pond is drawn from 65 m (simulated water past the old 25 m window)", far.b > far.r + 0.03, "%s" % far)
 	# Section 13: from 230 m the pond is past the table (its window ~100 m) and the simulation region:
 	# frozen water, drawn from its tile's summary.

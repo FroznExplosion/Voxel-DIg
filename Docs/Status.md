@@ -3,6 +3,15 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-19: The bucket drawn
+
+Details: [WaterPlan.md](WaterPlan.md) section 17.
+
+- B now shows a wooden bucket at the bottom right of the view, with its water sloshing as you turn;
+  it dips to scoop, tips forward with a stream to pour, and the poured water lands with a splash.
+  Shown while full and for 4 s after B.
+- `--water` 19 (pictures shots/water_bucket_20cm.png, water_bucket_pour_20cm.png).
+
 ## 2026-12-19: Splashes and currents
 
 Details: [WaterPlan.md](WaterPlan.md) section 16.

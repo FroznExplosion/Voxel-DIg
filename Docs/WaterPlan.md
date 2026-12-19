@@ -707,3 +707,21 @@ player going in faster than 3 m/s, calls `VoxelWater.splash(at, radius, speed, v
 
 **Not yet:** splashes from water falling on water (waterfalls make foam, section 11), from bodies
 moving fast along the surface; sound.
+
+## 17. The bucket drawn (2026-12-19)
+
+`scripts/edit/bucket_view.gd` (`BucketView`, a child of the camera made by EditTool), EditTool (B
+drives it). `--water` 19 (new: the bucket in view; pictures shots/water_bucket_20cm.png and
+water_bucket_pour_20cm.png).
+
+- A wooden bucket held at the bottom right of the view: one procedural mesh (20 staves in two shades,
+  two iron hoops, the rim, the bottom, a handle arc; a Godot mesh, not voxels: the composite keeps
+  opaque meshes in front of the march), a disc of water at its fill (`bucket_units` over the bucket's
+  1 m^3), and a stream for pouring.
+- The water sloshes: the view's turn and its acceleration push a damped spring that tilts the disc.
+- B: scooping dips it forward and down and it comes up full; pouring tips it forward (0.9 s) with a
+  stream falling from its lip, and the poured water lands with a splash (section 16: drawn only, the
+  water poured is new). Pressing B with nothing to scoop or nowhere to pour shows it.
+- Shown while it holds water and for 4 s after B; hidden while a test drives the camera unless
+  `force_visible` (the shot pass).
+- Cost: one mesh of ~1,000 triangles and two small transparent meshes, drawn by Godot.
