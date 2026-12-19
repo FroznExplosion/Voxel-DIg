@@ -308,6 +308,9 @@ public:
 	// The tile's far summary (gpu_layout.h, far pool): WATER_FAR_SLOT_UINTS cells. False when no cell
 	// holds water (a dry tile, or only the sea).
 	bool pack_far(int32_t tx, int32_t tz, uint32_t *out) const;
+	// The tile's distant summary (gpu_layout.h, distant water; WaterPlan section 19): one span packed
+	// (water_pack_span) from its water's lowest bottom to its highest top (the sea left out); 0: none.
+	uint32_t pack_distant(int32_t tx, int32_t tz) const;
 	// The motion word of column (cx, cz) as the GPU reads it (gpu_layout.h; WaterPlan section 11): water
 	// falling into it over its edges (the pipes' outflow, or fed water, from a neighbour whose water
 	// rests over a drop above this column's), the fall's height and the sheet's thickness, foam, and its

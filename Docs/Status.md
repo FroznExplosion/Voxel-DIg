@@ -3,6 +3,20 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-19: Water past 410 m
+
+Details: [WaterPlan.md](WaterPlan.md) section 19.
+
+- Water left behind is drawn out to ~3.3 km (the last ring): past the 410 m far table, a span per
+  3.2 m tile in entries of 25.6 m. Far water also shows through coarse far ground near it (a pond in a
+  small pit was hidden by its coarse rim).
+- Measured: the pond from 700 m, water pass 0.04 ms. `--flood` A/B in the same hour (this morning's
+  build against today's last): water tick 26.8 against 27.0 ms, water pass 0.479 against 0.509, 0 of
+  22,706 frames over 20 ms. The machine was slower than this morning (the morning's 22.8 ms is not
+  comparable). Fly 1.45 ms frame mean.
+- Probes: `water_ring_probe` 17, `--water` 23, `water_probe` 87, `water_bench_probe` 12, `body_probe` 11,
+  `--flood` 8.
+
 ## 2026-12-19: Sea waves
 
 Details: [WaterPlan.md](WaterPlan.md) section 18.

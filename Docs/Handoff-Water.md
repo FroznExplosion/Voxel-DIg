@@ -1,4 +1,4 @@
-# Handoff: water (Phase 5), after step 5, the P5 gate (2026-12-17; first written 2026-12-13)
+# Handoff: water (Phase 5), after step 5, the P5 gate (2026-12-19; first written 2026-12-13)
 
 Read CLAUDE.md first, then Docs/Status.md (newest entries on top), Docs/BackendPlan.md (what the
 terrain back end does now) and Docs/WaterPlan.md (the plan; **sections 6-10 are steps 1-5 as built**).
@@ -49,24 +49,31 @@ Branch `p5-water`.
 - **Under water and buoyancy (2026-12-18, WaterPlan section 14):** the surface from below, depth
   light, caustics; bodies float or sink by density (rock sinks, slowed), with drag.
 
+- **2026-12-19 (WaterPlan sections 15-19):** the pipes' node graph kept between ticks (bench breach
+  8.1 ms a tick, was 10.3); splashes (spray, rings, a wave in the sim; `VoxelWater.splash`) and
+  currents carrying bodies; the bucket drawn (`scripts/edit/bucket_view.gd`); sea waves
+  (`VoxelWater.sea_waves`, `core/water.h sea_wave` mirrored in the shader); distant water out to
+  ~3.3 km (a span a tile). The `--flood` tick measured 27 ms on an afternoon machine where the
+  morning gave 22.8 (an A/B showed it was the machine, section 19).
+
 ## Start here: after the P5 gate
 
 The build order (WaterPlan section 4) is done. What is left, as the user wants it:
-- The bucket drawn; splashes and currents carrying bodies; per-material density. (Done: waterfalls and
-  foam, section 11; under water and buoyancy, section 14.)
-- Water past the 100 m table: done (section 13); left: past 410 m, coarse rims hiding small pits.
-- The sea: waves; a channel cut off from the sea stays sea (sources); sea deeper than 51 m is never
-  simulated.
-- The pipes (WaterPlan sections 10 and 12): a flood keeps ~80,000 columns active for a minute, most of
-  it water still running (25 ms a tick on the worker since section 12); water in a passage under a
-  ceiling has no pressure; a flood past the 100,000 nearest columns waits. Making the nodes is now the
-  largest part: keeping the node graph between ticks is the next saving.
+- Per-material density (bodies are all 2,000 kg/m^3 unless `set_body_density`). (Done: waterfalls and
+  foam, under water, buoyancy, splashes, currents, the bucket drawn: sections 11, 14, 16, 17.)
+- Water far away: done to ~3.3 km (sections 13, 19).
+- The sea: waves done (section 18); left: waves running up the beach, a channel cut off from the sea
+  stays sea (sources), sea deeper than 51 m is never simulated.
+- The pipes (WaterPlan sections 10, 12, 15): the node graph is kept between ticks; decide is now the
+  largest part of a flood's tick; water in a passage under a ceiling has no pressure; a flood past the
+  100,000 nearest columns waits.
 
 What the water gives the next steps:
 - `VoxelWater.frame(camera, cap)` once a frame does everything (wake, poll, pack, tick); between ticks
   (`poll()` true) the sim may be read and commanded directly; `raycast`, `scoop`, `pour_units`,
   `surface_at` are for the main thread (`surface_at` and the sea also while a tick runs).
-- GPU layout: `core/gpu_layout.h`, "Water" (the table + box, the pool of spans and motion words), mirrored in
+- GPU layout: `core/gpu_layout.h`, "Water" (the table + box + 8 splashes + the waves, the pool of spans
+  and motion words, the far buffer: far and distant levels), mirrored in
   `shaders/voxel_water.glsl`: change both together. The sea's push constants: `sea` (level, seed,
   rings, flags) after the rings' 112 bytes.
 - `get_stats()` carries `ground_waits_last`, `drop_searches_last`, `sea_filled`, `ops_woken`,

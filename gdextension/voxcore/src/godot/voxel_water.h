@@ -140,7 +140,7 @@ public:
 	// The sea's surface now at world (x, z) metres: the level and the waves (NAN: no sea).
 	float get_sea_surface(double x, double z) const;
 	// PROBES: take the queued uploads as the renderer would: {uploads, bytes, slots_with_water,
-	// far_uploads, far_bytes, far_tiles}.
+	// far_uploads, far_bytes, far_tiles, dist_entries}.
 	Dictionary debug_take_uploads();
 
 	// Render thread: the slot uploads packed since the last call, in order, and how many slots hold
@@ -148,7 +148,7 @@ public:
 	void take_uploads(std::vector<vox::WaterUpload> &out, uint32_t &slots_with_water);
 	// Render thread: the far water writes (gpu_layout.h, far water) since the last call, and how many
 	// far tiles are drawn now (0: no far walk).
-	void take_far_uploads(std::vector<vox::WaterFarUpload> &out, uint32_t &far_tiles);
+	void take_far_uploads(std::vector<vox::WaterFarUpload> &out, uint32_t &far_tiles, uint32_t &dist_entries);
 
 private:
 	std::shared_ptr<vox::WaterBoxGround> ground_;
@@ -199,24 +199,45 @@ private:
 	int32_t box_[6] = { 1, 1, 1, 0, 0, 0 };  // the box last uploaded (gpu_layout.h)
 	bool clear_all_ = true;  // after a reset: every entry is written once (the GPU may hold old water)
 	uint32_t slots_with_water_ = 0;
-	// Far water (WaterPlan section 13): wet tiles in the 256 x 256 tile window the near table does not
-	// draw, as summaries in the far pool.
+	// Far water (WaterPlan sections 13 and 19): wet tiles the near table does not draw, as summaries in
+	// two levels (gpu_layout.h): far (tiles in a 256 x 256 tile window, 8 x 8 cells of 40 cm) and
+	// distant (entries of 8 x 8 tiles in a 256 x 256 entry window, a cell a tile).
 	struct FarEntry {
-		int32_t tx = INT32_MIN, tz = INT32_MIN;  // INT32_MIN: unused
+		int32_t tx = INT32_MIN, tz = INT32_MIN;  // the entry's coordinates (tiles, or groups of 8 x 8); INT32_MIN: unused
 		uint32_t version = 0;
-		int32_t slot = -1;  // its far pool slot; -1: no cell holds water (only the sea)
+		int32_t slot = -1;  // its pool slot; -1: no cell holds water (only the sea)
 		int32_t ylo = 0, yhi = 0;
 	};
-	std::vector<FarEntry> far_;  // WATER_FAR_TABLE
-	std::vector<uint32_t> far_stamp_;  // the pack that wanted the entry's tile last, and which tile
-	std::vector<int32_t> far_wtx_, far_wtz_;
-	std::vector<uint32_t> far_free_, far_used_;  // free pool slots; entries in use
-	std::vector<Want> far_want_;
-	int32_t far_box_[6] = { 1, 1, 1, 0, 0, 0 };
-	bool far_clear_ = true;
-	uint32_t far_tiles_ = 0;
+	struct FarLevel {
+		uint32_t edge = 0, slots = 0, slot_uints = 0;  // table edge, pool slots, uints a slot
+		uint32_t table = 0, box = 0, pool = 0;         // offsets in the far buffer (uints)
+		int32_t entry_vox = 0;                         // level-0 voxels along an entry's edge
+		std::vector<FarEntry> e;                       // edge * edge
+		std::vector<uint32_t> stamp;                   // the pack that wanted the entry last, and which one
+		std::vector<int32_t> wtx, wtz;
+		std::vector<uint32_t> free, used;              // free pool slots; entries in use
+		std::vector<Want> want;
+		int32_t box_last[6] = { 1, 1, 1, 0, 0, 0 };
+		bool clear = true;
+		uint32_t drawn = 0;                            // entries holding water
+	};
+	FarLevel far_[2];
+	uint32_t far_tiles_ = 0, dist_tiles_ = 0;
 	std::vector<vox::WaterFarUpload> far_pending_;
+	// Wet tiles for the distant level (past the far window, or past its slots), grouped by entry.
+	struct DistTile {
+		uint32_t key;  // the entry's key (gpu_layout.h)
+		int32_t tx, tz;
+		uint32_t version;
+		int64_t d2;
+	};
+	std::vector<DistTile> dist_list_;
+	void far_reset(FarLevel &L, uint32_t edge, uint32_t slots, uint32_t slot_uints, uint32_t table, uint32_t box, uint32_t pool, int32_t entry_vox);
 	void pack(int32_t cam_tx, int32_t cam_tz, int upload_cap);
+	// A far level's writes within what is left of the cap; `fill` packs an entry's cells (false: no
+	// cell holds water).
+	void pack_level(FarLevel &L, uint64_t &bytes, uint64_t cap, std::vector<vox::WaterFarUpload> &ups,
+			const std::function<bool(int32_t x, int32_t z, uint32_t *cells)> &fill);
 	// The far tiles' writes, after the near ones, within what is left of the cap.
 	void pack_far(int32_t cam_tx, int32_t cam_tz, uint64_t &bytes, uint64_t cap);
 	mutable std::mutex up_mutex_;

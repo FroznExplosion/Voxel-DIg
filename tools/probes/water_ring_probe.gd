@@ -369,6 +369,21 @@ func _run() -> void:
 			and int(far_calm.far_bytes) == 0 and int(back.far_tiles) == 0 and int(back.slots_with_water) >= 1,
 			"far: %d tiles, %d near, %d bytes; then %d bytes; back: %d far, %d near" % [far_up.far_tiles, far_up.slots_with_water,
 			far_up.far_bytes, far_calm.far_bytes, back.far_tiles, back.slots_with_water])
+	# Distant water (section 19): from 600 m, past the far table, the pit's tile is a cell of a distant
+	# entry; back, near again.
+	var distant := cam + Vector3(600.0, 0.0, 0.0)
+	for i in 3:
+		rings.update(cam, 8.0, 64 << 20)
+		water.frame(distant, 256 << 10)
+		await process_frame
+	var dist_up: Dictionary = water.debug_take_uploads()
+	await _frames(3)
+	var dist_back: Dictionary = water.debug_take_uploads()
+	check("from 600 m the pit is drawn distant (a span for its tile), then near again",
+			int(dist_up.dist_entries) >= 1 and int(dist_up.far_tiles) == 0 and int(dist_up.slots_with_water) == 0 and int(dist_up.far_bytes) > 0
+			and int(dist_back.dist_entries) == 0 and int(dist_back.slots_with_water) >= 1,
+			"distant: %d entries, %d far, %d near, %d bytes; back: %d distant, %d near" % [dist_up.dist_entries, dist_up.far_tiles,
+			dist_up.slots_with_water, dist_up.far_bytes, dist_back.dist_entries, dist_back.slots_with_water])
 
 	# Fill ground into the water: a block on the pit floor, 1.6 x 0.5 x 1.6 m (32 x 10 x 32 voxels).
 	# (Its voxel edges depend on how the op rounds metres; the columns well inside it are checked, and

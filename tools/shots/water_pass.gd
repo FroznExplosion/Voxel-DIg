@@ -350,6 +350,33 @@ func _run() -> void:
 	_check("the pond is drawn from 230 m, past the table (its tile's far summary)", int(r.get("water_far_tiles", 0)) >= 1 and far2.b > far2.r + 0.03,
 			"%d far tiles, %s" % [int(r.get("water_far_tiles", 0)), far2])
 	_check("far water costs under 0.5 ms", gpu_far2.y < 0.5, "%.3f ms" % gpu_far2.y)
+	# Section 19: from ~700 m, past the far table (410 m): its tiles' distant spans. A close crop of
+	# the middle is saved too (the pond is a few pixels across).
+	scene.camera.look_from(t + Vector3(-420.0, 330.0, -420.0), t)
+	t_far = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t_far < 4000:
+		await _frame()
+	var img3 := _shot("pond_700m")
+	var crop := img3.get_region(Rect2i(img3.get_width() / 2 - 40, img3.get_height() / 2 - 25, 80, 50))
+	crop.resize(640, 400, Image.INTERPOLATE_NEAREST)
+	crop.save_png("res://shots/water_pond_700m_crop_%dcm.png" % _cm)
+	var far3 := _centre(img3)
+	var gpu_far3 := await _measure(120)
+	r = scene.renderer.get_stats()
+	# The same view without the water pass: the ground the pond lies in.
+	scene.renderer.set_water(null)
+	for i in 10:
+		await _frame()
+	var dry3 := _centre(_shot("pond_700m_dry"))
+	scene.renderer.set_water(water)
+	for i in 5:
+		await _frame()
+	print("[water] from 700 m: %d distant entries, %d far tiles, %d near tiles; GPU ms march %.2f, water %.3f" % [
+			int(r.get("water_dist_entries", 0)), int(r.get("water_far_tiles", 0)), int(r.get("water_slots", 0)), gpu_far3.x, gpu_far3.y])
+	var d3 := absf(far3.r - dry3.r) + absf(far3.g - dry3.g) + absf(far3.b - dry3.b)
+	_check("the pond is drawn from 700 m, past the far table (its tiles' distant spans)", int(r.get("water_dist_entries", 0)) >= 1 and d3 > 0.08,
+			"%d distant entries, %s with water, %s without" % [int(r.get("water_dist_entries", 0)), far3, dry3])
+	_check("distant water costs under 0.5 ms", gpu_far3.y < 0.5, "%.3f ms" % gpu_far3.y)
 	await _sea()
 	print("[water] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
 	get_tree().quit(0 if _failed == 0 else 1)

@@ -2738,6 +2738,41 @@ bool WaterSim::pack_far(int32_t tx, int32_t tz, uint32_t *out) const {
 	return any;
 }
 
+uint32_t WaterSim::pack_distant(int32_t tx, int32_t tz) const {
+	const Tile *t = tile_c(tx, tz);
+	if (!t || t->wet == 0 || t->spans.empty()) {
+		return 0u;
+	}
+	int32_t lo = INT32_MAX, hi = INT32_MIN;
+	uint8_t kind = WATER_NONE;
+	const size_t nn = size_t(n_) * size_t(n_);
+	for (size_t i = 0; i < nn; ++i) {
+		const WaterSpan *s = &t->spans[i * WATER_SPANS];
+		const WaterSpan *top = nullptr;
+		for (int k = 0; k < WATER_SPANS; ++k) {
+			if (s[k].depth > 0 && (!top || s[k].top() > top->top())) {
+				top = &s[k];
+			}
+		}
+		if (!top || (top->kind == WATER_SOURCE && top->aux == WATER_AUX_SEA)) {
+			continue;  // dry, or the sea (its plane draws it)
+		}
+		lo = std::min(lo, top->bottom);
+		if (top->top() > hi) {
+			hi = top->top();
+			kind = top->kind;
+		}
+	}
+	if (hi <= lo) {
+		return 0u;
+	}
+	WaterSpan c;
+	c.bottom = lo;
+	c.depth = uint16_t(std::min(hi - lo, 65535));
+	c.kind = kind;
+	return water_pack_span(c);
+}
+
 uint32_t WaterSim::motion_word(int32_t cx, int32_t cz) const {
 	const int32_t tx = floor_div(cx, n_), tz = floor_div(cz, n_);
 	const Tile *t = tile_c(tx, tz);

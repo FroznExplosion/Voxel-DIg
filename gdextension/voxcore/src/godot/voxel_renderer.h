@@ -143,6 +143,7 @@ private:
 	std::vector<vox::WaterUpload> water_ups_;
 	std::vector<vox::WaterFarUpload> water_far_ups_;
 	uint32_t water_far_tiles_ = 0;
+	uint32_t water_dist_entries_ = 0;  // distant water entries drawn (WaterPlan section 19)
 	uint32_t water_slots_ = 0;
 	uint64_t water_upload_bytes_ = 0;
 	bool run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);

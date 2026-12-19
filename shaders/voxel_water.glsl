@@ -62,6 +62,12 @@ layout(set = 0, binding = 7, std430) restrict readonly buffer Far { uint far[]; 
 #define FAR_CELLS 8
 #define FAR_BOX (FAR_TABLE * 2)
 #define FAR_POOL (FAR_BOX + 8)
+// Distant water (gpu_layout.h, WaterPlan section 19): entries of 8 x 8 tiles, a cell a tile.
+#define DIST_EDGE 256
+#define DIST_TILES 8
+#define DIST_BASE (FAR_POOL + 2048 * 64)
+#define DIST_BOX (DIST_BASE + DIST_EDGE * DIST_EDGE * 2)
+#define DIST_POOL (DIST_BOX + 8)
 
 
 layout(push_constant, std430) uniform Params {
@@ -399,6 +405,65 @@ bool sea_trace(vec3 o, vec3 rd, float t_max, float amp_m, float vs, float time, 
 	return false;
 }
 
+// A far level's walk (sections 13 and 19): the summaries in its table (at `tbl`, its box at `boxo`,
+// its pool at `pool`), walked a cell (FC voxels) at a time, an entry (CELLS cells across) without
+// water in one step, only through its box, before t_lim. On a hit: true, and the hit's t, face axis,
+// exit t, kind and top.
+bool far_walk(uint tbl, uint boxo, uint pool, int FC, int CELLS, int EDGE, vec3 o, vec3 rd, vec3 inv_d, float t_lim,
+		inout float t_hit, inout int axis, inout float t_out, inout uint kind, inout int wtop) {
+	ivec3 blo = ivec3(int(far[boxo]), int(far[boxo + 1u]), int(far[boxo + 2u]));
+	ivec3 bhi = ivec3(int(far[boxo + 4u]), int(far[boxo + 5u]), int(far[boxo + 6u]));
+	vec3 lo = vec3(blo - pc.cam.xyz), hi = vec3(bhi - pc.cam.xyz);
+	vec3 b0 = (lo - o) * inv_d, b1 = (hi - o) * inv_d;
+	float enter = max(max(min(b0.x, b1.x), min(b0.y, b1.y)), min(b0.z, b1.z));
+	float leave = min(min(max(b0.x, b1.x), max(b0.y, b1.y)), max(b0.z, b1.z));
+	if (any(greaterThan(blo, bhi)) || enter > leave || leave < 0.0 || enter >= t_lim) {
+		return false;
+	}
+	vec2 d2 = rd.xz;
+	int EV = FC * CELLS;  // voxels along an entry
+	ivec2 fq = ivec2(floor_div(pc.cam.x, FC), floor_div(pc.cam.z, FC));
+	vec2 fr = vec2(pc.cam.xz - fq * FC);
+	float ft = max(enter, 0.0);
+	float ft_walk = min(t_lim, leave + 1.0);
+	for (int i = 0; i < 512 && ft <= ft_walk; i++) {
+		vec2 u = (o.xz + d2 * ft + fr) / float(FC);
+		ivec2 cell = fq + ivec2(floor(u));
+		ivec2 ent = ivec2(floor_div(cell.x, CELLS), floor_div(cell.y, CELLS));
+		uint e = uint(ent.x & (EDGE - 1)) + uint(EDGE) * uint(ent.y & (EDGE - 1));
+		uint key = (uint(ent.x) & 0xFFFFu) | (uint(ent.y) << 16u);
+		uint slot1 = far[tbl + e * 2u + 1u];
+		if (far[tbl + e * 2u] != key || slot1 == 0u) {
+			vec2 tlo = vec2(ent * EV - pc.cam.xz);
+			vec2 tnext = mix(tlo, tlo + float(EV), greaterThan(d2, vec2(0.0)));
+			vec2 tt = (tnext - o.xz) * inv_d.xz;
+			ft = max(min(tt.x, tt.y), ft) + 1e-3;
+			continue;
+		}
+		ivec2 l = cell - ent * CELLS;
+		uint s = far[pool + (slot1 - 1u) * uint(CELLS * CELLS) + uint(l.y * CELLS + l.x)];
+		vec2 cell_lo = vec2(cell - fq) * float(FC) - fr;
+		vec2 next = mix(cell_lo, cell_lo + float(FC), greaterThan(d2, vec2(0.0)));
+		vec2 tm = (next - o.xz) * inv_d.xz;
+		float t_cell = max(min(tm.x, tm.y), ft);
+		if (s != 0u) {
+			int ax;
+			float te;
+			float tn = span_hit(o, inv_d, cell, FC, s, ax, te);
+			if (te > 0.0 && tn < t_lim) {
+				t_hit = max(tn, 0.0);
+				axis = ax;
+				t_out = te;
+				kind = (s >> 30u) & 3u;
+				wtop = (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu);
+				return true;
+			}
+		}
+		ft = t_cell + 1e-3;
+	}
+	return false;
+}
+
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	if (px.x >= pc.size.x || px.y >= pc.size.y) {
@@ -546,60 +611,31 @@ void main() {
 		}
 		t = t_col + 1e-3;
 	}
-	// Far water (WaterPlan section 13): the summaries of wet tiles the table does not draw, walked a cell
-	// (40 cm) at a time, a tile without far water in one step, only through their box.
+	// Far water (WaterPlan section 13): the summaries of wet tiles the table does not draw, out to
+	// 410 m; then distant water (section 19), a span a tile, out to the last ring. Not t_end: that
+	// stops at the table's reach.
+	// Far away the rings' ground is coarse (a ring's voxels are 2^L of ring 0's): a pond in a small pit
+	// is under its coarse rim. Far water shows through ground up to two of that ring's voxels in front.
+	float t_ground = t_terrain;
+	if (t_terrain < 1e29) {
+		int L = 0;
+		while (L < max(pc.sea.z, 1) - 1 && t_terrain >= float(416 << L)) {
+			L++;
+		}
+		t_ground = t_terrain + (L >= 3 ? 2.0 * float(1 << L) : 0.0);
+	}
 	if ((pc.sea.w & 8) != 0) {
-		ivec3 blo = ivec3(int(far[FAR_BOX]), int(far[FAR_BOX + 1]), int(far[FAR_BOX + 2]));
-		ivec3 bhi = ivec3(int(far[FAR_BOX + 4]), int(far[FAR_BOX + 5]), int(far[FAR_BOX + 6]));
-		vec3 lo = vec3(blo - pc.cam.xyz), hi = vec3(bhi - pc.cam.xyz);
-		vec3 b0 = (lo - o) * inv_d, b1 = (hi - o) * inv_d;
-		float enter = max(max(min(b0.x, b1.x), min(b0.y, b1.y)), min(b0.z, b1.z));
-		float leave = min(min(max(b0.x, b1.x), max(b0.y, b1.y)), max(b0.z, b1.z));
-		// Not t_end: that stops at the table's reach.
-		float t_lim = min(hit ? t_hit : t_terrain, float((FAR_EDGE / 2 - 1) * 64));
-		if (!any(greaterThan(blo, bhi)) && enter <= leave && leave >= 0.0 && enter < t_lim) {
-			const int FC = FAR_CELL;
-			ivec2 fq = ivec2(floor_div(pc.cam.x, FC), floor_div(pc.cam.z, FC));
-			vec2 fr = vec2(pc.cam.xz - fq * FC);
-			float ft = max(enter, 0.0);
-			float ft_walk = min(t_lim, leave + 1.0);
-			for (int i = 0; i < 512 && ft <= ft_walk; i++) {
-				vec2 u = (o.xz + d2 * ft + fr) / float(FC);
-				ivec2 cell = fq + ivec2(floor(u));
-				ivec2 tile = ivec2(floor_div(cell.x, FAR_CELLS), floor_div(cell.y, FAR_CELLS));
-				uint e = uint(tile.x & (FAR_EDGE - 1)) + uint(FAR_EDGE) * uint(tile.y & (FAR_EDGE - 1));
-				uint key = (uint(tile.x) & 0xFFFFu) | (uint(tile.y) << 16u);
-				uint slot1 = far[e * 2u + 1u];
-				if (far[e * 2u] != key || slot1 == 0u) {
-					vec2 tlo = vec2(tile * 64 - pc.cam.xz);
-					vec2 tnext = mix(tlo, tlo + 64.0, greaterThan(d2, vec2(0.0)));
-					vec2 tt = (tnext - o.xz) * inv_d.xz;
-					ft = max(min(tt.x, tt.y), ft) + 1e-3;
-					continue;
-				}
-				ivec2 l = cell - tile * FAR_CELLS;
-				uint s = far[FAR_POOL + (slot1 - 1u) * uint(FAR_CELLS * FAR_CELLS) + uint(l.y * FAR_CELLS + l.x)];
-				vec2 cell_lo = vec2(cell - fq) * float(FC) - fr;
-				vec2 next = mix(cell_lo, cell_lo + float(FC), greaterThan(d2, vec2(0.0)));
-				vec2 tm = (next - o.xz) * inv_d.xz;
-				float t_cell = max(min(tm.x, tm.y), ft);
-				if (s != 0u) {
-					int ax;
-					float te;
-					float tn = span_hit(o, inv_d, cell, FC, s, ax, te);
-					if (te > 0.0 && tn < t_lim) {
-						hit = true;
-						t_hit = max(tn, 0.0);
-						axis = ax;
-						t_out = te;
-						kind = (s >> 30u) & 3u;
-						wtop = (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu);
-						t_end = t_terrain;  // seen through to the ground behind it
-						break;
-					}
-				}
-				ft = t_cell + 1e-3;
-			}
+		float t_lim = min(hit ? t_hit : t_ground, float((FAR_EDGE / 2 - 1) * 64));
+		if (far_walk(0u, uint(FAR_BOX), uint(FAR_POOL), FAR_CELL, FAR_CELLS, FAR_EDGE, o, rd, inv_d, t_lim, t_hit, axis, t_out, kind, wtop)) {
+			hit = true;
+			t_end = max(t_terrain, t_hit + 20.0);  // seen through to the ground behind it (a metre at least)
+		}
+	}
+	if ((pc.sea.w & 32) != 0) {
+		float t_lim = min(hit ? t_hit : t_ground, float((DIST_EDGE / 2 - 1) * DIST_TILES * 64));
+		if (far_walk(uint(DIST_BASE), uint(DIST_BOX), uint(DIST_POOL), 64, DIST_TILES, DIST_EDGE, o, rd, inv_d, t_lim, t_hit, axis, t_out, kind, wtop)) {
+			hit = true;
+			t_end = max(t_terrain, t_hit + 20.0);
 		}
 	}
 	// The generated sea.

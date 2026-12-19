@@ -296,6 +296,7 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["water_gpu_ms"] = water_gpu_ms_;
 	d["water_slots"] = int64_t(water_slots_);
 	d["water_far_tiles"] = int64_t(water_far_tiles_);
+	d["water_dist_entries"] = int64_t(water_dist_entries_);
 	d["water_upload_bytes"] = int64_t(water_upload_bytes_);
 	d["water_pipeline"] = water_pipeline_.is_valid();
 	d["callback_cpu_ms"] = callback_cpu_ms_;
@@ -1121,8 +1122,8 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	uint32_t with = 0;
 	water->take_uploads(water_ups_, with);
 	water_far_ups_.clear();
-	uint32_t far = 0;
-	water->take_far_uploads(water_far_ups_, far);
+	uint32_t far = 0, dist = 0;
+	water->take_far_uploads(water_far_ups_, far, dist);
 	const int column_vox = water->get_column_voxels();
 	const int32_t sea_level = water->sea_level_voxels();
 	uint32_t splash[vox::WATER_EXTRA_UINTS];
@@ -1167,7 +1168,8 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	water_slots_ = with;
 	water_far_tiles_ = far;
 	const bool sea = sea_level != INT32_MIN;
-	if (with == 0 && far == 0 && !sea && !splashing) {
+	water_dist_entries_ = dist;
+	if (with == 0 && far == 0 && dist == 0 && !sea && !splashing) {
 		return false;
 	}
 	// The ring march's push constants; cam.w the column width, sun_dir.w the time, ground_color.w how
@@ -1178,8 +1180,8 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	// The sea (WaterPlan step 4): its level, the terrain's seed, the rings, flags (bit 0 slots with
 	// water, bit 1 the sea, bit 2 the camera in the sea: under the level over the generated bed).
 	// Bit 3: far water (WaterPlan section 13).
-	// Bit 4: splashes to draw (WaterPlan section 16).
-	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], (with > 0 ? 1 : 0) | (far > 0 ? 8 : 0) | (splashing ? 16 : 0) };
+	// Bit 4: splashes to draw (WaterPlan section 16). Bit 5: distant water (section 19).
+	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], (with > 0 ? 1 : 0) | (far > 0 ? 8 : 0) | (splashing ? 16 : 0) | (dist > 0 ? 32 : 0) };
 	if (sea) {
 		sea_push[3] |= 2;
 		const int32_t bed = vox::TerrainGen(water_seed_).height(cam[0], cam[2], 0);
