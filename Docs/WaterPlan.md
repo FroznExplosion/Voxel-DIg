@@ -614,7 +614,10 @@ the water given to the bodies), VoxelWater (`surface_between`, columns kept betw
   back over the water's colour (it drops depth-0 pixels), so the view up and sideways out of a pond
   showed the plain sky. The water pass now writes the depth of the point where the ray leaves the
   water there.
-- Cost: unchanged within the noise (`--water`: the pond 0.080 ms from above, 0.110 grazing).
+- Cost: the pond 0.080 ms from above, 0.110 grazing (`--water`, as before); the `--flood` pass's water
+  pass 0.487 ms mean (0.447 before: the caustics under the flood's water), 0 of 23,213 frames over
+  20 ms, the water's tick 24.7 ms mean, busiest 38.5 (quiet rerun; a first run at 32.6 ms had other
+  load on the machine).
 
 **Bodies in water:** each update, a live body's bounds are sampled on a 3 x 3 grid for the water's
 surface (`surface_between`); each ninth is pushed up by the weight of the water it displaces (its

@@ -17,7 +17,9 @@ Details: [WaterPlan.md](WaterPlan.md) section 14.
 - `VoxelWater.surface_between` (bodies, swimming) keeps the columns asked about and reads them again
   between ticks.
 - Probes: `water_ring_probe` 14 (rock arm through a 2 m pool at 3.9 m/s, free fall 6.1; a light arm
-  floats), `body_probe` 11, `--water` 16 (new picture shots/water_under_up_20cm.png), `--flood` 8.
+  floats), `body_probe` 11, `--water` 16 (new picture shots/water_under_up_20cm.png), `--flood` 8
+  (quiet: 0 of 23,213 frames over 20 ms, water pass 0.487 ms mean (was 0.447: caustics), the water's
+  tick 24.7 ms mean, busiest 38.5).
 - Not yet: splashes, currents carrying bodies, per-material density.
 
 ## 2026-12-18: Water past 100 m (frozen water is drawn out to 410 m)
