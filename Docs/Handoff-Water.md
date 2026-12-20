@@ -62,7 +62,7 @@ The build order (WaterPlan section 4) is done. What is left, as the user wants i
 - Per-material density: done (section 20). (Done: waterfalls and
   foam, under water, buoyancy, splashes, currents, the bucket drawn: sections 11, 14, 16, 17.)
 - Water far away: done to ~3.3 km (sections 13, 19).
-- The sea: waves done (section 18); left: waves running up the beach, a channel cut off from the sea
+- The sea: waves done, running up the beach too (sections 18, 21); left: a channel cut off from the sea
   stays sea (sources), sea deeper than 51 m is never simulated.
 - The pipes (WaterPlan sections 10, 12, 15): the node graph is kept between ticks; decide is now the
   largest part of a flood's tick; water in a passage under a ceiling has no pressure; a flood past the

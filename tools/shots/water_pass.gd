@@ -139,6 +139,24 @@ func _sea() -> void:
 		shore = land + dir * (0.25 * k)
 		if VoxCore.gen_height(scene.SEED, floori(shore.x / 0.05), floori(shore.z / 0.05), 0) < roundi(sea_m / 0.05):
 			break
+	# Section 21: the waves run up the beach. Looking down at the shore line from 3 m, two pictures
+	# 1.5 s apart: the water's edge moves over the sand (the swell's crests and troughs).
+	var side := Vector3(-dir.z, 0.0, dir.x)
+	scene.camera.look_from(Vector3(shore.x, sea_m + 3.0, shore.z) - dir * 3.0 + side * 2.0, Vector3(shore.x, sea_m, shore.z) + dir * 1.0)
+	for i in 30:
+		await _frame()
+	var beach_a := _shot("beach_a")
+	var tb := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tb < 1500:
+		await _frame()
+	var beach_b := _shot("beach_b")
+	var swash := 0.0
+	for y in range(beach_a.get_height() / 4, beach_a.get_height() * 3 / 4, 8):
+		for x in range(beach_a.get_width() / 4, beach_a.get_width() * 3 / 4, 8):
+			var ca := beach_a.get_pixel(x, y)
+			var cb := beach_b.get_pixel(x, y)
+			swash += absf(ca.r - cb.r) + absf(ca.g - cb.g) + absf(ca.b - cb.b)
+	swash /= float((beach_a.get_height() / 2 / 8) * (beach_a.get_width() / 2 / 8))
 	# A trench along that line, 1.5 m wide, its floor 1 m under the sea level: boxes stepping 1 m from
 	# 6 m inland to 2 m out.
 	for k in range(-6, 3):
@@ -171,6 +189,7 @@ func _sea() -> void:
 			wave_hi - wave_lo > 0.1 and wave_hi <= water.sea_waves + 0.001 and wave_lo >= -water.sea_waves - 0.001,
 			"%.2f..%.2f m" % [wave_lo, wave_hi])
 	_check("the sea with waves close by costs under 0.5 ms", gpu_waves.y < 0.5, "%.3f ms" % gpu_waves.y)
+	_check("the waves run up the beach: the shore moves between two pictures 1.5 s apart", swash > 0.04, "mean change %.3f" % swash)
 	_check("a trench dug from the shore fills with sea up to the level", n > 0 and full == n, "%d of %d spans 4 m inland" % [full, n])
 	# T: back on the mountain, then to the nearest beach: standing on land, the sea just ahead.
 	scene.camera.look_from(spawn, spawn + Vector3(10.0, 0.0, 10.0))

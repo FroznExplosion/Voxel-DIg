@@ -264,7 +264,7 @@ float splash_spray(vec3 o, vec3 rd, float t_max, float time, float vs, out float
 // Is the plane point p (camera-relative level-0 voxels) generated sea, as the ring drawing it sees the
 // ground? Ring L spans 8 sectors of 64 << L voxels each way from a centre near the camera.
 bool sea_here(vec3 p, out int top) {
-	top = pc.sea.x;
+	top = 1 << 29;  // past the last ring: nothing (not even the waves' run-up)
 	vec3 a = abs(p);
 	float d = max(a.x, max(a.y, a.z));
 	int rings = max(pc.sea.z, 1);
@@ -650,7 +650,11 @@ void main() {
 			float lim = min(t_terrain, hit ? t_hit : 1e30);
 			if (sea_trace(o, rd, lim, sea_amp, vs, pc.sun_dir.w, ts)) {
 				vec3 sp = o + rd * ts;
-				if (sea_here(sp, sea_bed) || sim_sea(sp)) {
+				// Generated sea, a sea column the water simulates, or a beach the waves run up (ground
+				// under the crests' height: where the sand is higher the march's depth hides the water).
+				bool here = sea_here(sp, sea_bed);
+				bool swash = !here && sea_bed < pc.sea.x + int(ceil(sea_amp / vs));
+				if (here || swash || sim_sea(sp)) {
 					t_surf = ts;
 					hit = true;
 					t_hit = ts;
@@ -744,11 +748,13 @@ void main() {
 			float dist_m = length(rel);
 			float hw = sea_wave(wpos.xz, time, sea_amp, dist_m / 60.0, g);
 			sl -= g;
-			float depth_m = float(pc.sea.x - sea_bed) * vs;
-			if (depth_m > 0.0 && depth_m < 3.0) {
+			// The water's depth over the generated ground here (on the beach: the wave over the sand).
+			float depth_m = float(pc.sea.x - sea_bed) * vs + hw;
+			if (depth_m < 3.0 && sea_bed < (1 << 28)) {
 				float shallow = 1.0 - smoothstep(0.3, 3.0, depth_m);
 				float crest = smoothstep(0.25, 0.85, hw / sea_amp);
-				foam = max(foam, shallow * (crest * 0.95 + 0.12));
+				float film = 1.0 - smoothstep(0.0, 0.25, depth_m);  // the run-up's thin edge: white
+				foam = max(foam, max(shallow * (crest * 0.95 + 0.12), film * 0.85));
 			}
 		}
 		if ((pc.sea.w & 16) != 0) {
