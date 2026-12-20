@@ -3,6 +3,14 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-20: Waves running up the beach
+
+Details: [WaterPlan.md](WaterPlan.md) section 21.
+
+- The sea's swell now washes over the sand and pulls back (drawn over beach ground under the crests),
+  with white water at its thin edge. Drawn only (swimming still stops at the generated shore line).
+- `--water` 24 (quiet): the coast 0.087 ms, the sea close by 0.110 ms.
+
 ## 2026-12-20: Density by material
 
 Details: [WaterPlan.md](WaterPlan.md) section 20.

@@ -799,3 +799,19 @@ floats).
   checks (the splash moved no water, the light arm still bobbing, the plank not carried); the next two
   runs passed all 18. The probe ticks the water on its worker every frame, so slow first frames (shader
   compiles) shift when ticks land against the bodies. Not chased further.
+
+## 21. Waves running up the beach (2026-12-20)
+
+`shaders/voxel_water.glsl` (the sea's acceptance and its shallows foam). `--water` 24 (new: the
+shore line moves between two pictures 1.5 s apart; shots/water_beach_a_20cm.png and _b).
+
+- The traced sea (section 18) is drawn also over beach ground whose generated top is under the
+  crests' height (the level plus `sea_waves`); where the sand is higher than the wave the march's
+  depth hides it. So crests wash over the sand and troughs leave it, and the shore line moves with the
+  swell. The run-up's thin edge (under 25 cm of water over the generated ground) is white.
+- Drawn only: swimming and bodies still find the sea only where the generated ground is under the
+  level. The run-up is the swell's own height (no amplification on the slope, no backwash flow).
+- Cost (quiet, RTX 3070 Ti, uncapped): the coast 0.087 ms (0.083 before), along the sea 0.110 ms; the
+  rest of `--water` unchanged (pond 0.067 / 0.120, splash 0.133, far 0.038, distant 0.028).
+- A first, unmeasured `--water` run of this change overlapped another chat's Godot (its timings were
+  thrown away; the quiet rerun above waited for the machine to be quiet for a minute).
