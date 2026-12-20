@@ -32,6 +32,19 @@
 
 namespace vox {
 
+// kg/m^3 of a voxel of material m (terrain_gen.h GenMaterial; WaterPlan section 20): rock 2,600,
+// sand 1,600, dirt 1,500, grass (turf) 1,300, snow 450 (it floats); others 2,000. Water is 1,000.
+inline float material_density(uint32_t m) {
+	switch (m) {
+		case 1: return 1300.f;  // grass
+		case 2: return 1500.f;  // dirt
+		case 3: return 2600.f;  // rock
+		case 7: return 1600.f;  // sand
+		case 8: return 450.f;   // snow
+		default: return 2000.f;
+	}
+}
+
 struct BodyGrid {
 	int32_t dims[3] = { 0, 0, 0 };
 	uint32_t words_per_row = 0;
@@ -99,7 +112,8 @@ public:
 	};
 	// The splashes since the last call (main thread).
 	void take_splashes(std::vector<Splash> &out) { out.swap(splashes_); splashes_.clear(); }
-	// kg/m^3 of new bodies (2,000: rock and earth; under 1,000 floats). Water is 1,000.
+	// kg/m^3 of new bodies (under 1,000 floats; water is 1,000). 0 (the default): by material (WaterPlan section 20): each new body is the mean of its voxels'
+	// materials' densities (material_density).
 	void set_density(float d) { density_ = d; }
 	float density() const { return density_; }
 
@@ -157,7 +171,7 @@ private:
 	int max_bodies_ = 32;
 	WaterSurface water_;
 	std::vector<Splash> splashes_;
-	float density_ = 2000.0f;
+	float density_ = 0.0f;
 	void buoyancy(float dt);
 	Stats stats_;
 

@@ -142,12 +142,12 @@ func _bframe(phys: VoxelPhysics, focus: Vector3) -> void:
 
 ## Section 14: an arm of rock cut loose over the pool falls in. Rock (2,000 kg/m^3) sinks, slowed, and
 ## rests on the floor; the same arm at 500 kg/m^3 floats, the surface between its bottom and top.
-func _drop_arm(phys: VoxelPhysics, rock: int, q: Vector3, fy: float, z0: float, density: float) -> Dictionary:
+func _drop_arm(phys: VoxelPhysics, rock: int, q: Vector3, fy: float, z0: float, density: float, arm := -1) -> Dictionary:
 	phys.set_body_density(density)
 	var focus := Vector3(q.x + 1.6, fy + 2.0, q.z + 1.6)
 	# A pillar from the floor at the pool's -x side, and an arm over the water 1 m above the surface.
 	rings.edit_box(Vector3(q.x + 0.3, fy, q.z + z0), Vector3(q.x + 0.7, fy + 3.4, q.z + z0 + 0.4), 1, rock)
-	rings.edit_box(Vector3(q.x + 0.7, fy + 3.0, q.z + z0), Vector3(q.x + 2.3, fy + 3.4, q.z + z0 + 0.4), 1, rock)
+	rings.edit_box(Vector3(q.x + 0.7, fy + 3.0, q.z + z0), Vector3(q.x + 2.3, fy + 3.4, q.z + z0 + 0.4), 1, rock if arm < 0 else arm)
 	for i in 40:
 		await _bframe(phys, focus)
 	var before := phys.get_bodies().size()
@@ -208,7 +208,7 @@ func _bodies(phys: VoxelPhysics, rock: int, q: Vector3, fy: float) -> void:
 			"%d body splashes, %d drawn, %d moved water (%d units)" % [bsplash, ws.splashes, ws.splashes_sim, ws.units_splashed])
 	r = await _drop_arm(phys, rock, q, fy, 0.4, 500.0)
 	tr = r.track
-	phys.set_body_density(2000.0)
+	phys.set_body_density(0.0)
 	if tr.size() < 120:
 		check("a light arm (500 kg/m^3) floats", false, "%d frames tracked" % tr.size())
 		return
@@ -218,6 +218,18 @@ func _bodies(phys: VoxelPhysics, rock: int, q: Vector3, fy: float) -> void:
 	check("a light arm (500 kg/m^3) floats: the surface between its bottom and top, at rest",
 			last[1] < surface and last[2] > surface and last[1] > fy + 0.3 and absf(last[1] - early[1]) < 0.05,
 			"bottom %.2f, top %.2f, surface %.2f; moved %.3f m in the last second" % [last[1], last[2], surface, absf(last[1] - early[1])])
+	# Section 20: by material (the default): an arm of snow (450 kg/m^3) floats.
+	var snow := VoxelRings.make_value(Color(0.94, 0.95, 0.97), 8)
+	r = await _drop_arm(phys, rock, q, fy, 2.4, 0.0, snow)
+	tr = r.track
+	if tr.size() < 120:
+		check("an arm of snow floats (density by material)", false, "%d frames tracked" % tr.size())
+		return
+	last = tr[-1]
+	note("snow arm: rests %.2f..%.2f m (surface %.2f)" % [last[1], last[2], surface])
+	check("an arm of snow floats (density by material, 450 kg/m^3): the surface between its bottom and top",
+			last[1] < surface and last[2] > surface and last[1] > fy + 0.3,
+			"bottom %.2f, top %.2f, surface %.2f" % [last[1], last[2], surface])
 
 
 ## Section 16: a current carries what floats. A spring at the head of a rock channel 1.6 m long runs
@@ -270,7 +282,7 @@ func _current(phys: VoxelPhysics, rock: int) -> void:
 				if x0 == INF:
 					x0 = c.x
 				x1 = c.x
-	phys.set_body_density(2000.0)
+	phys.set_body_density(0.0)
 	note("plank: centre x %.2f -> %.2f m (%.2f m down the stream), in water %d" % [x0, x1, x1 - x0, wet])
 	check("a current carries a floating plank down the stream (over 0.5 m)",
 			ok and wet >= 1 and x0 != INF and x1 - x0 > 0.5,

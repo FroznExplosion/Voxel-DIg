@@ -3,6 +3,15 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-20: Density by material
+
+Details: [WaterPlan.md](WaterPlan.md) section 20.
+
+- Pieces cut loose weigh what their materials do: rock 2,600 kg/m^3, sand 1,600, dirt 1,500, grass
+  1,300, snow 450. Snow floats; the rest sink. `set_body_density(0)` (the default) is by material.
+- `water_ring_probe` 18 (an arm of snow floats). One flaky first run after a build (3 timing-bound
+  checks), then 18/18 twice.
+
 ## 2026-12-19: Water past 410 m
 
 Details: [WaterPlan.md](WaterPlan.md) section 19.

@@ -784,3 +784,18 @@ the same hour, this morning's build (section 15) against today's last: 26.8 agai
 did not slow the tick (the bench, the simulation alone, is unchanged too: 8.18 ms); the machine was
 slower in the afternoon. The water pass's +0.03 ms is the sea's trace and the splash checks. Fly
 pass: 1.45 ms frame mean (baseline 1.43), 0 over 20 ms.
+
+## 20. Density by material (2026-12-20)
+
+`core/bodies.h` (`material_density`), BodySet (a body's density at creation), VoxelPhysics
+(`set_body_density`: 0, the default, is by material). `water_ring_probe` 18 (new: an arm of snow
+floats).
+
+- A new body's density is the mean of its voxels' materials' densities: rock 2,600 kg/m^3, sand
+  1,600, dirt 1,500, grass (turf) 1,300, snow 450, others 2,000. Water is 1,000: snow floats, the rest
+  sink (rock fastest). Jolt's mass and the buoyancy use it. `set_body_density(d > 0)` still makes every
+  new body `d` (the probes' rock and light arms).
+- Seen once: the first `water_ring_probe` run right after a library build failed three timing-bound
+  checks (the splash moved no water, the light arm still bobbing, the plank not carried); the next two
+  runs passed all 18. The probe ticks the water on its worker every frame, so slow first frames (shader
+  compiles) shift when ticks land against the bodies. Not chased further.
