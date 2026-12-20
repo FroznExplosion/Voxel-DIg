@@ -1019,6 +1019,10 @@ Dictionary VoxelWater::get_stats() const {
 	}
 	d["sea_filled"] = s.sea_filled;
 	d["sea_filled_last"] = int64_t(s.sea_filled_last);
+	d["sea_cut_checks"] = int64_t(s.sea_cut_checks);
+	d["sea_cut_visited"] = int64_t(s.sea_cut_visited);
+	d["sea_cut_columns"] = int64_t(s.sea_cut_columns);
+	d["units_cut_off"] = s.units_cut_off;
 	d["moves_last"] = int64_t(s.moves_last);
 	d["processed_total"] = int64_t(s.processed_total);
 	d["tick_ms_last"] = s.tick_ms_last;

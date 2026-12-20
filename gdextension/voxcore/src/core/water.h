@@ -179,6 +179,7 @@ struct WaterConfig {
 	int flow_threads = 4;                // the substeps' threads (the tick's own included; 1: on the tick's thread)
 	int flow_parallel_nodes = 16384;     // ... used from this many nodes (fewer are not worth waking them)
 	bool flow_keep_graph = true;         // keep the pipes' nodes and links from tick to tick (section 15; false: made anew each tick)
+	int sea_cut_max_columns = 16384;     // a dug sea channel this big is taken to reach the sea (section 22)
 };
 
 struct WaterStats {
@@ -198,6 +199,10 @@ struct WaterStats {
 	uint32_t drop_searches_last = 0;  // flow_dirs searches run in the last tick (fed water on the level)
 	uint32_t sea_filled_last = 0;  // columns made (or made again) sea in the last tick
 	int64_t sea_filled = 0;        // ... in all
+	uint64_t sea_cut_checks = 0;   // dug sea columns' searches for the open sea (section 22)
+	uint64_t sea_cut_visited = 0;  // ... columns they visited
+	uint64_t sea_cut_columns = 0;  // dug sea columns cut off from the sea, made finite water
+	int64_t units_cut_off = 0;     // ... the finite units that made
 	uint64_t moves_last = 0;       // finite transfers in the last tick
 	uint64_t processed_total = 0;
 	double tick_ms_last = 0.0;
@@ -388,6 +393,7 @@ private:
 	std::vector<Fed> feds_;
 	std::vector<Displace> displaces_;
 	std::vector<Col> seas_;  // columns joining the sea (ground open at the level beside it)
+	std::vector<Col> sea_bfs_;  // sea_cut_check's search
 	int32_t sea_level_ = INT32_MIN;
 	WaterGenHeight sea_height_;
 	std::vector<Col> seeds_;
@@ -480,6 +486,10 @@ private:
 	bool gen_sea(const Col &c);
 	bool sea_fill(const Col &c);
 	bool has_sea(const Col &c) const;
+	// A dug sea column (joined, not generated): does its channel still reach the open sea at the level?
+	// If not, the channel's sea spans become finite water (a pond at the level). Columns visited are
+	// stamped `stamp` (one search a channel a tick). Section 22.
+	void sea_cut_check(const Col &start, uint32_t stamp);
 	void wake(const Col &c);
 	void wake_around(const Col &c);
 	// Its tile must be packed again, and the tile beside it when it is on the edge (a neighbour's motion

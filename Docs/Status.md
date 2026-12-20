@@ -3,6 +3,18 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-20: A sea channel cut off from the sea is a pond
+
+Details: [WaterPlan.md](WaterPlan.md) section 22.
+
+- Fill in the mouth of a channel dug from the shore and the channel becomes still finite water at the
+  sea level (it drains and spills as any water); dig the mouth open and it joins the sea again. A
+  walled-off part of the generated sea still stays sea.
+- Fixed on the way: at 20 cm a pond level with a deeper pit beside it never went calm (half a
+  millimetre sloshing between two columns for ever). Bench breach 7.08 ms a tick (8.14 before).
+- `water_probe` 96 (3 new a size), `body_probe` 11, `water_bench_probe` 12, `water_ring_probe` 18,
+  `--flood` 8/8 (frames 1.71 ms, water pass 0.500 ms; main's library in the same hour 1.71 / 0.496).
+
 ## 2026-12-20: Waves running up the beach
 
 Details: [WaterPlan.md](WaterPlan.md) section 21.

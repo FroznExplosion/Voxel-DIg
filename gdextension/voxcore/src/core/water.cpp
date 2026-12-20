@@ -661,6 +661,75 @@ bool WaterSim::sea_fill(const Col &c) {
 	return changed;
 }
 
+void WaterSim::sea_cut_check(const Col &start, uint32_t stamp) {
+	const int32_t L = sea_level_;
+	auto sea_at_level = [L](const Col &c) {
+		const WaterSpan *s = c.spans();
+		for (int k = 0; s && k < WATER_SPANS; ++k) {
+			if (s[k].depth > 0 && s[k].kind == WATER_SOURCE && s[k].aux == WATER_AUX_SEA && s[k].top() == L) {
+				return true;
+			}
+		}
+		return false;
+	};
+	ground_missing_ = false;
+	start.t->visit[start.i] = stamp;
+	if (blocked(start, L - 1)) {
+		return;  // filled in at the level: its span is displaced when it is decided
+	}
+	sea_bfs_.clear();
+	sea_bfs_.push_back(start);
+	bool open = false;  // reaches the generated sea open at the level (or too big to tell)
+	for (size_t q = 0; q < sea_bfs_.size() && !open; ++q) {
+		const Col c = sea_bfs_[q];
+		for (int d = 0; d < 4; ++d) {
+			Col n = nbr(c, d);
+			if (n.t->visit[n.i] == stamp || blocked(n, L - 1)) {
+				continue;  // seen, or a wall at the level (the filled-in mouth)
+			}
+			if (gen_sea(n)) {
+				open = true;
+				break;
+			}
+			if (sea_at_level(n)) {
+				n.t->visit[n.i] = stamp;
+				sea_bfs_.push_back(n);
+			}
+		}
+		if (sea_bfs_.size() > size_t(cfg_.sea_cut_max_columns)) {
+			open = true;
+		}
+	}
+	st_.sea_cut_checks++;
+	st_.sea_cut_visited += sea_bfs_.size();
+	if (open) {
+		return;
+	}
+	if (ground_missing_) {
+		wake(start);  // a wall may only be ground not known yet: look again once it is
+		st_.ground_waits_last++;
+		return;
+	}
+	// Cut off: the channel is a pond at the level, finite water from here on (it drains and spills).
+	for (const Col &c : sea_bfs_) {
+		WaterSpan *s = c.spans();
+		for (int k = 0; s && k < WATER_SPANS; ++k) {
+			WaterSpan &w = s[k];
+			if (w.depth > 0 && w.kind == WATER_SOURCE && w.aux == WATER_AUX_SEA) {
+				w.kind = WATER_FINITE;
+				w.aux = 0;
+				st_.units_finite += w.depth;
+				st_.units_cut_off += w.depth;
+				if (!c.t->flow.empty()) {
+					c.t->flow[size_t(c.i) * WATER_SPANS + size_t(k)] = FlowRec{};
+				}
+			}
+		}
+		st_.sea_cut_columns++;
+		mark_changed(c);
+	}
+}
+
 void WaterSim::set_focus(int32_t x, int32_t z) {
 	focus_[0] = floor_div(x, C_);
 	focus_[1] = floor_div(z, C_);
@@ -719,6 +788,15 @@ void WaterSim::tick() {
 				}
 			}
 		}
+		// A dug channel whose mouth was filled in is cut off from the sea: a pond (section 22). Its woken
+		// columns search for the open sea, once a channel a tick.
+		const uint32_t stamp = ++visit_stamp_;
+		for (const Col &c : cur_) {
+			if (c.t->visit[c.i] != stamp && !gen_sea(c) && has_sea(c)) {
+				sea_cut_check(c, stamp);
+			}
+		}
+		visit_stamp_++;  // levelling's stamp, not the search's
 	}
 	for (const Col &c : cur_) {
 		ground_missing_ = false;
@@ -995,6 +1073,9 @@ void WaterSim::decide(const Col &c) {
 			bool sea = false;
 			for (int k = 0; s && k < WATER_SPANS; ++k) {
 				sea |= s[k].depth > 0 && s[k].kind == WATER_SOURCE && s[k].aux == WATER_AUX_SEA && s[k].top() == L;
+			}
+			if (sea && blocked(n, L - 1)) {
+				sea = false;  // filled in at the level this tick: its span is displaced, it is no way to the sea
 			}
 			// A generated sea column not woken yet counts as it would be.
 			sea_near_ = sea_near_ || sea || gen_sea(n);
@@ -2007,7 +2088,12 @@ void WaterSim::flow() {
 					// No more than the room under the receiver's ceiling (a flooded cave passage): the
 					// write-back took the rest back every tick, in chains.
 					q = std::clamp(q, -a.room, b.room);
-					if (std::fabs(q) < EPS && std::fabs(h) < THETA) {
+					// A small pipe between deep water still running against a tiny head is the turn of a slosh
+					// the rounding to 1/256 keeps alive: it stops there. (At 20 cm two columns 11 deep traded
+					// 11/256 of a voxel every two ticks for ever, never calm; section 22.) Thin water is left
+					// its momentum: a spreading sheet runs on it against small heads.
+					const bool slosh = q * h < 0.f && std::fabs(q) < 4.f * EPS && std::fabs(h) < 0.125f && std::min(hda, hdb) >= 4.f;
+					if ((std::fabs(q) < EPS && std::fabs(h) < THETA) || slosh) {
 						q = 0.f;
 					}
 					a.out[k] = std::max(q, 0.f);
