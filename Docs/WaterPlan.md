@@ -303,9 +303,9 @@ added to its comparison), `water_probe` 75 (6 new a size), `--water` pass 11 (7 
   would leave a step at the shore). Bounded: only dug ground is open at the level beside the sea.
   A dry column beside the sea whose ground is being rebuilt after an edit stays active until its
   ground is there (the `--water` pass's trench found that it was dropped).
-  - Consequences: sea columns are sources, so the sea cannot be drained or pumped out; a channel
-    cut off from the sea stays sea (sources never dry). Sea deeper than the ground scan (51 m) is
-    never simulated, only drawn.
+  - Consequences: sea columns are sources, so the sea cannot be drained or pumped out. A dug channel
+    cut off from the sea becomes a pond (section 22); a walled-off part of the generated sea stays sea.
+    Sea deeper than the ground scan (51 m) is never simulated, only drawn.
 - **Buckets and swimming** read the sea as the function where it was never simulated: the water
   raycast hits the plane where the column under it is sea (`"sea": true`), a bucket fills from it and
   it never runs dry, `surface_at` gives the level over the sea bed (from 10 cm under it), so
@@ -815,3 +815,41 @@ shore line moves between two pictures 1.5 s apart; shots/water_beach_a_20cm.png 
   rest of `--water` unchanged (pond 0.067 / 0.120, splash 0.133, far 0.038, distant 0.028).
 - A first, unmeasured `--water` run of this change overlapped another chat's Godot (its timings were
   thrown away; the quiet rerun above waited for the machine to be quiet for a minute).
+
+## 22. A sea channel cut off from the sea (2026-12-20)
+
+`core/water` (`sea_cut_check`, the join rule, a pipe stop rule), `water_probe` 96 (3 new a size).
+
+- A dug sea column (one that joined the sea, not generated sea) that is woken searches the sea spans
+  open at the level around it for generated sea open at the level, at the start of the tick, once a
+  channel a tick (the columns it visits are stamped). Not found: every sea span of the channel becomes
+  finite water at the level (a pond: it drains, spills and is scooped as any water; counted in
+  `units_cut_off`). Found, or over `sea_cut_max_columns` (16,384) visited: it stays sea. Ground not
+  known yet counts as no wall (the start looks again next tick).
+- Only an edit wakes a dug sea column (sea spans never wake their neighbours), so the search runs when
+  the ground beside a channel changes: digging a channel costs one search a tick along it (the probe:
+  19 searches over 288 columns for a 32-column channel at 20 cm).
+- The join rule no longer takes a neighbour filled in at the level (its sea span is displaced when it
+  is decided) as the way to the sea: the pond beside a filled-in mouth was joined again in the same tick.
+- Digging the mouth open again joins the pond to the sea a column a tick, as any channel.
+- Left: a walled-off part of the generated sea stays sea (generated columns are sea wherever woken,
+  and the drawing and swimming read them as the sea function).
+
+**Found on the way: a slosh that never calmed.** At 20 cm a pond level with the water of a deeper pit
+beside it (both 11 voxels deep) stayed active for ever: two columns traded 11/256 of a voxel every two
+ticks, the pipe's flux (0.013-0.015 voxel a substep) just over the stop threshold, the rounding to
+1/256 feeding the slosh. With or without the kept graph; at 10 and 40 cm the same pond calmed. Now a
+pipe between water at least 4 voxels deep on both sides, still running against a head under 1/8 voxel
+with under 0.04 voxel a substep, stops (the turn of the slosh; `level_body` levels what is left).
+Tried first and taken back: the same rule for any depth. It stopped thin sheets spreading on their
+momentum, and a pour beside the pit dried before it reached it (`water_probe` 2 failures).
+
+**Measured** (2026-12-20 afternoon, quiet by tasklist, RTX 3070 Ti, uncapped): `water_probe` 96,
+`body_probe` 11, `water_bench_probe` 12, `water_ring_probe` 18. The bench's breach at 20 cm 7.08 ms a
+tick (8.14-8.18 before; build 773 ms, 32% of nodes made anew); the slosh rule leaves its front as it
+was (33.0 m at 10 s, 77.2 m at 40 s, 72% of the lake left). `--flood` 8/8, an A/B in the same hour
+with main's library: frames 1.71 ms mean both, water pass 0.500 against 0.496 ms, the water's tick
+28.4 against 26.8 ms (it wanders 23-28 ms run to run on the same build). A first `--flood` run passed
+`--no-vsync` before the scene (capped at 60 Hz: its frame numbers were thrown away), and the first
+uncapped run was slower in every number (frames 2.23 ms) and was run again.
+

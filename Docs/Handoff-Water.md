@@ -30,8 +30,8 @@ Branch `p5-water`.
   the sea plane to the last ring; 0.02-0.08 ms), swimming in `PlayerCharacter`. **Sea level 180 m**
   in `core/terrain_gen` (+ GLSL): sand beaches and bed, caves sealed under it. Keys **B** bucket
   (scoop / pour 1 m^3), **N** spring, **T** to the nearest beach; a position readout bottom left
-  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 87, `water_ring_probe` 14,
-  `water_bench_probe` 10, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 16, `--flood` 8.
+  (`RingScene.hud_text`, hidden in test windows unless `--hud`). Probes `water_probe` 96, `water_ring_probe` 18,
+  `water_bench_probe` 12, `gen_probe` 18, `gpu_gen_probe` 8; shot passes `--water` 24, `--flood` 8.
 - **20 cm is settled** (clean A/B and by eye: WaterPlan section 6).
 - **Desktop baselines** (Status.md): fly uncapped 1.43 ms frame mean (1.44 with the sea pass, quiet
   rerun 2026-12-17), march 0.69 ms.
@@ -62,8 +62,9 @@ The build order (WaterPlan section 4) is done. What is left, as the user wants i
 - Per-material density: done (section 20). (Done: waterfalls and
   foam, under water, buoyancy, splashes, currents, the bucket drawn: sections 11, 14, 16, 17.)
 - Water far away: done to ~3.3 km (sections 13, 19).
-- The sea: waves done, running up the beach too (sections 18, 21); left: a channel cut off from the sea
-  stays sea (sources), sea deeper than 51 m is never simulated.
+- The sea: waves done, running up the beach too (sections 18, 21); a dug channel cut off from the sea
+  is a pond (section 22). Left: a walled-off part of the generated sea stays sea, sea deeper than 51 m
+  is never simulated.
 - The pipes (WaterPlan sections 10, 12, 15): the node graph is kept between ticks; decide is now the
   largest part of a flood's tick; water in a passage under a ceiling has no pressure; a flood past the
   100,000 nearest columns waits.
