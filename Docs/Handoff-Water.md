@@ -59,7 +59,7 @@ Branch `p5-water`.
 ## Start here: after the P5 gate
 
 The build order (WaterPlan section 4) is done. What is left, as the user wants it:
-- Per-material density (bodies are all 2,000 kg/m^3 unless `set_body_density`). (Done: waterfalls and
+- Per-material density: done (section 20). (Done: waterfalls and
   foam, under water, buoyancy, splashes, currents, the bucket drawn: sections 11, 14, 16, 17.)
 - Water far away: done to ~3.3 km (sections 13, 19).
 - The sea: waves done (section 18); left: waves running up the beach, a channel cut off from the sea

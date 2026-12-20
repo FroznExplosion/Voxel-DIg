@@ -301,7 +301,16 @@ void BodySet::add(RingSet::Detached &&d) {
 		}
 	}
 	Entry e;
-	e.density = density_;
+	if (density_ > 0.f) {
+		e.density = density_;
+	} else {
+		// By material: the mean of its voxels' densities.
+		double sum = 0.0;
+		for (const Value v : g->values) {
+			sum += double(material_density(value_material(v)));
+		}
+		e.density = g->values.empty() ? 2000.f : float(sum / double(g->values.size()));
+	}
 	e.id = next_id_++;
 	e.order = next_order_++;
 	e.grid = g;
@@ -319,7 +328,7 @@ void BodySet::add(RingSet::Detached &&d) {
 	// The collision shape on a worker: greedy boxes per 64^3 tile of the grid.
 	const uint32_t id = e.id;
 	std::shared_ptr<const BodyGrid> grid = g;
-	const float density = density_;
+	const float density = e.density;
 	pool_->push(0, [this, id, grid, density]() {
 		const auto t0 = Clock::now();
 		const float vs = VOXEL_SIZE_M;
