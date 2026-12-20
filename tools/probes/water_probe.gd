@@ -34,7 +34,7 @@ var vol_err := 0  # worst |held + dried + displaced + absorbed + scooped - added
 func _volume_error() -> int:
 	var s: Dictionary = w.get_stats()
 	var held := w.count_finite()
-	var e := absi(held + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) + int(s.units_scooped) - int(s.units_added))
+	var e := absi(held + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) + int(s.units_scooped) - int(s.units_added) - int(s.get("units_cut_off", 0)))
 	# units_finite is kept as things change: it must equal the count too.
 	e = maxi(e, absi(int(s.units_finite) - held))
 	return e
@@ -295,6 +295,40 @@ func _sea(c: int) -> void:
 			"%d of %d full, calm tick %d" % [full, cols, t])
 	check("%d cm: sea: only the sea next to it is made (not the whole sea)" % cm, int(st.wet_columns) <= cols + 12,
 			"%d wet columns" % st.wet_columns)
+
+	# Fill the channel's mouth back in (its first column): the rest is cut off from the sea, a pond at the
+	# level (finite water, section 22). Then a pit dug at its far end drains it (a source would not), and
+	# the mouth dug open again makes it sea again.
+	w.ground_box(Vector3i(0, 10, 0), Vector3i(c, 40, 2 * c), true)
+	t = _settle(3000)
+	var pond := 0
+	var n_pond := 0
+	for sp in _spans(c, 0, 64, 2 * c):
+		n_pond += 1
+		pond += 1 if sp.kind == 1 and sp.bottom == 10 and sp.bottom + sp.depth == 30 else 0
+	var mouth := _spans(0, 0, c, 2 * c).size()
+	st = w.get_stats()
+	check("%d cm: sea: a channel whose mouth is filled in is a pond at the level (finite water)" % cm,
+			t > 0 and n_pond == cols - 2 and pond == n_pond and mouth == 0 and int(st.units_cut_off) == (cols - 2) * 20 and vol_err == 0,
+			"%d of %d columns finite at the level, %d spans in the mouth, %d units cut off, %d checks over %d columns, volume error %d" % [
+				pond, n_pond, mouth, st.units_cut_off, st.sea_cut_checks, st.sea_cut_visited, vol_err])
+	w.ground_box(Vector3i(64, -10, 0), Vector3i(64 + 4 * c, 40, 2 * c), false)
+	t = _settle(3000)
+	var tmax := -(1 << 30)
+	for sp in _spans(c, 0, 64 + 4 * c, 2 * c):
+		tmax = maxi(tmax, sp.bottom + sp.depth)
+	check("%d cm: sea: the cut-off pond drains into a pit dug at its end (it is no source)" % cm,
+			t > 0 and tmax < 30 and vol_err == 0, "highest top %d (the level 30), calm tick %d, volume error %d" % [tmax, t, vol_err])
+	w.ground_box(Vector3i(0, 10, 0), Vector3i(c, 40, 2 * c), false)
+	t = _settle(3000)
+	var again := 0
+	var n_again := 0
+	for sp in _spans(0, 0, 64 + 4 * c, 2 * c):
+		n_again += 1
+		again += 1 if sp.kind == 2 and sp.bottom + sp.depth == 30 else 0
+	check("%d cm: sea: the mouth dug open again, the channel and its pit join the sea" % cm,
+			t > 0 and n_again == cols + 8 and again == n_again and w.count_finite() == 0 and vol_err == 0,
+			"%d of %d sea spans at the level, %d finite left, volume error %d" % [again, n_again, w.count_finite(), vol_err])
 
 	# A bucket's worth poured over the sea falls in and is absorbed, counted.
 	var added := w.add_finite(Vector3i(-64, 60, -64), Vector3i(32, 10, 32))
