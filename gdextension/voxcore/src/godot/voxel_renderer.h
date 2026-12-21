@@ -83,6 +83,11 @@ public:
 	bool get_gen_bricks() const { return gen_bricks_; }
 	void set_gather_stats(bool v) { gather_stats_ = v; }
 	bool get_gather_stats() const { return gather_stats_; }
+	// Hidden: the renderer takes its rings' uploads and runs their GPU generation but draws nothing (the
+	// planet builds the next face's rings this way while the current ones are still drawn). A renderer
+	// with neither rings nor a world frees its pools.
+	void set_hidden(bool v) { hidden_ = v; }
+	bool get_hidden() const { return hidden_; }
 	void set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground);
 
 	// Last measured numbers (render thread writes, any thread reads). GPU times come from the
@@ -104,6 +109,9 @@ public:
 	void on_samples(const PackedByteArray &data);
 
 private:
+	void make_gen_planet(int face);  // render thread
+	double gen_planet_ms_ = 0.0;     // under stats_mutex_: time spent making them
+	int gen_planet_count_ = 0;       // under stats_mutex_: faces made
 	Ref<VoxelWorld> world_;
 	Ref<VoxelRings> rings_;
 	uint32_t water_seed_ = 0;  // render thread: the rings' terrain seed (the sea in the water pass)
@@ -111,6 +119,7 @@ private:
 	std::atomic<int> step_cap_{ 512 };
 	std::atomic<int> debug_view_{ 0 };
 	std::atomic<bool> gather_stats_{ false };
+	std::atomic<bool> hidden_{ false };
 	std::atomic<int> march_flags_{ 0 };
 	std::atomic<float> lod_distance_{ 40.0f };
 	Vector3 sun_dir_ = Vector3(0.4f, 0.8f, 0.3f);

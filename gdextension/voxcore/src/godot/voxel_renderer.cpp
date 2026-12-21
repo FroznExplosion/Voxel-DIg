@@ -27,6 +27,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace godot {
 
@@ -178,6 +181,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_world", "world"), &VoxelRenderer::set_world);
 	ClassDB::bind_method(D_METHOD("get_world"), &VoxelRenderer::get_world);
 	ClassDB::bind_method(D_METHOD("set_rings", "rings"), &VoxelRenderer::set_rings);
+	ClassDB::bind_method(D_METHOD("set_hidden", "hidden"), &VoxelRenderer::set_hidden);
+	ClassDB::bind_method(D_METHOD("get_hidden"), &VoxelRenderer::get_hidden);
 	ClassDB::bind_method(D_METHOD("get_rings"), &VoxelRenderer::get_rings);
 	ClassDB::bind_method(D_METHOD("set_physics", "physics"), &VoxelRenderer::set_physics);
 	ClassDB::bind_method(D_METHOD("get_physics"), &VoxelRenderer::get_physics);
@@ -312,6 +317,8 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["objects_pool_uints"] = int64_t(pool_used_);
 	d["water_gpu_ms"] = water_gpu_ms_;
 	d["planet_gpu_ms"] = planet_gpu_ms_;
+	d["planet_gen_shaders"] = int64_t(gen_planet_count_);  // faces whose generation passes are made
+	d["planet_gen_shaders_ms"] = gen_planet_ms_;
 	d["planet_pipeline"] = planet_pipeline_.is_valid();
 	d["water_slots"] = int64_t(water_slots_);
 	d["water_far_tiles"] = int64_t(water_far_tiles_);
@@ -394,7 +401,29 @@ RID VoxelRenderer::compile(const String &path, const String &name, const String 
 		}
 		source->set_stage_source(s.stage, src.substr(at + String(s.tag).length(), end - at - String(s.tag).length()));
 	}
-	Ref<RDShaderSPIRV> spirv = rd_->shader_compile_spirv_from_source(source);
+	// The SPIR-V of each source and defines, kept for the process: a second renderer (the planet's
+	// next-face rings) creates its shaders without compiling them again.
+	// Plain bytes per stage (no engine objects in a static: it outlives the engine at exit).
+	static std::unordered_map<std::string, std::vector<std::vector<uint8_t>>> spirv_cache;
+	const CharString key_utf8 = (path + String("\n") + defines).utf8();
+	const std::string key(key_utf8.get_data());
+	Ref<RDShaderSPIRV> spirv;
+	const bool cached = spirv_cache.count(key) != 0;
+	if (cached) {
+		spirv.instantiate();
+		const auto &stages = spirv_cache[key];
+		for (const Section &s : sections) {
+			const std::vector<uint8_t> &code = stages[size_t(s.stage)];
+			if (!code.empty()) {
+				PackedByteArray pba;
+				pba.resize(int64_t(code.size()));
+				std::memcpy(pba.ptrw(), code.data(), code.size());
+				spirv->set_stage_bytecode(s.stage, pba);
+			}
+		}
+	} else {
+		spirv = rd_->shader_compile_spirv_from_source(source);
+	}
 	bool ok = spirv.is_valid();
 	for (const Section &s : sections) {
 		if (spirv.is_valid() && !spirv->get_stage_compile_error(s.stage).is_empty()) {
@@ -405,7 +434,34 @@ RID VoxelRenderer::compile(const String &path, const String &name, const String 
 	if (!ok) {
 		return RID();
 	}
+	if (!cached) {
+		std::vector<std::vector<uint8_t>> stages(5);
+		for (const Section &s : sections) {
+			const PackedByteArray code = spirv->get_stage_bytecode(s.stage);
+			stages[size_t(s.stage)].assign(code.ptr(), code.ptr() + code.size());
+		}
+		spirv_cache[key] = std::move(stages);
+	}
 	return rd_->shader_create_from_spirv(spirv, name);
+}
+
+// The generation passes compiled for planet face `face` (no caves), timed.
+void VoxelRenderer::make_gen_planet(int face) {
+	const auto tc = std::chrono::steady_clock::now();
+	const String def = vformat("#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET_FACE %d\n", face);
+	GenVariant v;
+	v.passes_shader = compile("res://shaders/gen_passes.glsl", vformat("VoxelGenPassesP%d", face), def);
+	v.sectors_shader = compile("res://shaders/gen_sectors.glsl", vformat("VoxelGenSectorsP%d", face), def);
+	v.bricks_shader = compile("res://shaders/gen_bricks.glsl", vformat("VoxelGenBricksP%d", face), def);
+	if (v.passes_shader.is_valid() && v.sectors_shader.is_valid() && v.bricks_shader.is_valid()) {
+		v.passes_pipeline = rd_->compute_pipeline_create(v.passes_shader);
+		v.sectors_pipeline = rd_->compute_pipeline_create(v.sectors_shader);
+		v.bricks_pipeline = rd_->compute_pipeline_create(v.bricks_shader);
+	}
+	gen_planet_.emplace(face, v);
+	std::lock_guard<std::mutex> lock(stats_mutex_);
+	gen_planet_count_ = int(gen_planet_.size());
+	gen_planet_ms_ += ms_since(tc);
 }
 
 const VoxelRenderer::MarchVariant *VoxelRenderer::variant(uint32_t flags, int debug_view, bool stats) {
@@ -550,7 +606,7 @@ void VoxelRenderer::sync_world() {
 		rg = rings_;
 	}
 	if (w.is_null() && rg.is_null()) {
-		return;
+		return;  // the pools stay, for the next rings (reused when the size matches)
 	}
 	const auto t0 = std::chrono::steady_clock::now();
 	batches_.clear();
@@ -573,10 +629,18 @@ void VoxelRenderer::sync_world() {
 		if (cap.refs == 0) {
 			return;  // no pools sized yet (pack_uploads sizes them)
 		}
-		free_buffers();
+		// New rings of the same size (the planet's next face, a jump) take over the pools as they are:
+		// creating ~300 MB of buffers stalls a frame. Only what a new pool starts with is cleared below.
+		bool reuse = bufs_[0].is_valid() && cap.gen.first_ring == cap_.gen.first_ring;
+		for (int b = 0; b < vox::BUF_ALL && reuse; ++b) {
+			reuse = cap.bytes(vox::GpuBuffer(b)) == cap_.bytes(vox::GpuBuffer(b));
+		}
+		if (!reuse) {
+			free_buffers();
+		}
 		cap_ = cap;
 		world_generation_ = gen;
-		for (int b = 0; b < vox::BUF_ALL; ++b) {
+		for (int b = 0; b < vox::BUF_ALL && !reuse; ++b) {
 			const uint64_t bytes = std::max<uint64_t>(16, cap_.bytes(vox::GpuBuffer(b)));
 			bufs_[b] = rd_->storage_buffer_create(uint32_t(bytes));
 			if (!bufs_[b].is_valid()) {
@@ -586,8 +650,18 @@ void VoxelRenderer::sync_world() {
 				return;
 			}
 		}
-		// Sectors start empty; every slot is also written by the first full upload.
+		// Sectors start empty; every slot is also written by the first full upload. Reused pools: no
+		// ring windows (the old rings' would hide the planet's map where the new ones are not yet) and
+		// no column heights either.
 		rd_->buffer_clear(bufs_[vox::BUF_SECTORS], 0, uint32_t(std::max<uint64_t>(16, cap_.bytes(vox::BUF_SECTORS))));
+		if (reuse) {
+			for (vox::GpuBuffer b : { vox::BUF_RINGS, vox::BUF_HEIGHTS }) {
+				const uint64_t n = cap_.bytes(b);
+				if (n >= 4) {
+					rd_->buffer_clear(bufs_[b], 0, uint32_t(n & ~3ull));
+				}
+			}
+		}
 		if (cap_.gen.first_ring) {
 			// Page lists empty, counters zero (the first batch fills the stacks).
 			rd_->buffer_clear(bufs_[vox::BUF_GEN_STATE], 0, uint32_t(cap_.bytes(vox::BUF_GEN_STATE)));
@@ -718,17 +792,8 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		// The planet (Docs/PlanetPlan.md section 5): the passes compiled for the rings' face, no caves.
 		auto it = gen_planet_.find(gen_planet_face_);
 		if (it == gen_planet_.end()) {
-			const String def = vformat("#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET_FACE %d\n", gen_planet_face_);
-			GenVariant v;
-			v.passes_shader = compile("res://shaders/gen_passes.glsl", vformat("VoxelGenPassesP%d", gen_planet_face_), def);
-			v.sectors_shader = compile("res://shaders/gen_sectors.glsl", vformat("VoxelGenSectorsP%d", gen_planet_face_), def);
-			v.bricks_shader = compile("res://shaders/gen_bricks.glsl", vformat("VoxelGenBricksP%d", gen_planet_face_), def);
-			if (v.passes_shader.is_valid() && v.sectors_shader.is_valid() && v.bricks_shader.is_valid()) {
-				v.passes_pipeline = rd_->compute_pipeline_create(v.passes_shader);
-				v.sectors_pipeline = rd_->compute_pipeline_create(v.sectors_shader);
-				v.bricks_pipeline = rd_->compute_pipeline_create(v.bricks_shader);
-			}
-			it = gen_planet_.emplace(gen_planet_face_, v).first;
+			make_gen_planet(gen_planet_face_);
+			it = gen_planet_.find(gen_planet_face_);
 		}
 		const GenVariant &v = it->second;
 		if (!v.passes_pipeline.is_valid() || !v.sectors_pipeline.is_valid() || !v.bricks_pipeline.is_valid()) {
@@ -975,7 +1040,30 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		return;
 	}
 	read_timestamps();
+	// On the planet, every face's generation passes are made in the first frames, one face a frame:
+	// rings moving to a face (built by a hidden renderer) never wait for them (~10-35 ms a face).
+	{
+		bool on_planet;
+		{
+			std::lock_guard<std::mutex> lock(settings_mutex_);
+			on_planet = planet_.is_valid();
+		}
+		if (on_planet && gen_planet_.size() < 6) {
+			for (int face = 0; face < 6; ++face) {
+				if (gen_planet_.find(face) == gen_planet_.end()) {
+					make_gen_planet(face);
+					break;
+				}
+			}
+		}
+	}
 	sync_world();
+	if (hidden_) {
+		std::lock_guard<std::mutex> lock(stats_mutex_);
+		callback_cpu_ms_ = ms_since(t0);
+		status_ = "ok (hidden)";
+		return;
+	}
 	{
 		// The planet alone (no rings, no world): its pass draws every pixel.
 		bool planet_only = false;

@@ -6,6 +6,7 @@ extends Camera3D
 ## the height over the ground (a walk near it, kilometres a second far out).
 ## Look: right mouse button held, or click to capture the mouse (Esc frees it). WASD: move, Space / E:
 ## up, C / Q: down, Shift: x5, Alt: x0.2, mouse wheel: speed scale.
+## Flying has no collision: it passes through the ground (underground the speed goes by the depth).
 ## Never captures the mouse in a test window (TestWindow.hands_off) or while a pass drives it.
 
 @export var mouse_sensitivity := 0.0025
@@ -94,19 +95,15 @@ func _process(delta: float) -> void:
 		move += up
 	if Input.is_key_pressed(KEY_C) or Input.is_key_pressed(KEY_Q):
 		move -= up
-	var v := clampf(altitude * speed_per_metre, min_speed, max_speed) * speed_scale
+	var v := clampf(absf(altitude) * speed_per_metre, min_speed, max_speed) * speed_scale
 	if Input.is_key_pressed(KEY_SHIFT):
 		v *= 5.0
 	if Input.is_key_pressed(KEY_ALT):
 		v *= 0.2
 	speed = v if move != Vector3.ZERO else 0.0
 	if move != Vector3.ZERO:
-		var p := global_position + move.normalized() * v * delta
-		# Never into the ground: at least 1.5 m over it (or over the sea's surface).
-		var floor_r := maxf(planet.surface_radius(p.normalized()), planet.get_radius()) + 1.5
-		if p.length() < floor_r:
-			p = p.normalized() * floor_r
-		global_position = p
+		# No collision: flying passes through the ground and the sea (V walks).
+		global_position += move.normalized() * v * delta
 	_apply()
 
 

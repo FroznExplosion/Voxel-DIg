@@ -3,7 +3,8 @@ extends Node
 ## The planet seen (Docs/PlanetPlan.md): pictures from orbit down to the ground, each with the planet
 ## pass's GPU time (mean of 60 frames) and the frame time. shots/planet_<name>.png. Then walking and
 ## digging (step 4), checked: the walker stands on the ground, walks 5 s over it without falling in or
-## floating, and a dig in front of it lowers the ground there.
+## floating, and a dig in front of it lowers the ground there. Then the seams (section 8): flown and
+## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
 
 var scene: PlanetScene
@@ -62,6 +63,13 @@ func _shot(name: String, pos: Vector3, target: Vector3) -> void:
 		gpu += float(st.get("planet_gpu_ms", 0.0))
 		march += float(st.get("march_gpu_ms", 0.0))
 	var frame_ms := float(Time.get_ticks_usec() - t0) / 60000.0
+	# Steps per ray, after the timing (gathering them costs a little).
+	scene.renderer.set_gather_stats(true)
+	await _frames(6)
+	var ss: Dictionary = scene.renderer.get_stats()
+	scene.renderer.set_gather_stats(false)
+	print("[planet] %-10s steps a ray %.1f (max %d, slowest ray of a group %.1f), hits %.0f%%" % [name, float(ss.steps_avg), int(ss.steps_max),
+			float(ss.group_max_avg), 100.0 * float(ss.hits) / maxf(1.0, float(ss.rays))])
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
 	get_viewport().get_texture().get_image().save_png("res://shots/planet_%s.png" % name)
 	print("[planet] %-10s %6.0f m over the ground: march %.3f ms, planet pass %.3f ms GPU, frame %.2f ms; rings on face %d settled in %d ms  (shots/planet_%s.png)" % [
@@ -89,6 +97,10 @@ func _run() -> void:
 	await _shot("coast", coast * (cg + 30.0), coast * (r - 30.0) + ce * 400.0)
 	var flat := _find(15.0, 120.0, true)
 	await _walk(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized())
+	scene.set_walking(false)
+	await _cross()
+	await _walk_across()
+	await _seam_jump()
 	print("[planet] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -163,6 +175,127 @@ func _walk(land: Vector3, east: Vector3) -> void:
 	var d2 := cam.global_position.distance_to(again.position) if not again.is_empty() else -1.0
 	check("the hole survives the rings being built anew", absf(d2 - d1) < 0.1,
 			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.size()])
+
+
+## Low over the ground across a seam (T's first, an edge): the next face's rings are built out of sight
+## and swapped in, every frame drawing complete rings (none where the map alone shows near the camera).
+func _cross() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	scene.go_to_seam(0)
+	var start := cam.global_position
+	var across: Vector3 = scene.seams[0][1]
+	var fwd := (across - start.normalized() * across.dot(start.normalized())).normalized()
+	await _frames(5)
+	var t_wait := Time.get_ticks_msec()
+	while not scene.is_settled() and Time.get_ticks_msec() - t_wait < 20000:
+		await get_tree().process_frame
+	var switches := scene.face_switches
+	var rebuilds := scene.face_rebuilds
+	var face0 := scene.home_face
+	var gap := 0
+	var frames := 0
+	var worst_ms := 0.0
+	var slow := 0
+	var speed := 15.0
+	var travelled := 0.0
+	var last := Time.get_ticks_usec()
+	while travelled < 110.0:
+		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		var dt := float(now - last) / 1e6
+		last = now
+		frames += 1
+		if frames > 3:
+			worst_ms = maxf(worst_ms, dt * 1000.0)
+			slow += 1 if dt > 0.025 else 0
+		travelled += speed * dt
+		var p := cam.global_position
+		var up := p.normalized()
+		fwd = (fwd - up * fwd.dot(up)).normalized()
+		var q := (p + fwd * speed * dt).normalized()
+		var at := q * (maxf(scene.planet.surface_radius(q), scene.planet.get_radius()) + 3.0)
+		cam.look_from(at, at + fwd * 20.0 - q * 2.0)
+		if int(scene.world.get_frame_stats().get("rings_ready", 0)) < scene.RINGS:
+			gap += 1
+	await _shot_here("crossed")
+	check("crossing a seam swaps in the next face's rings built out of sight, with no frame lacking them",
+			scene.face_switches == switches + 1 and scene.face_rebuilds == rebuilds and gap == 0,
+			"face %d -> %d, %d swap(s), %d rebuilt not ready; %d of %d frames with incomplete rings; worst frame %.1f ms, %d over 25 ms" % [
+				face0, scene.home_face, scene.face_switches - switches, scene.face_rebuilds - rebuilds, gap, frames, worst_ms, slow])
+
+
+## Walking over a seam (the edge with the gentlest 100 m on from where T puts you; the sea floor will
+## do): the walker keeps its ground through the swap to the next face's rings.
+func _walk_across() -> void:
+	var r := scene.planet.get_radius()
+	var pick := -1
+	var best := INF
+	for i in 12:
+		var a: Vector3 = scene.seams[i][0]
+		var b: Vector3 = scene.seams[i][1]
+		var prev := scene.planet.surface_radius(a)
+		var worst := 0.0
+		for k in range(1, 11):
+			var h := scene.planet.surface_radius(a.slerp(b, float(k) / 3.0))  # b is 30 m on: 10 m a step
+			worst = maxf(worst, absf(h - prev))
+			prev = h
+		if worst < best:
+			best = worst
+			pick = i
+	var cam := scene.camera
+	cam.scripted = true
+	scene.go_to_seam(pick)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	scene.set_walking(true)
+	await get_tree().create_timer(1.0).timeout
+	var w := scene.walker
+	var switches := scene.face_switches
+	var rebuilds := scene.face_rebuilds
+	var waited := w.frames_waiting
+	var face0 := scene.home_face
+	var target: Vector3 = (scene.seams[pick][0] as Vector3).slerp(scene.seams[pick][1], 5.0)
+	var worst := 0.0
+	var t_end := Time.get_ticks_msec() + 30000
+	while Time.get_ticks_msec() < t_end and scene.face_switches == switches:
+		w.scripted_wish = target * r - w.feet
+		await get_tree().process_frame
+		worst = maxf(worst, absf(w.feet.length() - scene.planet.surface_radius(w.feet.normalized())))
+	for i in 30:  # on past the swap
+		w.scripted_wish = target * r - w.feet
+		await get_tree().process_frame
+		worst = maxf(worst, absf(w.feet.length() - scene.planet.surface_radius(w.feet.normalized())))
+	w.scripted_wish = Vector3.ZERO
+	await _shot_here("walked_across")
+	scene.set_walking(false)
+	check("walking over a seam: the next face's rings swap in under the walker, which keeps its ground",
+			scene.face_switches == switches + 1 and scene.face_rebuilds == rebuilds and w.frames_waiting == waited and worst < 0.7,
+			"%s: face %d -> %d, %d rebuilt not ready, %d frames waiting for ground, worst %.2f m off the generated ground" % [
+				scene.seams[pick][2], face0, scene.home_face, scene.face_rebuilds - rebuilds, w.frames_waiting - waited, worst])
+
+
+## T: every seam in turn (12 edges, 8 corners): the camera lands over the ground there and the rings
+## there settle; at a corner, the ground under the camera is met by a ray.
+func _seam_jump() -> void:
+	var cam := scene.camera
+	var worst := 0
+	var missed := 0
+	for i in scene.seams.size():
+		scene.go_to_seam(i)
+		await _frames(3)
+		var t0 := Time.get_ticks_msec()
+		while not scene.is_settled() and Time.get_ticks_msec() - t0 < 20000:
+			await get_tree().process_frame
+		worst = maxi(worst, Time.get_ticks_msec() - t0)
+		var down: Dictionary = scene.world.raycast(cam.global_position, -cam.global_position.normalized(), 200.0)
+		if down.is_empty() and scene.planet.surface_radius(cam.global_position.normalized()) > scene.planet.get_radius():
+			missed += 1  # land under the camera, but the voxels do not have it
+		if i == 12:
+			await _shot_here("corner")
+	check("T jumps to every seam, the rings settle there and hold the ground under the camera", missed == 0 and worst < 5000,
+			"%d seams, slowest settled in %d ms, %d over land without ground under them" % [scene.seams.size(), worst, missed])
 
 
 func _shot_here(name: String) -> void:

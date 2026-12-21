@@ -57,6 +57,9 @@ layout(push_constant, std430) uniform Params {
 #define DEBUG_RINGS 6
 
 #define SLOTS_PER_RING 4096u
+// Room over the rings' highest voxel for the planet pass's map (bilinear over 3.5 m texels can stand a
+// little over the voxels it was made from).
+#define TOP_MARGIN_M 8.0
 #define HEIGHTS_PER_RING 4369u  // heights_layout(16, 16).total: 64^2 + 16^2 + 4^2 + 1
 
 shared uint s_steps;
@@ -135,24 +138,21 @@ float cam_g(int axis) {
 	return float(pc.cam[axis]) + pc.cam_frac[axis];
 }
 
-// x_cam - x_A: the camera's warped face coordinate less that of the plane at level-0 coordinate A
-// (a or b), from tan(u) - tan(v) = sin(u - v) / (cos u cos v), u - v from the grid difference.
-float warp_diff(PRay r, int axis, int A) {
-	float dt = (float(pc.cam[axis] - A) + pc.cam_frac[axis]) / PL_FACE_HALF;
-	float ta = float(A) / PL_FACE_HALF;
-	return sin(PL_THETA * dt) / ((axis == 0 ? r.cos_ta : r.cos_tb) * cos(PL_THETA * ta) * PL_TAN_THETA);
-}
-
 // Where the ray crosses the plane of level-0 coordinate A on grid axis 0 (a) or 2 (b); 1e30 if never.
+// x_cam - x_A (the camera's warped face coordinate less the plane's) comes from tan(u) - tan(v) =
+// sin(u - v) / (cos u cos v), u - v from the grid difference: precise at 2 km from the centre.
 float plane_t(PRay r, int axis, int A) {
-	float xa = pl_warp(float(A) / PL_FACE_HALF);
+	float ang = PL_THETA * float(A) / PL_FACE_HALF;
+	float sa = sin(ang), ca = cos(ang);
+	float xa = sa / (ca * PL_TAN_THETA);
 	float du = axis == 0 ? r.dU : r.dV;
 	float den = du - xa * r.dN;
 	if (abs(den) < 1e-12) {
 		return 1e30;
 	}
-	float t = -r.oN * warp_diff(r, axis, A) / den;
-	return t;
+	float dt = (float(pc.cam[axis] - A) + pc.cam_frac[axis]) / PL_FACE_HALF;
+	float diff = sin(PL_THETA * dt) / ((axis == 0 ? r.cos_ta : r.cos_tb) * ca * PL_TAN_THETA);  // x_cam - x_A
+	return -r.oN * diff / den;
 }
 
 // The ray against the sphere of level-0 radial coordinate Y: both roots (stable form), or 1e30s.
@@ -183,6 +183,15 @@ ivec3 cell_at_p(int L, vec3 p) {
 	return ivec3(floor(grid_of(p) / float(1 << L)));
 }
 
+// cell_at_p but for grid axis `skip`, left 0 (the caller sets it): one atan or sqrt fewer.
+ivec3 cell_at_p_but(int L, vec3 p, int skip) {
+	float pn = dot(p, PL_N[g_face]);
+	float a = skip == 0 ? 0.0 : pl_unwarp(dot(p, PL_U[g_face]) / pn) * PL_FACE_HALF;
+	float b = skip == 2 ? 0.0 : pl_unwarp(dot(p, PL_V[g_face]) / pn) * PL_FACE_HALF;
+	float y = skip == 1 ? 0.0 : (length(p) - PL_R0_M) / PL_VOXEL_M;
+	return ivec3(floor(vec3(a, y, b) / float(1 << L)));
+}
+
 uint top_child(uvec2 m) {
 	for (int y = 3; y >= 0; y--) {
 		uvec2 row = m & (uvec2(0x000F000Fu) << uint(4 * y));
@@ -207,7 +216,10 @@ struct Hit {
 	uint steps;
 };
 
-Hit march(PRay ray, float t_start, uint step_cap, int jitter) {
+// The march from t_start; it stops past t_end (the ray has left the sphere over all the rings' ground).
+// started_out: t_start was outside every ring (or behind the face), the march never began.
+Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out bool started_out) {
+	started_out = true;
 	Hit h;
 	h.hit = false;
 	h.value = 0u;
@@ -231,6 +243,7 @@ Hit march(PRay ray, float t_start, uint step_cap, int jitter) {
 	if (L >= nrings) {
 		return h;
 	}
+	started_out = false;
 	h.level = L;
 	bool in_solid = true;
 	ivec3 cur_sc = ivec3(0x7FFFFFFF);
@@ -240,6 +253,13 @@ Hit march(PRay ray, float t_start, uint step_cap, int jitter) {
 	uvec4 b = uvec4(0u);
 	uvec4 f = uvec4(0u);
 	bool coarse = true;
+	// The crossings last worked out, by their level-0 coordinate: stepping one cell changes one side
+	// of the box, so most of the four curved crossings are the previous step's (each costs a tan, a
+	// sin and a cos, or a sqrt).
+	int ka = 0x7FFFFFFF, kb = 0x7FFFFFFF;
+	float ca = 0.0, cb = 0.0;
+	int ky0 = 0x7FFFFFFF, ky1 = 0x7FFFFFFF;
+	vec2 cy0 = vec2(0.0), cy1 = vec2(0.0);
 	for (uint i = 0u; i < step_cap; i++) {
 		h.steps = i + 1u;
 		if (!in_window(L, cell, L + 1 < nrings ? jitter : 0)) {
@@ -359,22 +379,38 @@ Hit march(PRay ray, float t_start, uint step_cap, int jitter) {
 		int axis = 1;
 		int side = 1;
 		float t_exit = 1e30;
-		for (int ax = 0; ax < 3; ax += 2) {
-			int sg = ax == 0 ? ray.sa : ray.sb;
-			float tp = plane_t(ray, ax, (sg > 0 ? bhi[ax] : blo[ax]) << L);
-			if (tp > t && tp < t_exit) {
-				t_exit = tp;
-				axis = ax;
-				side = sg;
-			}
+		int A = (ray.sa > 0 ? bhi.x : blo.x) << L;
+		if (A != ka) {
+			ka = A;
+			ca = plane_t(ray, 0, A);
 		}
-		vec2 so = sphere_t(ray, bhi.y << L);
+		if (ca > t && ca < t_exit) {
+			t_exit = ca;
+			axis = 0;
+			side = ray.sa;
+		}
+		int B = (ray.sb > 0 ? bhi.z : blo.z) << L;
+		if (B != kb) {
+			kb = B;
+			cb = plane_t(ray, 2, B);
+		}
+		if (cb > t && cb < t_exit) {
+			t_exit = cb;
+			axis = 2;
+			side = ray.sb;
+		}
+		int Yo = bhi.y << L, Yi = blo.y << L;
+		vec2 so = Yo == ky0 ? cy0 : Yo == ky1 ? cy1 : sphere_t(ray, Yo);
+		vec2 si = Yi == ky0 ? cy0 : Yi == ky1 ? cy1 : sphere_t(ray, Yi);
+		ky0 = Yo;
+		cy0 = so;
+		ky1 = Yi;
+		cy1 = si;
 		if (so.y > t && so.y < t_exit) {
 			t_exit = so.y;
 			axis = 1;
 			side = 1;
 		}
-		vec2 si = sphere_t(ray, blo.y << L);
 		if (si.x > t && si.x < t_exit) {
 			t_exit = si.x;
 			axis = 1;
@@ -384,11 +420,14 @@ Hit march(PRay ray, float t_start, uint step_cap, int jitter) {
 			break;
 		}
 		t = t_exit;
+		if (t > t_end) {
+			break;  // above every ring's ground from here on: the planet pass goes on from t
+		}
 		ivec3 nc;
 		if (all(equal(bhi - blo, ivec3(1)))) {
 			nc = cell;  // a single cell: only the exit axis changes
 		} else {
-			nc = cell_at_p(L, ray.o + ray.d * t);
+			nc = cell_at_p_but(L, ray.o + ray.d * t, axis);
 			nc = clamp(nc, blo, bhi - 1);
 		}
 		nc[axis] = side > 0 ? bhi[axis] : blo[axis] - 1;
@@ -465,7 +504,46 @@ void main() {
 		// R17 (setting ring_edge, flags bit 0): each pixel switches rings a little early or late (0 or
 		// 1 sector), resolved by TAA. Off: a hard edge.
 		int jitter = (pc.flags & 1u) != 0u ? int((hash3(ivec3(px, int(pc.frame & 7u))) & 1u)) : 0;
-		Hit h = march(ray, t_near, step_cap, jitter);
+		// The sphere over the highest ground any ring holds (each ring's whole-ring column maximum,
+		// edits included), with room for the far map's coarser ground: no voxel is outside it, and the
+		// planet pass's map is under it wherever the rings are. A ray that misses it never marches; one
+		// that leaves it stops there.
+		int ytop = -0x3FFFFFFF;
+		for (int L = 0; L < pc.cam.w; L++) {
+			ytop = max(ytop, column_height(L, 3, ivec2(0)) << L);
+		}
+		float dy_top = (cam_g(1) - float(ytop)) * PL_VOXEL_M - TOP_MARGIN_M;  // |o| - R_top
+		float c_top = dy_top * (2.0 * ray.r_cam - dy_top);                     // |o|^2 - R_top^2
+		float disc_top = ray.od * ray.od - c_top;
+		float t_start = t_near, t_end = 1e30;
+		bool skip = false;
+		if (disc_top < 0.0) {
+			skip = c_top > 0.0;  // outside and missing it (inside: cannot happen but for rounding)
+		} else {
+			float q = -(ray.od + (ray.od >= 0.0 ? 1.0 : -1.0) * sqrt(disc_top));
+			float r1 = q, r2 = abs(q) > 1e-20 ? c_top / q : 1e30;
+			float t0 = min(r1, r2), t1 = max(r1, r2);
+			if (t1 <= t_near) {
+				skip = true;  // behind the camera, or left before the near plane
+			} else {
+				t_start = max(t_near, t0);
+				t_end = t1;
+			}
+		}
+		Hit h;
+		bool started_out = true;
+		if (skip) {
+			h.hit = false;
+			h.steps = 0u;
+			h.t = t_near;
+		} else {
+			h = march(ray, t_start, t_end, step_cap, jitter, started_out);
+		}
+		if (!h.hit && started_out) {
+			// Never inside a ring past t_start: the part before it is over every ring's ground, so the
+			// planet pass can trace the whole ray (the ground beyond the rings may be on it).
+			h.t = t_near;
+		}
 		steps = h.steps;
 		hit = h.hit;
 

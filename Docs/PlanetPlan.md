@@ -106,8 +106,9 @@ to the next.
   it, blocked by the ground it stood on (65 of 300 frames blocked; now 15, walking 18-20 m in 5 s).
 - **PlanetTool**: left button digs a sphere where the view meets the ground (10 m), right fills one
   with dirt; `VoxelRings.raycast` and the edits map through the face's grid.
-- **Faces**: past 4% beyond the home face's edge (~60 m) the rings are built on the next face. Edits
-  are kept by the scene in world metres and played into every new set of rings.
+- **Faces**: past 4% beyond the home face's edge (~60 m) the rings move to the next face. Edits
+  are kept by the scene in world metres and played into every new set of rings. (Section 8: the next
+  face's rings are built out of sight first.)
 - V switches walking and flying. `--planet-shots` checks: standing, a 5 s walk on gentle ground, a
   dig, the hole after the rings are built anew (4/4).
 
@@ -127,7 +128,56 @@ this work). Flat-world probes after the shared changes: gen 18, ring 16, edit 14
 gpu_gen 8, gpu_ring 49, all passing.
 
 **Left:** caves; water (the sea is drawn, not simulated; no swimming); bodies (pieces cut loose are
-not detected on the planet); crossing a face rebuilds every ring (the map shows meanwhile, ~0.2 s);
-box edits mapped to a new face's grid are approximate (spheres are exact); the far pass's tile
-maxima unused; the march's cost near the ground.
+not detected on the planet); box edits mapped to a new face's grid are approximate (spheres are
+exact); the far pass's tile maxima unused. (Crossing a face and the march's cost: section 8.)
 
+## 8. Seams without a gap, a cheaper march, free flight (2026-12-21)
+
+- **The next face built out of sight.** The scene keeps two VoxelRenderers in the compositor; one
+  draws, the other is `hidden` (it takes its rings' uploads and runs their GPU generation, draws
+  nothing). Over the home face's edge (the face under the camera is another) that face's rings start
+  building on the hidden renderer, with gentler budgets (4 ms of commits, 16 MB of uploads, 2 GPU ms of
+  generation a frame). Past the 4% margin, once every ring's window has been full for 3 frames, the two
+  swap: no frame without voxels near the camera. If they are still not ready at t = 1.22 (the home
+  face's grid is good to 1.3), the old rebuild happens (counted: `face_rebuilds`). Back at t < 0.97 on
+  the home face they are dropped. Edits go to both sets.
+- **No stall at the swap.** Three things made the first frame of the hidden build 20-30 ms, fixed:
+  creating its ~300 MB of GPU pools (now made at the start with throwaway rings, and reused by any new
+  rings of the same size, which clear only their sectors, ring windows and column heights); making that
+  face's generation shaders (now every face's, one a frame in the first frames, for both renderers; the
+  SPIR-V is compiled once a process and shared); the planet scene's GPU generation had no ms budget
+  (now 2 ms a frame once the rings are loaded, a fixed 2048 sectors while loading, as in the ring
+  scene). "Loading" is now "a ring's window not full", not "not settled": moving, new sectors are
+  always on the way and the loading budgets cost smooth frames.
+- **T: a jump to the next seam** (Shift + T back): the 12 edges, then the 8 corners, 15 m before the
+  seam, 1.7 m over the ground, looking across it (walking: the walker is put there).
+- **Flying has no collision** (it passed into the ground at 1.5 m over the map before). Underground,
+  speed goes by the depth.
+- **The march.** Rays that cannot meet a voxel no longer march: the sphere over the highest ground any
+  ring holds (each ring's whole-ring column maximum, edits included, plus 8 m for the far map's
+  coarser ground) bounds them: a ray that misses it never marches (the planet pass traces it all), one
+  that leaves it stops there. Each step reuses the plane and sphere crossings it already worked out (a
+  one-cell step changes one side of the box), a plane's sin and cos serve both of its terms, and the
+  exit cell skips the axis it left by.
+- Measured (`--planet-shots`, RTX 3070 Ti, uncapped; quiet at the start, another chat's Godot started
+  during the run; the shots agree with three earlier runs within 0.05 ms):
+
+| view | march before | march now | frame before | frame now | steps a ray |
+|---|---|---|---|---|---|
+| orbit (5 km) | 0.47 ms | 0.03 ms | 1.26 ms | 0.88 ms | 11.3 -> 0 |
+| terminator | 0.46 | 0.04 | 1.28 | 0.87 | 10.9 -> 0 |
+| 1.5 km up | 0.75 | 0.31 | 1.40 | 0.98 | 13.9 -> 1.6 |
+| 150 m up | 0.85 | 0.64 | 1.55 | 1.35 | 18.8 -> 15.1 |
+| on the ground | 1.31 | 1.13-1.18 | 1.98 | 1.81-1.90 | 30.8 -> 28.5 |
+| coast, 30 m | 1.00 | 0.87-0.88 | 1.68 | 1.58-1.64 | 21.8 -> 19.9 |
+
+  On the ground the curved march still costs ~1.8x the flat world's per step (`--fly` near: 24 steps,
+  0.65 ms); what is left is the curved exit cell of multi-cell boxes (two atan) and the plane and
+  sphere crossings of each new box.
+- Crossing (checks 5-6): flown at 15 m/s 3 m over the ground, the next face's rings were ready 0.3 s
+  after the edge and swapped in at the margin; 0 of ~3500 frames lacked complete rings; worst frame
+  9-12 ms (was 21-31 ms before the stall fixes). Walked over the gentlest edge: the walker never
+  waited for ground. T through all 20 seams: rings settled within 0.1-0.3 s at each, ground under every
+  land seam. `--planet-shots` 7/7. Flat-world probes after the renderer changes: gen 18, ring 16,
+  edit 14, far 10, island 6, gpu_gen 8, gpu_ring 49, all passing.
+- GPU memory: the second renderer's pools stay allocated (~300 MB) for the session.
