@@ -153,6 +153,16 @@ func _walk(land: Vector3, east: Vector3) -> void:
 	await _shot_here("dug")
 	check("a dig in front lowers the ground there", d0 > 0.0 and d1 > d0 + 0.3,
 			"the view met the ground %.2f m away, after digging %.2f m" % [d0, d1])
+	# The rings built anew (as after a jump or on a new home face): the hole is still there.
+	scene._build_rings(scene.home_face)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	await _frames(10)
+	var again: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, 10.0)
+	var d2 := cam.global_position.distance_to(again.position) if not again.is_empty() else -1.0
+	check("the hole survives the rings being built anew", absf(d2 - d1) < 0.1,
+			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.size()])
 
 
 func _shot_here(name: String) -> void:

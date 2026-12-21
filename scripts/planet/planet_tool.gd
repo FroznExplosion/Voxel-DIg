@@ -51,8 +51,8 @@ func use(dig: bool) -> bool:
 	var r: float = SIZES[size_index]
 	var at: Vector3 = hit.position
 	if dig:
-		scene.world.edit_sphere(at, r, 0, 0)
+		scene.edit_sphere(at, r, 0, 0)
 	else:
-		scene.world.edit_sphere(at - d * (r + 0.05), r, 1, _dirt)
+		scene.edit_sphere(at - d * (r + 0.05), r, 1, _dirt)
 	_cooldown = REPEAT_S
 	return true

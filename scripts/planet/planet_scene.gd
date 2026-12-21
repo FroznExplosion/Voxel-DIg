@@ -7,8 +7,8 @@ extends Node3D
 ## (its home face), drawn by the curved march; past a margin beyond that face's edge the rings are
 ## built again on the next face. The camera starts in orbit; fly down to the ground. V: walk on the
 ## ground under the camera (PlanetWalker) or fly again; with the mouse captured the left button digs and
-## the right builds (PlanetTool; Ctrl + wheel: size). Edits are lost when the rings are built anew (a
-## jump, or a new home face): PlanetPlan step 5.
+## the right builds (PlanetTool; Ctrl + wheel: size). Edits are kept here in world metres and played
+## into every new set of rings (a jump, or a new home face), mapped through that face's grid.
 ##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
@@ -42,6 +42,7 @@ var home_face := -1
 var face_switches := 0
 var _built_ms := 0.0  ## when the current rings were created
 var _last_cam := Vector3.ZERO
+var edits: Array = []  ## [centre: Vector3 (world metres), radius, mode, value] per edit, in order
 var walker: PlanetWalker
 var tool: PlanetTool
 var _hud: Label
@@ -105,6 +106,8 @@ func _build_rings(f: int) -> void:
 	world.set_planet_face(f)
 	world.set_gpu_from_ring(1)
 	world.create(RINGS, SEED, 0)
+	for e in edits:
+		world.edit_sphere(e[0], e[1], e[2], e[3])
 	renderer.set_rings(world)
 	home_face = f
 	_built_ms = Time.get_ticks_msec()
@@ -121,6 +124,12 @@ func _check_face() -> void:
 			face_switches += 1
 			print("[planet] home face %d -> %d" % [home_face, f])
 			_build_rings(f)
+
+
+## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
+func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
+	edits.append([centre, radius, mode, value])
+	world.edit_sphere(centre, radius, mode, value)
 
 
 ## Walk (true) on the ground under the camera, or fly (false) from where the walker is.
