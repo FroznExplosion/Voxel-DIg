@@ -1,0 +1,154 @@
+#include "godot/voxel_planet.h"
+
+#include "core/gpu_layout.h"
+#include "core/planet.h"
+
+#include <godot_cpp/core/class_db.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <thread>
+
+using namespace godot;
+
+void VoxelPlanet::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("create", "seed", "map_size"), &VoxelPlanet::create);
+	ClassDB::bind_method(D_METHOD("get_seed"), &VoxelPlanet::get_seed);
+	ClassDB::bind_method(D_METHOD("get_map_size"), &VoxelPlanet::get_map_size);
+	ClassDB::bind_method(D_METHOD("get_radius"), &VoxelPlanet::get_radius);
+	ClassDB::bind_method(D_METHOD("get_voxel_size"), &VoxelPlanet::get_voxel_size);
+	ClassDB::bind_method(D_METHOD("get_max_height"), &VoxelPlanet::get_max_height);
+	ClassDB::bind_method(D_METHOD("get_bake_ms"), &VoxelPlanet::get_bake_ms);
+	ClassDB::bind_method(D_METHOD("surface_radius", "dir"), &VoxelPlanet::surface_radius);
+	ClassDB::bind_method(D_METHOD("face_of", "p"), &VoxelPlanet::face_of);
+	ClassDB::bind_method(D_METHOD("to_grid", "face", "p"), &VoxelPlanet::to_grid);
+	ClassDB::bind_method(D_METHOD("to_world", "face", "g"), &VoxelPlanet::to_world);
+}
+
+float VoxelPlanet::create(int seed, int map_size) {
+	const auto t0 = std::chrono::steady_clock::now();
+	seed_ = seed;
+	gen_ = vox::TerrainGen(uint32_t(seed));
+	map_size_ = std::clamp(map_size, 64, 4096) & ~15;
+	const int S = map_size_;
+	const int T = S / 16;
+	const size_t texels = size_t(6) * S * S;
+	const size_t tiles = size_t(6) * T * T;
+	std::vector<int16_t> h(texels);
+	// The texel spacing in level-0 cells is 2 FACE_HALF / S: octaves finer than twice it are dropped.
+	int level = 0;
+	while ((2 * vox::PLANET_FACE_HALF / S) > (1 << (level + 1))) {
+		level++;
+	}
+	const int threads = std::max(1, int(std::thread::hardware_concurrency()));
+	std::atomic<int> next{ 0 };
+	std::atomic<int32_t> hi{ INT32_MIN };
+	auto work = [&]() {
+		int32_t local_hi = INT32_MIN;
+		for (int row = next++; row < 6 * S; row = next++) {
+			const int f = row / S, j = row % S;
+			for (int i = 0; i < S; ++i) {
+				const double a = ((i + 0.5) / S * 2.0 - 1.0) * vox::PLANET_FACE_HALF;
+				const double b = ((j + 0.5) / S * 2.0 - 1.0) * vox::PLANET_FACE_HALF;
+				double d[3];
+				vox::planet_dir(f, a, b, d);
+				int32_t p[3];
+				vox::planet_noise_point(d, p);
+				const int32_t y = std::clamp(gen_.planet_height(p, level), -32768, 32767);
+				h[size_t(f) * S * S + size_t(j) * S + i] = int16_t(y);
+				local_hi = std::max(local_hi, y);
+			}
+		}
+		int32_t cur = hi.load();
+		while (local_hi > cur && !hi.compare_exchange_weak(cur, local_hi)) {
+		}
+	};
+	std::vector<std::thread> pool;
+	for (int k = 1; k < threads; ++k) {
+		pool.emplace_back(work);
+	}
+	work();
+	for (std::thread &t : pool) {
+		t.join();
+	}
+	max_y_ = hi.load();
+	std::vector<int16_t> tmax(tiles);
+	for (int f = 0; f < 6; ++f) {
+		for (int tj = 0; tj < T; ++tj) {
+			for (int ti = 0; ti < T; ++ti) {
+				int16_t m = INT16_MIN;
+				for (int j = 0; j < 16; ++j) {
+					for (int i = 0; i < 16; ++i) {
+						m = std::max(m, h[size_t(f) * S * S + size_t(tj * 16 + j) * S + size_t(ti * 16 + i)]);
+					}
+				}
+				tmax[size_t(f) * T * T + size_t(tj) * T + ti] = m;
+			}
+		}
+	}
+	map_.assign((texels + tiles + 1) / 2, 0u);
+	auto put = [&](size_t k, int16_t v) {
+		map_[k >> 1] |= uint32_t(uint16_t(v)) << (16 * (k & 1));
+	};
+	for (size_t k = 0; k < texels; ++k) {
+		put(k, h[k]);
+	}
+	for (size_t k = 0; k < tiles; ++k) {
+		put(texels + k, tmax[k]);
+	}
+	version_++;
+	bake_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return float(bake_ms_);
+}
+
+float VoxelPlanet::get_radius() const {
+	return float(vox::PLANET_RADIUS_M);
+}
+
+float VoxelPlanet::get_voxel_size() const {
+	return float(vox::PLANET_VOXEL_M);
+}
+
+float VoxelPlanet::get_max_height() const {
+	return float((max_y_ - vox::PLANET_SEA_Y) * vox::PLANET_VOXEL_M);
+}
+
+float VoxelPlanet::surface_radius(Vector3 dir) const {
+	double d[3] = { dir.x, dir.y, dir.z };
+	const double len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	if (len <= 0.0) {
+		return float(vox::PLANET_RADIUS_M);
+	}
+	for (double &c : d) {
+		c /= len;
+	}
+	int32_t p[3];
+	vox::planet_noise_point(d, p);
+	return float(vox::planet_radius_at(double(gen_.planet_height(p, 0))));
+}
+
+int VoxelPlanet::face_of(Vector3 p) const {
+	const double d[3] = { p.x, p.y, p.z };
+	return vox::planet_face_of(d);
+}
+
+Vector3 VoxelPlanet::to_grid(int face, Vector3 p) const {
+	const double w[3] = { p.x, p.y, p.z };
+	double g[3];
+	if (face < 0 || face > 5 || !vox::planet_to_grid(face, w, g)) {
+		return Vector3(NAN, NAN, NAN);
+	}
+	return Vector3(real_t(g[0]), real_t(g[1]), real_t(g[2]));
+}
+
+Vector3 VoxelPlanet::to_world(int face, Vector3 g) const {
+	if (face < 0 || face > 5) {
+		return Vector3();
+	}
+	const double gg[3] = { g.x, g.y, g.z };
+	double w[3];
+	vox::planet_to_world(face, gg, w);
+	return Vector3(real_t(w[0]), real_t(w[1]), real_t(w[2]));
+}

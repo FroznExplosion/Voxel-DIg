@@ -287,6 +287,28 @@ int32_t TerrainGen::height(int32_t x, int32_t z, int level) const {
 	return int32_t(h);
 }
 
+// The planet (Docs/PlanetPlan.md section 3): more land than the flat world (its base is nearer the
+// sea), lower mountains (a 2 km planet). Mirrored in shaders/planet.glslinc tg_planet_height.
+constexpr int32_t PLANET_BASE_HEIGHT = 2900;   // 145 m: the sea at 180 m covers about half
+constexpr int32_t PLANET_MOUNTAIN_AMP = 4000;  // up to +200 m
+
+int32_t TerrainGen::planet_height(const int32_t p[3], int level) const {
+	int64_t h = PLANET_BASE_HEIGHT;
+	uint32_t salt = 1;
+	for (const Octave &o : OCTAVES) {
+		if (o.cell_log2 >= level + 1) {
+			h += (int64_t(value_noise3(seed_, p[0], p[1], p[2], o.cell_log2, salt) - 32768) * o.amp) >> 15;
+		}
+		salt++;
+	}
+	const int64_t mask = value_noise3(seed_, p[0], p[1], p[2], 15, 100);
+	if (mask > 34000) {
+		const int64_t ridge = value_noise3(seed_, p[0], p[1], p[2], 12, 101);
+		h += ((mask - 34000) * PLANET_MOUNTAIN_AMP / (65535 - 34000)) * (32768 + ridge) >> 16;
+	}
+	return int32_t(h);
+}
+
 void TerrainGen::brick_column(int level, int32_t bx, int32_t bz, BrickColumn &out) const {
 	out.level = level;
 	out.bx = bx;

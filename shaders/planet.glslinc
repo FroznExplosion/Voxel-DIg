@@ -1,0 +1,53 @@
+// THE PLANET'S GRID, GLSL side (Docs/PlanetPlan.md section 2). The authority is
+// gdextension/voxcore/src/core/planet.h: change both together.
+//
+// Six cube faces, each a flat grid (a, y, b): a and b across the face (level-0 cells, FACE_HALF from
+// its centre to its edge), y up (level-0 voxels, PL_SEA_Y at the sea's radius). The planet's centre is
+// the world origin; world positions are metres.
+
+#define PL_RADIUS_M 2000.0
+#define PL_FACE_HALF 32768.0
+#define PL_THETA 0.57
+#define PL_TAN_THETA 0.64096855  // tan(0.57)
+#define PL_VOXEL_M 0.05
+#define PL_SEA_Y 3600
+#define PL_R0_M 1820.0  // the radius at y = 0
+
+// Faces 0..5: +X, -X, +Y, -Y, +Z, -Z: normal, u (grid x), v (grid z), with u x n = v.
+const vec3 PL_N[6] = vec3[6](vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(0, 0, -1));
+const vec3 PL_U[6] = vec3[6](vec3(0, 0, -1), vec3(0, 0, 1), vec3(1, 0, 0), vec3(1, 0, 0), vec3(1, 0, 0), vec3(-1, 0, 0));
+const vec3 PL_V[6] = vec3[6](vec3(0, -1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(0, 0, -1), vec3(0, -1, 0), vec3(0, -1, 0));
+
+float pl_warp(float t) {
+	return tan(PL_THETA * t) / PL_TAN_THETA;
+}
+
+float pl_unwarp(float x) {
+	return atan(x * PL_TAN_THETA) / PL_THETA;
+}
+
+int pl_face_of(vec3 p) {
+	vec3 a = abs(p);
+	if (a.x >= a.y && a.x >= a.z) {
+		return p.x >= 0.0 ? 0 : 1;
+	}
+	if (a.y >= a.z) {
+		return p.y >= 0.0 ? 2 : 3;
+	}
+	return p.z >= 0.0 ? 4 : 5;
+}
+
+// Unit direction of face f at face coordinates t, s in [-1, 1] (a / FACE_HALF, b / FACE_HALF).
+vec3 pl_dir_ts(int f, float t, float s) {
+	return normalize(PL_N[f] + pl_warp(t) * PL_U[f] + pl_warp(s) * PL_V[f]);
+}
+
+// Face coordinates (t, s) of a direction on face f (its component along the normal must be > 0).
+vec2 pl_ts(int f, vec3 d) {
+	float dn = dot(d, PL_N[f]);
+	return vec2(pl_unwarp(dot(d, PL_U[f]) / dn), pl_unwarp(dot(d, PL_V[f]) / dn));
+}
+
+float pl_radius_at(float y) {
+	return PL_R0_M + y * PL_VOXEL_M;
+}

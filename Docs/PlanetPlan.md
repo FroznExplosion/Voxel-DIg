@@ -1,0 +1,83 @@
+# The planet (Phase 6 track): a real round world you can leave for space
+
+A 2 km cubed-sphere planet of 5 cm voxels in its own scene (`scenes/planet.tscn`), next to the flat
+world. The user's choices (2026-12-20): radius 2 km; the first version has terrain, digging, walking
+on it and flying up until the whole planet is in view. Water and bodies come later. Background and
+prior art: `E:\Game Projects\sta\Docs\23_CUBED_SPHERE_BLOCKY.md` (designed and measured there for
+1.5 m blocks).
+
+## 1. Steps
+
+1. **The grid and the terrain** (done, section 2-3): `core/planet.h`, `shaders/planet.glslinc`,
+   `TerrainGen::planet_height`.
+2. **The planet from afar** (done, section 4): a height map of the six faces, traced by the
+   renderer's planet pass; the sea; the atmosphere (sky shader and haze); the planet scene with a fly
+   camera from the ground to orbit.
+3. **Voxels near the ground**: the LOD rings on the grid of the face under the camera, generated from
+   `planet_height` (CPU and GPU), drawn by a march through the curved cells (section 5).
+4. **Walking and digging**: the player in grid coordinates (gravity toward the core is -y there),
+   colliding with ring 0 as on the flat world; edits in grid coordinates.
+5. **Crossing a face's edge**: the rings rebuilt on the next face's grid past a margin, the edits
+   carried over (section 5).
+6. Later: caves (3D noise from world positions), water (columns point at the core: the grid's y),
+   bodies, the far pass faster (tile maxima), the sea's waves.
+
+## 2. The grid (core/planet.h)
+
+- Six cube faces (+X, -X, +Y, -Y, +Z, -Z), each a flat voxel grid (a, y, b): a and b across the
+  face, y radial. In the grid, everything the flat world has works unchanged: storage, rings, the
+  generator's columns, edits, the march's column-height skip, the player's AABB collision.
+- Across a face: x = tan(THETA t) / tan(THETA), t = a / 32768. THETA = 0.57 is the best of this
+  family (measured, scratch script): cells square to **1.6%** over the whole face (sta's linear blend
+  0.48: 3.8%; gnomonic and equiangular: 1.414:1 at the edges), widths 0.59..0.89 of the mean (1.5:1,
+  as sta's), and the inverse is one `atan` (sta's blend needs Newton). The grid runs on past a face's
+  edge: 2.0% at t = 1.05, 2.7% at 1.1, 4.6% at 1.2.
+- 65,536 cells along a face edge: at the sea's radius cells are 3.6..5.4 cm wide (mean ~4.6), 5 cm
+  tall. y = 3600 (the flat world's sea level) is the sea's radius, 2000 m; y = 0 is 1820 m; bedrock
+  at y = -2400 (1700 m, 0.85 R: sta's one-shell decision, cells 15% smaller there).
+- The planet's centre is the world origin. Positions are metres (float precision at 2 km: 0.24 mm).
+
+## 3. The terrain
+
+`TerrainGen::planet_height(p, level)`: the flat world's octaves as 3D value noise at the column's
+direction on the sea's sphere (in level-0 voxels: radius 40,000), so faces meet without a seam and
+the terrain does not depend on which face's grid generates it. Base 2900 (the sea covers about half),
+mountains up to +200 m (mask cell 2^15). Highest ground with seed 7: 256 m over the sea. No caves yet:
+the flat world's caves are 3D noise in grid coordinates and would change shape from one face's grid
+to the next.
+
+## 4. The planet from afar (step 2)
+
+- **VoxelPlanet** bakes a height map: 1024 x 1024 texels a face (~3 m), int16 y, octaves finer than
+  the texels dropped; plus 16 x 16 tile maxima (not used yet). 91-95 ms on all cores at start.
+- **The planet pass** (`shaders/voxel_planet.glsl`, after the march, before bodies and water): pixels
+  the voxels did not draw are traced against the map (from the shell over the highest ground, steps of
+  0.4 x the height over the ground, then 8 bisections), shaded by height and slope (sand, grass, rock,
+  snow as the voxel generator's). The sea is a sphere at 2000 m, drawn over whatever is behind it
+  (voxels too), reflecting the atmosphere along the reflected ray. Without rings it draws alone.
+- **The atmosphere**: a shell 600 m thick, density exp(-h / 140 m), Rayleigh-like colours. The sky
+  shader (`shaders/planet_sky.gdshader`, sky in real time: it reads the camera position) and the
+  planet pass's haze use the same model and constants; past it, space with the sun's disc and stars.
+  The sun's strength 35: a blue day sky on the ground and a clear planet from orbit (60 made it milky
+  from orbit; 12 left the day sky navy with stars).
+- **PlanetCamera**: up is away from the centre wherever the camera is; speed 0.6 m/s per metre over
+  the ground (4 m/s to 4 km/s); never under the ground or the sea's surface.
+- Cost (`--planet-shots`, NOT quiet: another chat's Godot and the editor were running; frames capped
+  at 60 Hz): the planet pass 0.18 ms from orbit, 0.37 at the terminator, 0.2 from 1.5 km, 0.87 from
+  150 m, **3.1 ms on the ground** (grazing rays take many steps). To do: tile maxima, and starting the
+  trace where the voxel rings end once they draw the near ground.
+
+## 5. Voxels near the ground (step 3, design)
+
+- One RingSet on the grid of the face under the camera (its **home face**), running past the face's
+  edge (|t| <= 1.3; air beyond). The rings, packer, uploads and GPU generation are the flat world's;
+  the generator's column height comes from `planet_height` at the column's direction.
+- The march (a variant of `voxel_rings_march.glsl`): cells are the same boxes in grid coordinates,
+  but a box's sides are planes through the planet's centre (a and b constant) and spheres (y
+  constant), so the ray leaves a box at the nearest of four ray-plane and two ray-sphere crossings
+  instead of three axis-aligned ones; the next cell from the inverse map. sta's estimate: 2-3x the
+  arithmetic of a flat step.
+- The planet pass then draws only what the rings do not hold (the far land, the sea, the haze).
+- Past a margin beyond the home face's edge (~100 m), the rings are rebuilt on the next face's grid
+  (the far pass shows the land meanwhile) and the edit log is carried over by mapping each op through
+  the world.

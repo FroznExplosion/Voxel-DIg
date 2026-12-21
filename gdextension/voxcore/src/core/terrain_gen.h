@@ -52,6 +52,10 @@ public:
 	// `level` drops octaves finer than twice that level's voxel (filtering by omission), so far rings
 	// do not alias; level 0 has every octave.
 	int32_t height(int32_t x, int32_t z, int level = 0) const;
+	// The planet's surface (Docs/PlanetPlan.md section 3): height (y, level-0 voxels) where the noise
+	// point `p` (planet_noise_point: level-0 voxels on the sea's sphere) is. The flat terrain's octaves
+	// as 3D noise on the sphere, so the faces meet without a seam. Octaves finer than `level` dropped.
+	int32_t planet_height(const int32_t p[3], int level = 0) const;
 	// Is level-0 column (x, z) generated sea (its surface under SEA_LEVEL)?
 	bool sea_column(int32_t x, int32_t z) const { return height(x, z, 0) < SEA_LEVEL; }
 

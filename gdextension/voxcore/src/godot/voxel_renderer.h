@@ -3,12 +3,14 @@
 
 #include "core/gpu_packer.h"
 #include "godot/voxel_physics.h"
+#include "godot/voxel_planet.h"
 #include "godot/voxel_rings.h"
 #include "godot/voxel_water.h"
 #include "godot/voxel_world.h"
 
 #include <godot_cpp/classes/compositor_effect.hpp>
 #include <godot_cpp/classes/render_data.hpp>
+#include <godot_cpp/classes/render_scene_buffers_rd.hpp>
 #include <godot_cpp/classes/render_scene_data_rd.hpp>
 #include <godot_cpp/classes/rendering_device.hpp>
 #include <godot_cpp/variant/color.hpp>
@@ -59,6 +61,10 @@ public:
 	// when a tile near the camera holds water, draws it over the march (shaders/voxel_water.glsl).
 	void set_water(const Ref<VoxelWater> &w);
 	Ref<VoxelWater> get_water() const;
+	// The planet (Docs/PlanetPlan.md): its pass draws the planet's map past the voxels, the sea and the
+	// atmosphere's haze. Without rings or a world it draws the planet alone.
+	void set_planet(const Ref<VoxelPlanet> &p);
+	Ref<VoxelPlanet> get_planet() const;
 	void set_step_cap(int v) { step_cap_ = v; }
 	int get_step_cap() const { return step_cap_; }
 	void set_debug_view(int v) { debug_view_ = v; }
@@ -139,6 +145,14 @@ private:
 	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
 	Ref<VoxelWater> water_;
+	Ref<VoxelPlanet> planet_;
+	RID planet_shader_, planet_pipeline_, planet_map_buf_;
+	uint64_t planet_map_version_ = 0;
+	double planet_gpu_ms_ = 0.0;
+	// The planet pass over the images (keep_voxels: the march drew first). Push: sun, sky, ground.
+	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4]);
+	// Into Godot's framebuffer: the images' colour, velocity and depth. False without a velocity buffer.
+	bool run_composite(const Ref<RenderSceneBuffersRD> &rb);
 	RID water_shader_, water_pipeline_, water_tiles_buf_, water_cols_buf_, water_far_buf_;
 	std::vector<vox::WaterUpload> water_ups_;
 	std::vector<vox::WaterFarUpload> water_far_ups_;
