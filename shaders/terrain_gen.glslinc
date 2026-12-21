@@ -117,9 +117,18 @@ uint tg_rock_band(uint i) {
 }
 
 // The value of a solid voxel (as TerrainGen::value_for).
+#ifdef TG_PLANET_FACE
+uint tg_planet_value_for(uint seed, int level, int x, int z, int h, int slope, bool top);
+#endif
+
 uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope, bool surface) {
 	const int s = 1 << level;
 	const int depth2 = 2 * h - (2 * y_lo + s);
+#ifdef TG_PLANET_FACE
+	if (surface || depth2 <= 4 || y_lo + s > h - TG_DIRT_DEPTH) {
+		return tg_planet_value_for(seed, level, x, z, h, slope, surface || depth2 <= 4);
+	}
+#endif
 	if (surface || depth2 <= 4) {
 		if (slope * 4 > s * 5) {
 			return tg_make_value(tg_rgb565(128u, 124u, 118u), TG_ROCK);
@@ -369,6 +378,34 @@ int tg_planet_height(uint seed, ivec3 p, int level) {
 		h += (((m - int64_t(34000)) * int64_t(4000) / int64_t(65535 - 34000)) * (int64_t(32768) + ridge)) >> 16;
 	}
 	return int(h);
+}
+
+// TerrainGen::planet_value_for: the surface materials' patches from the column's point on the sphere.
+uint tg_planet_blob(uint seed, ivec3 p, int cell_log2, uint salt) {
+	return tg_noise3(seed, p.x, p.y, p.z, cell_log2 + 2, salt) > 32768 ? 1u : 0u;
+}
+
+uint tg_planet_value_for(uint seed, int level, int x, int z, int h, int slope, bool top) {
+	const int s = 1 << level;
+	const vec3 d = pl_dir_ts(TG_PLANET_FACE, (float(x) + 0.5 * float(s)) / PL_FACE_HALF, (float(z) + 0.5 * float(s)) / PL_FACE_HALF);
+	const ivec3 p = ivec3(floor(d * 160000.0 + 0.5));  // planet.h PLANET_NOISE_RADIUS
+	if (top) {
+		if (slope * 4 > s * 5) {
+			return tg_make_value(tg_rgb565(128u, 124u, 118u), TG_ROCK);
+		}
+		if (h < TG_SEA_LEVEL + TG_SEA_BEACH) {
+			const uint sand = tg_planet_blob(seed, p, 3, 112u) == 0u ? tg_rgb565(204u, 186u, 140u) : tg_rgb565(190u, 172u, 128u);
+			return tg_make_value(sand, TG_SAND);
+		}
+		if (h > TG_SNOW_LINE + int(uint(tg_noise3(seed, p.x, p.y, p.z, 8, 7u)) >> 8) * 4) {
+			const uint snow = tg_planet_blob(seed, p, 3, 113u) == 0u ? tg_rgb565(236u, 240u, 246u) : tg_rgb565(222u, 228u, 238u);
+			return tg_make_value(snow, TG_SNOW);
+		}
+		const int dry = tg_noise3(seed, p.x, p.y, p.z, 13, 9u) > 40000 ? 1 : 0;
+		return tg_make_value(tg_grass(dry, tg_planet_blob(seed, p, 3, 110u) | (tg_planet_blob(seed, p, 3, 111u) << 1)), TG_GRASS);
+	}
+	const uint dirt = tg_planet_blob(seed, p, 2, 114u) == 0u ? tg_rgb565(120u, 86u, 58u) : tg_rgb565(110u, 78u, 52u);
+	return tg_make_value(dirt, TG_DIRT);
 }
 #endif
 

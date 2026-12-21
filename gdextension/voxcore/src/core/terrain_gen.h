@@ -93,6 +93,8 @@ private:
 	int cave_max_level_ = 1;
 	int planet_face_ = -1;
 	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
+	// value_for on the planet near the surface (top: the surface layer; else dirt).
+	Value planet_value_for(int level, int32_t x, int32_t z, int32_t h, int32_t slope, bool top) const;
 };
 
 } // namespace vox

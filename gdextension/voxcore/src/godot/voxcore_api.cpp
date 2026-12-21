@@ -22,11 +22,11 @@ namespace godot {
 void VoxCore::_bind_methods() {
 	ClassDB::bind_static_method("VoxCore", D_METHOD("jolt_smoke_test", "steps", "drop_height"), &VoxCore::jolt_smoke_test, DEFVAL(60), DEFVAL(1.0f));
 	ClassDB::bind_static_method("VoxCore", D_METHOD("version"), &VoxCore::version);
-	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_height", "seed", "x", "z", "level"), &VoxCore::gen_height);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_height", "seed", "x", "z", "level", "planet_face"), &VoxCore::gen_height, DEFVAL(-1));
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_voxel", "seed", "level", "x", "y", "z"), &VoxCore::gen_voxel);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_check_bricks", "seed", "level", "count"), &VoxCore::gen_check_bricks);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_bench", "seed"), &VoxCore::gen_bench);
-	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_brick_dense", "seed", "level", "bx", "by", "bz"), &VoxCore::gen_brick_dense);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_brick_dense", "seed", "level", "bx", "by", "bz", "planet_face"), &VoxCore::gen_brick_dense, DEFVAL(-1));
 	ClassDB::bind_static_method("VoxCore", D_METHOD("player_course_test"), &VoxCore::player_course_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("collision_box_test", "seed", "count"), &VoxCore::collision_box_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("island_test", "scene", "lo", "hi"), &VoxCore::island_test);
@@ -45,8 +45,10 @@ Dictionary VoxCore::jolt_smoke_test(int steps, float drop_height) {
 	return d;
 }
 
-int VoxCore::gen_height(int seed, int x, int z, int level) {
-	return vox::TerrainGen(uint32_t(seed)).height(x, z, level);
+int VoxCore::gen_height(int seed, int x, int z, int level, int planet_face) {
+	vox::TerrainGen g{ uint32_t(seed) };
+	g.set_planet_face(planet_face);  // -1: the flat world
+	return g.height(x, z, level);
 }
 
 int VoxCore::gen_voxel(int seed, int level, int x, int y, int z) {
@@ -142,8 +144,9 @@ String VoxCore::version() {
 	return "voxcore 0.1 (Phase 0)";
 }
 
-PackedInt32Array VoxCore::gen_brick_dense(int seed, int level, int bx, int by, int bz) {
-	const vox::TerrainGen g{ uint32_t(seed) };
+PackedInt32Array VoxCore::gen_brick_dense(int seed, int level, int bx, int by, int bz, int planet_face) {
+	vox::TerrainGen g{ uint32_t(seed) };
+	g.set_planet_face(planet_face);  // -1: the flat world
 	vox::TerrainGen::BrickColumn col;
 	g.brick_column(level, bx, bz, col);
 	PackedInt32Array out;

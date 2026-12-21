@@ -73,6 +73,19 @@ func _run() -> void:
 	if "--topdown" in OS.get_cmdline_user_args():
 		# Straight down from 6 m and 40 m: at seam 0 (an edge) and a face's middle.
 		var spots := {"edge": scene.seams[0][0]}
+		# Land within 300 m of a corner (the grid there is skewed 60-70 degrees): the first two found.
+		for ci in range(12, 20):
+			var k: Vector3 = (scene.seams[ci][1] as Vector3)
+			var e1 := k.cross(Vector3.UP).normalized()
+			var e2 := k.cross(e1)
+			var found := false
+			for ring in [40.0, 80.0, 150.0, 250.0]:
+				for j in 24:
+					var a := float(j) * TAU / 24.0
+					var cd: Vector3 = (k + (e1 * cos(a) + e2 * sin(a)) * float(ring) / 2000.0).normalized()
+					if not found and spots.size() < 3 and scene.planet.surface_radius(cd) > scene.planet.get_radius() + 2.0:
+						spots["corner%d_%dm" % [ci, int(ring)]] = cd
+						found = true
 		var r := scene.planet.get_radius()
 		var found := 0
 		for i in 4000:
@@ -92,11 +105,11 @@ func _run() -> void:
 			var d: Vector3 = spots[nm]
 			var g := maxf(scene.planet.surface_radius(d), scene.planet.get_radius())
 			var t1 := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
-			for h in [6.0]:
+			for h in [6.0, 30.0]:
 				cam.look_from(d * (g + h), d * g + t1 * 0.01 * h)
 				await _frames(5)
 				while not scene.is_settled():
 					await get_tree().process_frame
 				await _frames(20)
-				get_viewport().get_texture().get_image().save_png("res://shots/top_%s_%d.png" % [nm, int(h)])
+				get_viewport().get_texture().get_image().save_png("res://shots/top_%s_%d%s.png" % [nm, int(h), tag])
 	get_tree().quit()
