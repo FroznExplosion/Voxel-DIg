@@ -47,6 +47,11 @@ public:
 	// (TG_CAVE_MAX_LEVEL, VoxelRenderer).
 	void set_cave_max_level(int level) { cave_max_level_ = level < 0 ? 0 : (level > 1 ? 1 : level); }
 	int cave_max_level() const { return cave_max_level_; }
+	// The planet (Docs/PlanetPlan.md section 5): columns are those of face `f`'s grid (core/planet.h),
+	// their heights planet_height at the column's direction; air past the grid's reach (|t| > T_MAX).
+	// No caves. -1: the flat world (the default). Set before generating.
+	void set_planet_face(int f) { planet_face_ = f; }
+	int planet_face() const { return planet_face_; }
 
 	// Surface height at level-0 column (x, z), in level-0 voxels: voxels with y < height are ground.
 	// `level` drops octaves finer than twice that level's voxel (filtering by omission), so far rings
@@ -86,6 +91,7 @@ public:
 private:
 	uint32_t seed_;
 	int cave_max_level_ = 1;
+	int planet_face_ = -1;
 	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
 };
 

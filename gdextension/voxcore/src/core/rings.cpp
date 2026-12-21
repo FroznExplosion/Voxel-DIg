@@ -2,6 +2,7 @@
 #include "core/rings.h"
 
 #include "core/far_terrain.h"
+#include "core/planet.h"
 
 #include <algorithm>
 #include <bit>
@@ -314,9 +315,12 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 	const size_t ops_seen = edits_.size();
 	pool_->push(level, [this, ring, level, move_id, sx, sz, y_lo, y_hi, ops, ops_seen]() {
 		const auto t0 = std::chrono::steady_clock::now();
-		const std::shared_ptr<const ColumnHeights> ch = column_heights(ring, sx, sz);
-		const TerrainGen::BrickColumn *cols = ch->cols;
-		const int32_t hmax = ch->hmax;
+		// The planet: sectors over its highest possible ground are air (no heights needed), unless an
+		// edit touches them (checked below as for any sector).
+		const bool over_planet = gen_.planet_face() >= 0 && int64_t(y_lo) * (int64_t(SECTOR_VOX) << level) > PLANET_MAX_Y;
+		std::shared_ptr<const ColumnHeights> ch = over_planet ? nullptr : column_heights(ring, sx, sz);
+		const TerrainGen::BrickColumn *cols = ch ? ch->cols : nullptr;  // (an edit over the planet: made below)
+		const int32_t hmax = ch ? ch->hmax : PLANET_MAX_Y;
 		std::unique_ptr<Value[]> dense(new Value[BRICK_VOXELS]);
 		std::vector<std::unique_ptr<Build>> out;
 		std::vector<uint32_t> which;
@@ -340,6 +344,10 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 				std::fill(std::begin(b->build.kinds), std::end(b->build.kinds), NodeKind::Empty);
 				std::fill(std::begin(b->build.refs), std::end(b->build.refs), 0u);
 			} else {
+				if (!cols) {
+					ch = column_heights(ring, sx, sz);
+					cols = ch->cols;
+				}
 				for (int bi = 0; bi < 64; ++bi) {
 					const int lx = bi & 3, ly = (bi >> 2) & 3, lz = bi >> 4;
 					const TerrainGen::BrickColumn &col = cols[lz * 4 + lx];

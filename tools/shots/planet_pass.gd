@@ -30,21 +30,32 @@ func _find(lo: float, hi: float) -> Vector3:
 func _shot(name: String, pos: Vector3, target: Vector3) -> void:
 	scene.camera.scripted = true
 	scene.camera.look_from(pos, target)
+	var t_wait := Time.get_ticks_msec()
+	for i in 5:
+		await get_tree().process_frame
+	while not scene.is_settled() and Time.get_ticks_msec() - t_wait < 30000:
+		await get_tree().process_frame
+	var settle_ms := Time.get_ticks_msec() - t_wait
 	for i in 30:
 		await get_tree().process_frame
 	var gpu := 0.0
+	var march := 0.0
 	var t0 := Time.get_ticks_usec()
 	for i in 60:
 		await get_tree().process_frame
-		gpu += float(scene.renderer.get_stats().get("planet_gpu_ms", 0.0))
+		var st: Dictionary = scene.renderer.get_stats()
+		gpu += float(st.get("planet_gpu_ms", 0.0))
+		march += float(st.get("march_gpu_ms", 0.0))
 	var frame_ms := float(Time.get_ticks_usec() - t0) / 60000.0
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
 	get_viewport().get_texture().get_image().save_png("res://shots/planet_%s.png" % name)
-	print("[planet] %-10s %6.0f m over the ground: planet pass %.3f ms GPU, frame %.2f ms  (shots/planet_%s.png)" % [
-			name, scene.camera.altitude, gpu / 60.0, frame_ms, name])
+	print("[planet] %-10s %6.0f m over the ground: march %.3f ms, planet pass %.3f ms GPU, frame %.2f ms; rings on face %d settled in %d ms  (shots/planet_%s.png)" % [
+			name, scene.camera.altitude, march / 60.0, gpu / 60.0, frame_ms, scene.home_face, settle_ms, name])
 
 
 func _run() -> void:
+	if "--no-vsync" in OS.get_cmdline_user_args():
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	var r := scene.planet.get_radius()
 	var sun := scene.SUN_DIR.normalized()
 	var land := _find(40.0, 120.0)

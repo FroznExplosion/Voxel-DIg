@@ -47,6 +47,15 @@ public:
 		out.insert(out.end(), sim_changed_.begin(), sim_changed_.end());
 		sim_changed_.clear();
 	}
+	// The planet (Docs/PlanetPlan.md section 5): before create(), the face (0..5) whose grid the rings
+	// are; -1 the flat world (the default). Positions given in metres (the camera, edits, rays) are
+	// mapped through that face's grid (core/planet.h); positions returned too.
+	void set_planet_face(int f) { planet_face_ = f; }
+	int get_planet_face() const { return planet_face_; }
+	// Metres to level-0 grid units and back (the flat world: divided by the voxel size).
+	void to_grid(const Vector3 &p, double out[3]) const;
+	Vector3 grid_to_world(double x, double y, double z) const;
+	Vector3 world_to_grid_v(Vector3 p) const;
 	void set_ring1_caves(bool on) { ring1_caves_ = on; }
 	bool get_ring1_caves() const { return ring1_caves_; }
 	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 1 : 0); }
@@ -136,6 +145,7 @@ private:
 	std::unique_ptr<vox::GpuPacker> packer_;
 	vox::GpuCapacity cap_;
 	int seed_ = 0;
+	int planet_face_ = -1;
 	int gpu_from_ring_ = 0;
 	bool ring1_caves_ = true;
 	int sim_sectors_ = 0;

@@ -147,6 +147,7 @@ private:
 	Ref<VoxelWater> water_;
 	Ref<VoxelPlanet> planet_;
 	RID planet_shader_, planet_pipeline_, planet_map_buf_;
+	RID planet_march_shader_, planet_march_pipeline_;  // the rings march on a planet face's grid
 	uint64_t planet_map_version_ = 0;
 	double planet_gpu_ms_ = 0.0;
 	// The planet pass over the images (keep_voxels: the march drew first). Push: sun, sky, ground.
@@ -171,6 +172,11 @@ private:
 	// The same two passes compiled with TG_CAVE_MAX_LEVEL 0 (no ring-1 caves), made when first needed.
 	RID gen_sectors0_shader_, gen_sectors0_pipeline_, gen_bricks0_shader_, gen_bricks0_pipeline_;
 	int gen_cave_level_ = 1;  // the rings' TerrainGen::cave_max_level, read in sync_world
+	int gen_planet_face_ = -1;  // the rings' planet face (Docs/PlanetPlan.md section 5), read in sync_world
+	struct GenVariant {
+		RID passes_shader, passes_pipeline, sectors_shader, sectors_pipeline, bricks_shader, bricks_pipeline;
+	};
+	std::map<int, GenVariant> gen_planet_;  // the generation passes compiled for a planet face
 	RID gen_state_read_buf_;
 	bool gen_stats_in_flight_ = false;
 	uint32_t gen_seed_ = 0;

@@ -345,9 +345,44 @@ uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, i
 	return tg_value_for(seed, level, (bx * 16 + x) * s, (bz * 16 + z) * s, y_lo, h, slope, surface);
 }
 
+#ifdef TG_PLANET_FACE
+// The planet (Docs/PlanetPlan.md section 3; TerrainGen::planet_height): the octaves as 3D noise at the
+// column's direction on the sea's sphere. The generation passes are compiled with TG_PLANET_FACE (the
+// face whose grid the rings use) and no caves.
+#include "planet.glslinc"
+
+int tg_planet_height(uint seed, ivec3 p, int level) {
+	int64_t h = int64_t(2900);
+	uint salt = 1u;
+	for (int i = 0; i < 6; ++i) {
+		if (TG_OCT_LOG2[i] >= level + 1) {
+			h += (int64_t(tg_noise3(seed, p.x, p.y, p.z, TG_OCT_LOG2[i] + 2, salt) - 32768) * int64_t(TG_OCT_AMP[i])) >> 15;
+		}
+		salt++;
+	}
+	// planet.h PLANET_NOISE_SHIFT: the noise points are quarter voxels, the cells 4x.
+	const int64_t m = int64_t(tg_noise3(seed, p.x, p.y, p.z, 16, 100u));
+	if (m > int64_t(34000)) {
+		const int64_t ridge = int64_t(tg_noise3(seed, p.x, p.y, p.z, 14, 101u));
+		h += (((m - int64_t(34000)) * int64_t(4000) / int64_t(65535 - 34000)) * (int64_t(32768) + ridge)) >> 16;
+	}
+	return int(h);
+}
+#endif
+
 // The height of level-L column (cx, cz) of a brick column, sampled at the column centre as
 // TerrainGen::brick_column does (cx, cz in level-L column units, absolute).
 int tg_column_height(uint seed, int level, int cx, int cz) {
 	const int s = 1 << level, hs = s >> 1;
+#ifdef TG_PLANET_FACE
+	const float off = level == 0 ? 0.5 : 0.0;
+	const float a = float(cx * s + hs) + off, b = float(cz * s + hs) + off;
+	if (abs(a) > 1.3 * PL_FACE_HALF || abs(b) > 1.3 * PL_FACE_HALF) {
+		return -1000000;  // planet.h PLANET_AIR_HEIGHT: past the grid's reach
+	}
+	const vec3 d = pl_dir_ts(TG_PLANET_FACE, a / PL_FACE_HALF, b / PL_FACE_HALF);
+	return tg_planet_height(seed, ivec3(floor(d * 160000.0 + 0.5)), level);  // planet.h PLANET_NOISE_RADIUS
+#else
 	return tg_height(seed, cx * s + hs, cz * s + hs, level);
+#endif
 }

@@ -221,11 +221,16 @@ void VoxelRenderer::_notification(int p_what) {
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
 				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
-				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_ }) {
+				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
 		rids.push_back(b);
+	}
+	for (const auto &[face, v] : gen_planet_) {
+		for (const RID &r : { v.passes_pipeline, v.passes_shader, v.sectors_pipeline, v.sectors_shader, v.bricks_pipeline, v.bricks_shader }) {
+			rids.push_back(r);
+		}
 	}
 	for (const auto &[key, v] : variants_) {
 		rids.push_back(v.pipeline);
@@ -477,6 +482,10 @@ bool VoxelRenderer::ensure_init() {
 		water_far_buf_ = rd_->storage_buffer_create(vox::WATER_FAR_UINTS * 4u);
 		rd_->buffer_clear(water_far_buf_, 0, vox::WATER_FAR_UINTS * 4u);
 	}
+	planet_march_shader_ = compile("res://shaders/voxel_planet_march.glsl", "VoxelPlanetMarch");
+	if (planet_march_shader_.is_valid()) {
+		planet_march_pipeline_ = rd_->compute_pipeline_create(planet_march_shader_);
+	}
 	planet_shader_ = compile("res://shaders/voxel_planet.glsl", "VoxelPlanet");
 	if (planet_shader_.is_valid()) {
 		planet_pipeline_ = rd_->compute_pipeline_create(planet_shader_);
@@ -550,6 +559,7 @@ void VoxelRenderer::sync_world() {
 	if (rg.is_valid()) {
 		gen_seed_ = uint32_t(rg->get_seed());
 		gen_cave_level_ = rg->get_cave_max_level();
+		gen_planet_face_ = rg->get_planet_face();
 		if (gen_cost_sectors_ > 0) {
 			rg->report_gen_cost(gen_cost_ms_, gen_cost_sectors_);
 			gen_cost_sectors_ = 0;
@@ -703,7 +713,35 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 			bri_pipeline = gen_bricks0_pipeline_;
 		}
 	}
-	sets(gen_passes_shader_, pa0, pa1);
+	RID pas_shader = gen_passes_shader_, pas_pipeline = gen_passes_pipeline_;
+	if (gen_planet_face_ >= 0) {
+		// The planet (Docs/PlanetPlan.md section 5): the passes compiled for the rings' face, no caves.
+		auto it = gen_planet_.find(gen_planet_face_);
+		if (it == gen_planet_.end()) {
+			const String def = vformat("#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET_FACE %d\n", gen_planet_face_);
+			GenVariant v;
+			v.passes_shader = compile("res://shaders/gen_passes.glsl", vformat("VoxelGenPassesP%d", gen_planet_face_), def);
+			v.sectors_shader = compile("res://shaders/gen_sectors.glsl", vformat("VoxelGenSectorsP%d", gen_planet_face_), def);
+			v.bricks_shader = compile("res://shaders/gen_bricks.glsl", vformat("VoxelGenBricksP%d", gen_planet_face_), def);
+			if (v.passes_shader.is_valid() && v.sectors_shader.is_valid() && v.bricks_shader.is_valid()) {
+				v.passes_pipeline = rd_->compute_pipeline_create(v.passes_shader);
+				v.sectors_pipeline = rd_->compute_pipeline_create(v.sectors_shader);
+				v.bricks_pipeline = rd_->compute_pipeline_create(v.bricks_shader);
+			}
+			it = gen_planet_.emplace(gen_planet_face_, v).first;
+		}
+		const GenVariant &v = it->second;
+		if (!v.passes_pipeline.is_valid() || !v.sectors_pipeline.is_valid() || !v.bricks_pipeline.is_valid()) {
+			return;  // never the flat world's terrain on the planet
+		}
+		pas_shader = v.passes_shader;
+		pas_pipeline = v.passes_pipeline;
+		sec_shader = v.sectors_shader;
+		sec_pipeline = v.sectors_pipeline;
+		bri_shader = v.bricks_shader;
+		bri_pipeline = v.bricks_pipeline;
+	}
+	sets(pas_shader, pa0, pa1);
 	sets(gen_bricks_ ? bri_shader : sec_shader, se0, se1);
 	// One compute list per pass: the render graph orders them by the buffers they share.
 	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups, int pass) {
@@ -728,8 +766,8 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	if (gather_stats_) {
 		rd_->capture_timestamp("VoxelGen p5");  // the job upload and uniform sets: pass 5
 	}
-	dispatch(gen_passes_pipeline_, pa0, pa1, 0, c.n_col * 16, 0);           // column heights
-	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
+	dispatch(pas_pipeline, pa0, pa1, 0, c.n_col * 16, 0);           // column heights
+	dispatch(pas_pipeline, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
 	// Per-brick sector pass (shaders/gen_bricks.glsl): measure every brick, allocate per sector,
 	// write every stored brick. One workgroup per brick instead of a sector walking its 64.
 	if (gen_bricks_) {
@@ -739,8 +777,8 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	} else {
 		dispatch(sec_pipeline, se0, se1, 0, c.n_sec, 2);      // generate + encode, per sector
 	}
-	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1, 3);                       // settle the stacks
-	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
+	dispatch(pas_pipeline, pa0, pa1, 2, 1, 3);                       // settle the stacks
+	dispatch(pas_pipeline, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
 }
 
 void VoxelRenderer::on_gen_stats(const PackedByteArray &data) {
@@ -1011,7 +1049,10 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		RingsPush rp{};
 		const double vs = rg->get_voxel_size();
 		const Vector3 cam = sd->get_cam_transform().origin;
-		const double c[3] = { double(cam.x) / vs, double(cam.y) / vs, double(cam.z) / vs };
+		// The camera in the rings' grid (on a planet: the face's grid, core/planet.h).
+		double c[3];
+		rg->to_grid(cam, c);
+		const int planet_face = rg->get_planet_face();
 		for (int a = 0; a < 3; ++a) {
 			rp.cam[a] = int32_t(std::floor(c[a]));
 			rp.cam_frac[a] = float(c[a] - std::floor(c[a]));
@@ -1031,9 +1072,17 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		rp.frame = frame_++;
 		rp.flags = uint32_t(int(march_flags_));
 		push.resize(sizeof(RingsPush));
-		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
 		shader = rings_shader_;
 		pipeline = rings_pipeline_;
+		if (planet_face >= 0) {
+			if (!planet_march_pipeline_.is_valid()) {
+				return;
+			}
+			rp.flags = (rp.flags & 0xFFu) | (uint32_t(planet_face) << 8);
+			shader = planet_march_shader_;
+			pipeline = planet_march_pipeline_;
+		}
+		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
 		nbufs = vox::BUF_COUNT;
 	}
 	if (!rings_mode) {

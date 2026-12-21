@@ -2,8 +2,10 @@ class_name PlanetScene
 extends Node3D
 
 ## The planet (Docs/PlanetPlan.md): a 2 km cubed-sphere world you can fly around and leave for space.
-## Step 2: the planet from afar, its height map traced by the renderer's planet pass, the sea and the
-## atmosphere (the sky shader past it). The camera starts in orbit; fly down to the ground.
+## Afar, its height map traced by the renderer's planet pass, the sea and the atmosphere (the sky shader
+## past it). Near the ground, 5 cm voxels: the LOD rings on the grid of the cube face under the camera
+## (its home face), drawn by the curved march; past a margin beyond that face's edge the rings are
+## built again on the next face. The camera starts in orbit; fly down to the ground.
 ##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
@@ -14,6 +16,17 @@ const SUN_DIR := Vector3(0.62, 0.45, 0.64)
 const SUN_COLOR := Color(1.0, 0.96, 0.9)
 const SKY_COLOR := Color(0.38, 0.46, 0.6)
 const GROUND_COLOR := Color(0.22, 0.2, 0.18)
+const RINGS := 8
+## The rings move to the next face once the camera is this far past the home face's edge (in face
+## coordinates t: 0.04 is ~60 m at the sea's radius), so walking along an edge does not rebuild them.
+const FACE_MARGIN := 0.04
+const COMMIT_MS_PLAY := 2.0
+const COMMIT_MS_LOADING := 12.0
+const UPLOAD_CAP_PLAY := 1 << 20
+const UPLOAD_CAP_LOADING := 64 << 20
+## A jump of more than this in a frame (a teleport) builds the rings anew: they move a sector a step,
+## so following a long jump would take hundreds of moves.
+const JUMP_REBUILD_M := 300.0
 
 @onready var camera: PlanetCamera = $Camera
 @onready var sun: DirectionalLight3D = $Sun
@@ -21,6 +34,11 @@ const GROUND_COLOR := Color(0.22, 0.2, 0.18)
 
 var planet: VoxelPlanet
 var renderer: VoxelRenderer
+var world: VoxelRings  ## the rings on the home face (named `world` as in the ring scene)
+var home_face := -1
+var face_switches := 0
+var _built_ms := 0.0  ## when the current rings were created
+var _last_cam := Vector3.ZERO
 var _hud: Label
 var _hud_accum := 0.0
 
@@ -49,6 +67,7 @@ func _ready() -> void:
 	# In orbit over the day side, the terminator in view.
 	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
 	camera.look_from(from, Vector3.ZERO)
+	_build_rings(planet.face_of(camera.global_position))
 
 	var hud_layer := CanvasLayer.new()
 	hud_layer.layer = 90
@@ -66,7 +85,42 @@ func _ready() -> void:
 		add_child(pass_node)
 
 
+## The rings on face `f`'s grid (any rings before go: their edits are not carried over yet).
+func _build_rings(f: int) -> void:
+	world = VoxelRings.new()
+	world.set_planet_face(f)
+	world.set_gpu_from_ring(1)
+	world.create(RINGS, SEED, 0)
+	renderer.set_rings(world)
+	home_face = f
+	_built_ms = Time.get_ticks_msec()
+
+
+## Past the margin beyond the home face's edge: the face under the camera becomes home.
+func _check_face() -> void:
+	var p := camera.global_position
+	var g := planet.to_grid(home_face, p)
+	var lim := (1.0 + FACE_MARGIN) * 32768.0
+	if is_nan(g.x) or absf(g.x) > lim or absf(g.z) > lim:
+		var f := planet.face_of(p)
+		if f != home_face:
+			face_switches += 1
+			print("[planet] home face %d -> %d" % [home_face, f])
+			_build_rings(f)
+
+
+func is_settled() -> bool:
+	return world != null and world.is_settled()
+
+
 func _process(delta: float) -> void:
+	var p_now := camera.global_position
+	if p_now.distance_to(_last_cam) > JUMP_REBUILD_M:
+		_build_rings(planet.face_of(p_now))
+	_last_cam = p_now
+	_check_face()
+	var loading := not world.is_settled()
+	world.update(camera.global_position, COMMIT_MS_LOADING if loading else COMMIT_MS_PLAY, UPLOAD_CAP_LOADING if loading else UPLOAD_CAP_PLAY)
 	_hud_accum += delta
 	if _hud_accum < 0.2:
 		return
@@ -74,5 +128,6 @@ func _process(delta: float) -> void:
 	_hud.visible = not TestWindow.hands_off
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %.0f m/s, face %d\n%.0f fps, planet pass %.2f ms GPU" % [
-			camera.altitude, p.length(), camera.speed, planet.face_of(p), Engine.get_frames_per_second(), float(st.get("planet_gpu_ms", 0.0))]
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %.0f m/s, face %d (rings on %d%s)\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU" % [
+			camera.altitude, p.length(), camera.speed, planet.face_of(p), home_face, "" if world.is_settled() else ", building",
+			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]

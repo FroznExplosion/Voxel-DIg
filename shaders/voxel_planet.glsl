@@ -79,14 +79,14 @@ vec2 sphere(vec3 o, vec3 d, float r) {
 	return vec2(-b - s, -b + s);
 }
 
-// The first ground along the ray, in [t0, t1]; -1 if none.
-float trace_ground(vec3 o, vec3 d, float t_max) {
+// The first ground along the ray past t_min; -1 if none.
+float trace_ground(vec3 o, vec3 d, float t_min) {
 	vec2 top = sphere(o, d, pc.ground_color.w + 1.0);
 	if (top.y < 0.0) {
 		return -1.0;
 	}
-	float t = max(top.x, 0.0);
-	float t_end = min(top.y, t_max);
+	float t = max(max(top.x, 0.0), t_min);
+	float t_end = top.y;
 	float prev = t;
 	for (int i = 0; i < 300 && t < t_end; i++) {
 		vec3 p = o + d * t;
@@ -198,7 +198,11 @@ void main() {
 		return;
 	}
 	bool keep_voxels = (uint(pc.sun_color.w) & 1u) != 0u;
-	float vdepth = keep_voxels ? imageLoad(out_depth, px).r : 0.0;
+	// The voxel march's depth: > 0 a voxel; < 0 a miss, -(metres) where its ray left the rings (the
+	// map is traced from there: nearer, the rings hold the ground and found none).
+	float raw = keep_voxels ? imageLoad(out_depth, px).r : 0.0;
+	float vdepth = max(raw, 0.0);
+	float t_from = raw < 0.0 ? -raw : 0.0;
 
 	mat4 proj = scene.data.projection_matrix;
 	mat4 inv_proj = scene.data.inv_projection_matrix;
@@ -219,7 +223,7 @@ void main() {
 		vec4 v = inv_proj * vec4(ndc, vdepth, 1.0);
 		t_vox = length(v.xyz / v.w - vn);
 	}
-	float t_ground = vdepth > 0.0 ? -1.0 : trace_ground(o, rd, 1e30);
+	float t_ground = vdepth > 0.0 ? -1.0 : trace_ground(o, rd, t_from);
 	float t_solid = vdepth > 0.0 ? t_vox : (t_ground >= 0.0 ? t_ground : 1e30);
 	// The sea: a sphere at the sea's radius, seen from above it.
 	float t_sea = -1.0;

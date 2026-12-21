@@ -30,8 +30,15 @@ constexpr double PLANET_R0_M = PLANET_RADIUS_M - PLANET_SEA_Y * PLANET_VOXEL_M;
 constexpr int32_t PLANET_FLOOR_Y = -2400;
 // A face's grid is used up to this far past its edge (|t| <= PLANET_T_MAX): further out it is air.
 constexpr double PLANET_T_MAX = 1.3;
-// The planet's heights are sampled on the sea's sphere in level-0 voxels (40,000 = 2000 m).
-constexpr int32_t PLANET_NOISE_RADIUS = 40000;
+// A column past a face grid's reach: no ground at all (far under the bedrock).
+constexpr int32_t PLANET_AIR_HEIGHT = -1000000;
+// The planet's heights are sampled on the sea's sphere in quarter voxels (160,000 = 2000 m): in whole
+// voxels neighbouring columns (4.6 cm apart) rounded to the same point or skipped one, and the heights
+// stepped by twice as much (speckles of cliff rock on slopes). The octaves' cells are 4x too.
+constexpr int32_t PLANET_NOISE_RADIUS = 160000;
+constexpr int PLANET_NOISE_SHIFT = 2;  // octave cell_log2 + this
+// No planet ground is higher than this y (base 2900 + octaves 3937 + mountains 6000, with room).
+constexpr int32_t PLANET_MAX_Y = 14000;
 
 struct PlanetFace {
 	double n[3], u[3], v[3];  // normal, the grid's x and z directions on the face (v = u x n)
@@ -116,7 +123,7 @@ inline bool planet_to_grid(int f, const double p[3], double out[3]) {
 }
 
 // Where the planet's height noise is sampled for direction d: the point on the sea's sphere, in
-// level-0 voxels (rounded: the CPU and GPU agree but for points within float error of a half).
+// quarter voxels (rounded: the CPU and GPU agree but for points within float error of a half).
 inline void planet_noise_point(const double d[3], int32_t out[3]) {
 	for (int k = 0; k < 3; ++k) {
 		out[k] = int32_t(std::floor(d[k] * PLANET_NOISE_RADIUS + 0.5));
