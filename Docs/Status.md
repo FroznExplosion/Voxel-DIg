@@ -3,6 +3,16 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: Planet surface patches follow the sphere
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 10.
+
+- Grass shades, sand, snow, dry land and dirt patches on the planet are picked from the point on the
+  sphere, not the face's grid: no diamond patches near cube corners, no jumps at face edges.
+- `gpu_gen_probe` compares the planet's GPU generator with the CPU's for the first time: ~1 voxel in
+  1500 differs (float32 against double for the sphere point), never drawn twice; allowed up to 0.1%.
+- Curved cell walls measured and set aside (+45% march for a modest gain; the corner stays 60/120).
+
 ## 2026-12-21: Planet march leaks fixed; G shows the seams
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 9.

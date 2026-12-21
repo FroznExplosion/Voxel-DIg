@@ -215,3 +215,27 @@ back to 174-255 (the cap, 512, was reached while the tie rule allowed both ways)
 
 **G** shows the seams (debug view 7): voxels past the home face's edge tinted orange, the first row past
 it white. Seamless otherwise: T lands next to a seam you cannot see.
+
+## 10. Surface patches from the sphere, not the grid (2026-12-21)
+
+Near a cube corner the grid is skewed (60 degrees at the corner, ~70 at 350 m; any cube-based grid,
+see the corner-cells comparison). The voxels' skew is hard to see; the grass-shade patches, counted
+on the grid (8 x 8 columns, ~40 cm), showed it as a field of diamonds. On the planet
+(`TerrainGen::planet_value_for`, `tg_planet_value_for`) every surface patch is now picked from the
+column's point on the sphere, the noise point the heights use: grass shades from two smooth 3D noises
+(~40 cm cells) thresholded together (four irregular blobs), sand and snow shades the same, the dry
+grass areas and the snow line's jitter from 3D noise too (they were 2D on the face's grid and jumped at
+the faces' edges), dirt in ~20 cm blobs. The flat world is unchanged. Top-down albedo views 100-250 m
+from a corner: diamonds before, blobs after.
+
+Curved cell walls (to make the skew fade faster) were measured and set aside: the corner stays
+60/120 degrees in any mapping; the Nowell map reaches 72 degrees at 150 m (64 now) with cells 3.5-6.1 cm
+(3.6-5.4 now); a stand-in for its wall crossings in the march cost +45% on the ground (1.10 -> 1.59 ms,
+same machine back to back), before the derivatives and edge care a real one needs.
+
+**Found on the way:** the planet's GPU generator was never compared with the CPU's. `gpu_gen_probe`
+now does (faces 0, 2 and 5, levels 0-3, surface bricks and their neighbours): about 1 voxel in 1500
+differs (height, material or patch), because the column's point on the sphere is float32 on the GPU
+and double on the CPU and rounds the other way. The GPU makes only rings 1+ and the CPU ring 0, so
+nothing draws the same spot twice; the check allows 0.1% (a real port error differs in a quarter to
+half of all voxels). Exact agreement would need a shared table of the warp and integer normalising.

@@ -351,6 +351,9 @@ Value TerrainGen::value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32
 	const int32_t s = 1 << level;
 	// Depth of the voxel centre under the surface, in half level-0 voxels.
 	const int32_t depth2 = 2 * h - (2 * y_lo + s);
+	if (planet_face_ >= 0 && (surface || depth2 <= 4 || y_lo + s > h - DIRT_DEPTH)) {
+		return planet_value_for(level, x, z, h, slope, surface || depth2 <= 4);
+	}
 	if (surface || depth2 <= 4) {
 		if (slope * 4 > s * 5) {
 			return make_value(CLIFF, GMAT_ROCK);  // steep: bare rock
@@ -370,6 +373,35 @@ Value TerrainGen::value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32
 	// Strata by absolute height, in bands that never split a brick at this level.
 	const int32_t band = fdiv(y_lo, std::max<int32_t>(32, 16 * s));
 	return make_value(ROCK_BANDS[uint32_t(band) % 6u], GMAT_ROCK);
+}
+
+// The planet's surface materials (Docs/PlanetPlan.md section 10): as value_for, but every patch (grass
+// shades, sand, snow, dry land, dirt) is picked from the column's point on the sphere (the noise point
+// planet_height uses), never from the face's grid: patches counted on the grid are squares on it,
+// diamonds where the grid is skewed near a cube corner, and they jumped at the faces' edges. Grass
+// shades: two smooth 3D noises (~0.4 m cells) thresholded together, four irregular blobs. Mirrored in
+// shaders/terrain_gen.glslinc tg_value_for.
+Value TerrainGen::planet_value_for(int level, int32_t x, int32_t z, int32_t h, int32_t slope, bool top) const {
+	const int32_t s = 1 << level;
+	double d[3];
+	planet_dir(planet_face_, double(x) + 0.5 * double(s), double(z) + 0.5 * double(s), d);
+	int32_t p[3];
+	planet_noise_point(d, p);
+	auto blob = [&](int cell_log2, uint32_t salt) { return value_noise3(seed_, p[0], p[1], p[2], cell_log2 + PLANET_NOISE_SHIFT, salt) > 32768 ? 1u : 0u; };
+	if (top) {
+		if (slope * 4 > s * 5) {
+			return make_value(CLIFF, GMAT_ROCK);  // steep: bare rock
+		}
+		if (h < SEA_LEVEL + SEA_BEACH) {
+			return make_value(SAND[blob(3, 112)], GMAT_SAND);
+		}
+		if (h > SNOW_LINE + int32_t(value_noise3(seed_, p[0], p[1], p[2], 6 + PLANET_NOISE_SHIFT, 7) >> 8) * 4) {
+			return make_value(SNOW[blob(3, 113)], GMAT_SNOW);
+		}
+		const int dry = value_noise3(seed_, p[0], p[1], p[2], 11 + PLANET_NOISE_SHIFT, 9) > 40000 ? 1 : 0;
+		return make_value(GRASS[dry][blob(3, 110) | (blob(3, 111) << 1)], GMAT_GRASS);
+	}
+	return make_value(DIRT[blob(2, 114)], GMAT_DIRT);
 }
 
 NodeKind TerrainGen::classify_brick(const BrickColumn &col, int32_t by, Value &uniform) const {
