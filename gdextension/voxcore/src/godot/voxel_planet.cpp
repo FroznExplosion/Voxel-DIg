@@ -23,6 +23,10 @@ void VoxelPlanet::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bake_ms"), &VoxelPlanet::get_bake_ms);
 	ClassDB::bind_method(D_METHOD("surface_radius", "dir"), &VoxelPlanet::surface_radius);
 	ClassDB::bind_method(D_METHOD("face_of", "p"), &VoxelPlanet::face_of);
+	ClassDB::bind_method(D_METHOD("chart_centred", "centre", "u_hint"), &VoxelPlanet::chart_centred);
+	ClassDB::bind_method(D_METHOD("chart_axes", "chart"), &VoxelPlanet::chart_axes);
+	ClassDB::bind_method(D_METHOD("chart_to_grid", "chart", "p"), &VoxelPlanet::chart_to_grid);
+	ClassDB::bind_method(D_METHOD("chart_to_world", "chart", "g"), &VoxelPlanet::chart_to_world);
 	ClassDB::bind_method(D_METHOD("to_grid", "face", "p"), &VoxelPlanet::to_grid);
 	ClassDB::bind_method(D_METHOD("to_world", "face", "g"), &VoxelPlanet::to_world);
 }
@@ -151,4 +155,71 @@ Vector3 VoxelPlanet::to_world(int face, Vector3 g) const {
 	double w[3];
 	vox::planet_to_world(face, gg, w);
 	return Vector3(real_t(w[0]), real_t(w[1]), real_t(w[2]));
+}
+
+static vox::PlanetFace chart_of(const Quaternion &q) {
+	const float c[4] = { float(q.x), float(q.y), float(q.z), float(q.w) };
+	return vox::planet_chart(c);
+}
+
+Quaternion VoxelPlanet::chart_centred(Vector3 centre, Vector3 u_hint) const {
+	double n[3] = { double(centre.x), double(centre.y), double(centre.z) };
+	double ln = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+	if (ln <= 0.0) {
+		n[0] = 0;
+		n[1] = 1;
+		n[2] = 0;
+		ln = 1;
+	}
+	for (double &x : n) {
+		x /= ln;
+	}
+	double u[3] = { double(u_hint.x), double(u_hint.y), double(u_hint.z) };
+	double un = u[0] * n[0] + u[1] * n[1] + u[2] * n[2];
+	for (int k = 0; k < 3; ++k) {
+		u[k] -= un * n[k];
+	}
+	double lu = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+	if (lu < 1e-6) {
+		// No usable hint: any tangent direction (the world axis least along n).
+		const int k = std::fabs(n[0]) < 0.9 ? 0 : 1;
+		double a[3] = { 0, 0, 0 };
+		a[k] = 1;
+		const double an = a[0] * n[0] + a[1] * n[1] + a[2] * n[2];
+		for (int j = 0; j < 3; ++j) {
+			u[j] = a[j] - an * n[j];
+		}
+		lu = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+	}
+	for (double &x : u) {
+		x /= lu;
+	}
+	float q[4];
+	vox::planet_chart_quat(u, n, q);
+	return Quaternion(q[0], q[1], q[2], q[3]);
+}
+
+Array VoxelPlanet::chart_axes(Quaternion q) const {
+	const vox::PlanetFace c = chart_of(q);
+	Array a;
+	a.push_back(Vector3(float(c.n[0]), float(c.n[1]), float(c.n[2])));
+	a.push_back(Vector3(float(c.u[0]), float(c.u[1]), float(c.u[2])));
+	a.push_back(Vector3(float(c.v[0]), float(c.v[1]), float(c.v[2])));
+	return a;
+}
+
+Vector3 VoxelPlanet::chart_to_grid(Quaternion q, Vector3 p) const {
+	const double w[3] = { double(p.x), double(p.y), double(p.z) };
+	double g[3];
+	if (!vox::planet_to_grid(chart_of(q), w, g)) {
+		return Vector3(NAN, NAN, NAN);
+	}
+	return Vector3(float(g[0]), float(g[1]), float(g[2]));
+}
+
+Vector3 VoxelPlanet::chart_to_world(Quaternion q, Vector3 g) const {
+	const double gg[3] = { double(g.x), double(g.y), double(g.z) };
+	double w[3];
+	vox::planet_to_world(chart_of(q), gg, w);
+	return Vector3(float(w[0]), float(w[1]), float(w[2]));
 }

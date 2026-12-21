@@ -22,11 +22,12 @@ namespace godot {
 void VoxCore::_bind_methods() {
 	ClassDB::bind_static_method("VoxCore", D_METHOD("jolt_smoke_test", "steps", "drop_height"), &VoxCore::jolt_smoke_test, DEFVAL(60), DEFVAL(1.0f));
 	ClassDB::bind_static_method("VoxCore", D_METHOD("version"), &VoxCore::version);
-	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_height", "seed", "x", "z", "level", "planet_face"), &VoxCore::gen_height, DEFVAL(-1));
+	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_height", "seed", "x", "z", "level", "planet_chart"), &VoxCore::gen_height, DEFVAL(Quaternion(0, 0, 0, 0)));
+	ClassDB::bind_static_method("VoxCore", D_METHOD("planet_face_chart", "face"), &VoxCore::planet_face_chart);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_voxel", "seed", "level", "x", "y", "z"), &VoxCore::gen_voxel);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_check_bricks", "seed", "level", "count"), &VoxCore::gen_check_bricks);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_bench", "seed"), &VoxCore::gen_bench);
-	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_brick_dense", "seed", "level", "bx", "by", "bz", "planet_face"), &VoxCore::gen_brick_dense, DEFVAL(-1));
+	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_brick_dense", "seed", "level", "bx", "by", "bz", "planet_chart"), &VoxCore::gen_brick_dense, DEFVAL(Quaternion(0, 0, 0, 0)));
 	ClassDB::bind_static_method("VoxCore", D_METHOD("player_course_test"), &VoxCore::player_course_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("collision_box_test", "seed", "count"), &VoxCore::collision_box_test);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("island_test", "scene", "lo", "hi"), &VoxCore::island_test);
@@ -45,9 +46,23 @@ Dictionary VoxCore::jolt_smoke_test(int steps, float drop_height) {
 	return d;
 }
 
-int VoxCore::gen_height(int seed, int x, int z, int level, int planet_face) {
+// The generator on a planet chart (core/planet.h), or the flat world for the zero quaternion.
+static void use_chart(vox::TerrainGen &g, const Quaternion &q) {
+	if (q.x != 0 || q.y != 0 || q.z != 0 || q.w != 0) {
+		const float c[4] = { float(q.x), float(q.y), float(q.z), float(q.w) };
+		g.set_planet_chart(c);
+	}
+}
+
+Quaternion VoxCore::planet_face_chart(int face) {
+	float q[4];
+	vox::planet_face_quat(face < 0 ? 0 : (face > 5 ? 5 : face), q);
+	return Quaternion(q[0], q[1], q[2], q[3]);
+}
+
+int VoxCore::gen_height(int seed, int x, int z, int level, const Quaternion &planet_chart) {
 	vox::TerrainGen g{ uint32_t(seed) };
-	g.set_planet_face(planet_face);  // -1: the flat world
+	use_chart(g, planet_chart);
 	return g.height(x, z, level);
 }
 
@@ -144,9 +159,9 @@ String VoxCore::version() {
 	return "voxcore 0.1 (Phase 0)";
 }
 
-PackedInt32Array VoxCore::gen_brick_dense(int seed, int level, int bx, int by, int bz, int planet_face) {
+PackedInt32Array VoxCore::gen_brick_dense(int seed, int level, int bx, int by, int bz, const Quaternion &planet_chart) {
 	vox::TerrainGen g{ uint32_t(seed) };
-	g.set_planet_face(planet_face);  // -1: the flat world
+	use_chart(g, planet_chart);
 	vox::TerrainGen::BrickColumn col;
 	g.brick_column(level, bx, bz, col);
 	PackedInt32Array out;

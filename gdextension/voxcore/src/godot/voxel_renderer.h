@@ -181,7 +181,8 @@ private:
 	// The same two passes compiled with TG_CAVE_MAX_LEVEL 0 (no ring-1 caves), made when first needed.
 	RID gen_sectors0_shader_, gen_sectors0_pipeline_, gen_bricks0_shader_, gen_bricks0_pipeline_;
 	int gen_cave_level_ = 1;  // the rings' TerrainGen::cave_max_level, read in sync_world
-	int gen_planet_face_ = -1;  // the rings' planet face (Docs/PlanetPlan.md section 5), read in sync_world
+	bool gen_is_planet_ = false;   // the rings are the planet's (Docs/PlanetPlan.md section 5), read in sync_world
+	float gen_chart_[4] = { 0, 0, 0, 1 };  // their chart (section 12)
 	struct GenVariant {
 		RID passes_shader, passes_pipeline, sectors_shader, sectors_pipeline, bricks_shader, bricks_pipeline;
 	};

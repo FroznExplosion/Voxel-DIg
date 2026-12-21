@@ -317,7 +317,7 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 		const auto t0 = std::chrono::steady_clock::now();
 		// The planet: sectors over its highest possible ground are air (no heights needed), unless an
 		// edit touches them (checked below as for any sector).
-		const bool over_planet = gen_.planet_face() >= 0 && int64_t(y_lo) * (int64_t(SECTOR_VOX) << level) > PLANET_MAX_Y;
+		const bool over_planet = gen_.is_planet() && int64_t(y_lo) * (int64_t(SECTOR_VOX) << level) > PLANET_MAX_Y;
 		std::shared_ptr<const ColumnHeights> ch = over_planet ? nullptr : column_heights(ring, sx, sz);
 		const TerrainGen::BrickColumn *cols = ch ? ch->cols : nullptr;  // (an edit over the planet: made below)
 		const int32_t hmax = ch ? ch->hmax : PLANET_MAX_Y;

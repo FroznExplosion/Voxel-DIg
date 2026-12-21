@@ -15,9 +15,10 @@ extends "res://tools/probes/probe.gd"
 ## (Docs/WaterPlan.md step 4): at levels 0-1, the surface brick and the cave band of columns under the
 ## sea level + SEA_SEAL (sand, caves sealed under the sea).
 ##
-## The planet (Docs/PlanetPlan.md sections 3 and 10): gen_dense.glsl compiled for a face
-## (TG_PLANET_FACE, no caves) against the CPU generator on that face, surface bricks and their
-## neighbours at levels 0-3 over the face and past its edges: the heights from the column's point on
+## The planet (Docs/PlanetPlan.md sections 3, 10, 12): gen_dense.glsl compiled for it (TG_PLANET, no
+## caves) against the CPU generator, on charts (the grid turned to any orientation, passed as a
+## quaternion: three cube faces and three charts at random orientations), surface bricks and their
+## neighbours at levels 0-3 over the chart and past its edges: the heights from the column's point on
 ## the sphere, the surface patches (grass shades, sand, dirt) from it too.
 
 const SEEDS := [7, 1234567]
@@ -27,7 +28,8 @@ const CAVE_LEVELS := 2    ## CAVE_MAX_LEVEL + 1 (core/terrain_gen.cpp, TG_CAVE_M
 const SEA_BRICKS := 48    ## per cave level, before the cave bricks
 const SEA_TOP := 3660     ## terrain_gen.h SEA_LEVEL + SEA_SEAL
 const PLANET_FACES := [0, 2, 5]
-const PLANET_COLUMNS := 32  ## per face and level
+const PLANET_RANDOM_CHARTS := 3
+const PLANET_COLUMNS := 32  ## per chart and level
 
 var rd: RenderingDevice
 
@@ -100,11 +102,17 @@ func _planet() -> void:
 	var mixed := 0
 	var mats := {}
 	var kinds_bad := {}
+	var shader := _shader("res://shaders/gen_dense.glsl", "#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET\n")
+	if not check("gen_dense.glsl compiles for the planet", shader.is_valid()):
+		return
+	var pipe := rd.compute_pipeline_create(shader)
+	var charts := []
 	for face in PLANET_FACES:
-		var shader := _shader("res://shaders/gen_dense.glsl", "#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET_FACE %d\n" % face)
-		if not check("gen_dense.glsl compiles for planet face %d" % face, shader.is_valid()):
-			return
-		var pipe := rd.compute_pipeline_create(shader)
+		charts.append(VoxCore.planet_face_chart(face))
+	for k in PLANET_RANDOM_CHARTS:
+		var axis := Vector3(rng.randf_range(-1, 1), rng.randf_range(-1, 1), rng.randf_range(-1, 1)).normalized()
+		charts.append(Quaternion(axis, rng.randf_range(0.0, TAU)))
+	for chart in charts:
 		var bricks := PackedInt32Array()
 		for level in 4:
 			var s := 1 << level
@@ -112,14 +120,14 @@ func _planet() -> void:
 				var lim := int(1.25 * 32768) / (16 * s)
 				var bx := rng.randi_range(-lim, lim - 1)
 				var bz := rng.randi_range(-lim, lim - 1)
-				var h := VoxCore.gen_height(seed, bx * 16 * s + 8 * s, bz * 16 * s + 8 * s, level, face)
+				var h := VoxCore.gen_height(seed, bx * 16 * s + 8 * s, bz * 16 * s + 8 * s, level, chart)
 				var by := floori(float(h) / (16 * s))
 				for dy in [0, 1, -1]:
 					bricks.append_array([bx, by + dy, bz, level])
-		var gpu := _generate(shader, pipe, seed, bricks)
+		var gpu := _generate(shader, pipe, seed, bricks, chart)
 		for i in bricks.size() / 4:
 			var b := [bricks[4 * i], bricks[4 * i + 1], bricks[4 * i + 2], bricks[4 * i + 3]]
-			var cpu: PackedInt32Array = VoxCore.gen_brick_dense(seed, b[3], b[0], b[1], b[2], face)
+			var cpu: PackedInt32Array = VoxCore.gen_brick_dense(seed, b[3], b[0], b[1], b[2], chart)
 			var n := 0
 			var distinct := {}
 			for v in 4096:
@@ -131,23 +139,24 @@ func _planet() -> void:
 					var kind := "shape" if (g2 == 0) != (cpu[v] == 0) else ("material" if ((g2 >> 16) & 255) != ((cpu[v] >> 16) & 255) else "shade")
 					kinds_bad[kind] = kinds_bad.get(kind, 0) + 1
 					if first == "":
-						first = "face %d level %d brick (%d, %d, %d) voxel %d: gpu %x cpu %x" % [face, b[3], b[0], b[1], b[2], v, gpu[i * 4096 + v], cpu[v]]
+						first = "chart %s level %d brick (%d, %d, %d) voxel %d: gpu %x cpu %x" % [chart, b[3], b[0], b[1], b[2], v, gpu[i * 4096 + v], cpu[v]]
 			mixed += 1 if distinct.size() > 1 else 0
 			total += 1
 			bad += n
 			bad_bricks += 1 if n > 0 else 0
-		rd.free_rid(pipe)
-		rd.free_rid(shader)
-	note("planet: %d bricks on faces %s (%d mixed), materials seen %s" % [total, PLANET_FACES, mixed, mats.keys()])
+	rd.free_rid(pipe)
+	rd.free_rid(shader)
+	note("planet: %d bricks on %d charts (faces %s and %d at random) (%d mixed), materials seen %s" % [total, charts.size(), PLANET_FACES, PLANET_RANDOM_CHARTS, mixed, mats.keys()])
 	if first != "":
 		note("first difference: " + first)
 	note("planet: differences by kind %s" % kinds_bad)
-	# Not bit-exact (PlanetPlan section 10): the column's point on the sphere is float32 on the GPU and
-	# double on the CPU, so about 1 voxel in 1500 rounds the other way (its height, its material, its
-	# patch). The GPU makes only rings 1+ and the CPU ring 0, so the two never draw the same spot. A real
-	# port error (a patch size, a salt, an octave) differs in a quarter to half of all voxels.
-	var limit := total * 4096 / 1000
-	check("planet: within 0.1% of the CPU generator's voxels (rounding of the sphere point)", bad <= limit,
+	# Not bit-exact (PlanetPlan sections 10, 12): the column's point on the sphere is float32 on the GPU
+	# and double on the CPU, so about 1 voxel in 1100 rounds the other way (its height, its material, its
+	# patch; 1 in 1700 on the cube's faces, whose bases are exact, ~1 in 1100 on charts at any
+	# orientation). The GPU makes only rings 1+ and the CPU ring 0, so the two never draw the same spot.
+	# A real port error (a patch size, a salt, an octave, a chart) differs in a quarter to half of all.
+	var limit := total * 4096 / 500
+	check("planet: within 0.2% of the CPU generator's voxels (rounding of the sphere point)", bad <= limit,
 			"%d voxels in %d bricks differ, limit %d" % [bad, bad_bricks, limit])
 	check("planet: the bricks include mixed ones", mixed >= 100, "%d mixed" % mixed)
 
@@ -199,7 +208,7 @@ func _pick_bricks(seed: int) -> PackedInt32Array:
 	return out
 
 
-func _generate(shader: RID, pipe: RID, seed: int, bricks: PackedInt32Array) -> PackedInt32Array:
+func _generate(shader: RID, pipe: RID, seed: int, bricks: PackedInt32Array, chart := Quaternion(0, 0, 0, 0)) -> PackedInt32Array:
 	var count := bricks.size() / 4
 	var in_buf := rd.storage_buffer_create(bricks.size() * 4, bricks.to_byte_array())
 	var out_buf := rd.storage_buffer_create(count * 4096 * 4)
@@ -213,6 +222,7 @@ func _generate(shader: RID, pipe: RID, seed: int, bricks: PackedInt32Array) -> P
 	u1.add_id(out_buf)
 	var set := rd.uniform_set_create([u0, u1], shader, 0)
 	var push := PackedInt32Array([seed, count, 0, 0]).to_byte_array()
+	push.append_array(PackedFloat32Array([chart.x, chart.y, chart.z, chart.w]).to_byte_array())  # TG_PLANET: the chart
 	var cl := rd.compute_list_begin()
 	rd.compute_list_bind_compute_pipeline(cl, pipe)
 	rd.compute_list_bind_uniform_set(cl, set, 0)

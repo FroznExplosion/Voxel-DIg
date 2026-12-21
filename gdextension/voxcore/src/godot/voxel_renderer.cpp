@@ -89,14 +89,23 @@ struct RingsPush {
 };
 static_assert(sizeof(RingsPush) == 112, "push constant layout");
 
-// Push constants of shaders/gen_common.glslinc (std430, 64 bytes).
+// The planet's march (shaders/voxel_planet_march.glsl): RingsPush and the rings' chart (core/planet.h:
+// a rotation quaternion x, y, z, w).
+struct PlanetRingsPush {
+	RingsPush r;
+	float chart[4];
+};
+static_assert(sizeof(PlanetRingsPush) == 128, "push constant layout");
+
+// Push constants of shaders/gen_common.glslinc (std430, 80 bytes): the last 16 the planet's chart.
 struct GenPush {
 	uint32_t seed, n_col, n_sec, ring_mask;
 	uint32_t slot_base, refs_base, bricks_base, leaves_base;
 	uint32_t payload_base, brick_pages, leaf_pages, payload_pages;
 	uint32_t slots, mode, op_lists, pad2;  // op_lists: 1 when the chunk has BUF_GEN_OPLIST lists
+	float chart[4];  // the planet: the rings' chart (core/planet.h), a rotation quaternion
 };
-static_assert(sizeof(GenPush) == 64, "push constant layout");
+static_assert(sizeof(GenPush) == 80, "push constant layout");
 
 // One body for shaders/voxel_objects.glsl (std430, 128 bytes): rows of the object-to-world
 // rotation with the grid corner relative to the camera (m) in w, the same for the last frame (corner
@@ -445,10 +454,10 @@ RID VoxelRenderer::compile(const String &path, const String &name, const String 
 	return rd_->shader_create_from_spirv(spirv, name);
 }
 
-// The generation passes compiled for planet face `face` (no caves), timed.
+// The generation passes compiled for the planet (no caves; the chart comes as a push constant), timed.
 void VoxelRenderer::make_gen_planet(int face) {
 	const auto tc = std::chrono::steady_clock::now();
-	const String def = vformat("#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET_FACE %d\n", face);
+	const String def = "#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET\n";
 	GenVariant v;
 	v.passes_shader = compile("res://shaders/gen_passes.glsl", vformat("VoxelGenPassesP%d", face), def);
 	v.sectors_shader = compile("res://shaders/gen_sectors.glsl", vformat("VoxelGenSectorsP%d", face), def);
@@ -615,7 +624,8 @@ void VoxelRenderer::sync_world() {
 	if (rg.is_valid()) {
 		gen_seed_ = uint32_t(rg->get_seed());
 		gen_cave_level_ = rg->get_cave_max_level();
-		gen_planet_face_ = rg->get_planet_face();
+		gen_is_planet_ = rg->is_planet();
+		std::memcpy(gen_chart_, rg->planet_chart_q(), sizeof(gen_chart_));
 		if (gen_cost_sectors_ > 0) {
 			rg->report_gen_cost(gen_cost_ms_, gen_cost_sectors_);
 			gen_cost_sectors_ = 0;
@@ -788,12 +798,14 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		}
 	}
 	RID pas_shader = gen_passes_shader_, pas_pipeline = gen_passes_pipeline_;
-	if (gen_planet_face_ >= 0) {
-		// The planet (Docs/PlanetPlan.md section 5): the passes compiled for the rings' face, no caves.
-		auto it = gen_planet_.find(gen_planet_face_);
+	if (gen_is_planet_) {
+		// The planet (Docs/PlanetPlan.md sections 5, 12): the passes compiled for it, no caves; the
+		// rings' chart in the push constant.
+		std::memcpy(p.chart, gen_chart_, sizeof(p.chart));
+		auto it = gen_planet_.find(0);
 		if (it == gen_planet_.end()) {
-			make_gen_planet(gen_planet_face_);
-			it = gen_planet_.find(gen_planet_face_);
+			make_gen_planet(0);
+			it = gen_planet_.find(0);
 		}
 		const GenVariant &v = it->second;
 		if (!v.passes_pipeline.is_valid() || !v.sectors_pipeline.is_valid() || !v.bricks_pipeline.is_valid()) {
@@ -1048,13 +1060,8 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 			std::lock_guard<std::mutex> lock(settings_mutex_);
 			on_planet = planet_.is_valid();
 		}
-		if (on_planet && gen_planet_.size() < 6) {
-			for (int face = 0; face < 6; ++face) {
-				if (gen_planet_.find(face) == gen_planet_.end()) {
-					make_gen_planet(face);
-					break;
-				}
-			}
+		if (on_planet && gen_planet_.empty()) {
+			make_gen_planet(0);
 		}
 	}
 	sync_world();
@@ -1131,6 +1138,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		w = Ref<VoxelWorld>();
 	}
 	PackedByteArray push;
+	PackedByteArray march_push;  // what the march gets (the planet's: push and the chart)
 	RID shader, pipeline;
 	int nbufs = vox::BUF_RINGS;  // the Phase 0 march has no ring windows
 	if (rings_mode) {
@@ -1140,7 +1148,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		// The camera in the rings' grid (on a planet: the face's grid, core/planet.h).
 		double c[3];
 		rg->to_grid(cam, c);
-		const int planet_face = rg->get_planet_face();
+		const bool planet = rg->is_planet();
 		for (int a = 0; a < 3; ++a) {
 			rp.cam[a] = int32_t(std::floor(c[a]));
 			rp.cam_frac[a] = float(c[a] - std::floor(c[a]));
@@ -1162,15 +1170,22 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		push.resize(sizeof(RingsPush));
 		shader = rings_shader_;
 		pipeline = rings_pipeline_;
-		if (planet_face >= 0) {
+		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
+		march_push = push;
+		if (planet) {
 			if (!planet_march_pipeline_.is_valid()) {
 				return;
 			}
-			rp.flags = (rp.flags & 0xFFu) | (uint32_t(planet_face) << 8);
+			// The planet's march: the rings' chart after RingsPush (the water and bodies passes keep
+			// RingsPush alone).
+			PlanetRingsPush pp{};
+			pp.r = rp;
+			std::memcpy(pp.chart, rg->planet_chart_q(), sizeof(pp.chart));
+			march_push.resize(sizeof(PlanetRingsPush));
+			std::memcpy(march_push.ptrw(), &pp, sizeof(PlanetRingsPush));
 			shader = planet_march_shader_;
 			pipeline = planet_march_pipeline_;
 		}
-		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
 		nbufs = vox::BUF_COUNT;
 	}
 	if (!rings_mode) {
@@ -1231,7 +1246,10 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	rd_->compute_list_bind_compute_pipeline(cl, pipeline);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_bind_uniform_set(cl, set1, 1);
-	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
+	if (march_push.is_empty()) {
+		march_push = push;
+	}
+	rd_->compute_list_set_push_constant(cl, march_push, uint32_t(march_push.size()));
 	rd_->compute_list_dispatch(cl, tiles, 1, 1);
 	rd_->compute_list_end();
 	rd_->capture_timestamp("VoxelMarch end");

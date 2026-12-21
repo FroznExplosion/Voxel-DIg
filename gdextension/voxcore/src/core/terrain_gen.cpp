@@ -249,7 +249,7 @@ inline int32_t solid_threshold(int32_t s) {
 } // namespace
 
 bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const {
-	if (planet_face_ >= 0 || level > cave_max_level_ || depth < 0 || depth > cave_depth_max(level) || sea_sealed(py, depth)) {
+	if (planet_ || level > cave_max_level_ || depth < 0 || depth > cave_depth_max(level) || sea_sealed(py, depth)) {
 		return false;
 	}
 	const int32_t t1 = value_noise3(seed_, px, py, pz, TUNNEL_LOG2, 210) - 32768;
@@ -268,18 +268,18 @@ bool TerrainGen::cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t 
 
 bool TerrainGen::cave_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const {
 	CaveBlocks cb;
-	return planet_face_ < 0 && cave_blocks(seed_, cave_max_level_, level, bx, by, bz, hmin, hmax, cb);
+	return !planet_ && cave_blocks(seed_, cave_max_level_, level, bx, by, bz, hmin, hmax, cb);
 }
 
 int32_t TerrainGen::height(int32_t x, int32_t z, int level) const {
-	if (planet_face_ >= 0) {
+	if (planet_) {
 		// The column's centre (brick_column samples level-L columns at their centre; level 0 at x).
 		const double a = double(x) + (level == 0 ? 0.5 : 0.0), b = double(z) + (level == 0 ? 0.5 : 0.0);
 		if (std::abs(a) > PLANET_T_MAX * PLANET_FACE_HALF || std::abs(b) > PLANET_T_MAX * PLANET_FACE_HALF) {
 			return PLANET_AIR_HEIGHT;
 		}
 		double d[3];
-		planet_dir(planet_face_, a, b, d);
+		planet_dir(chart_, a, b, d);
 		int32_t p[3];
 		planet_noise_point(d, p);
 		return planet_height(p, level);
@@ -351,7 +351,7 @@ Value TerrainGen::value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32
 	const int32_t s = 1 << level;
 	// Depth of the voxel centre under the surface, in half level-0 voxels.
 	const int32_t depth2 = 2 * h - (2 * y_lo + s);
-	if (planet_face_ >= 0 && (surface || depth2 <= 4 || y_lo + s > h - DIRT_DEPTH)) {
+	if (planet_ && (surface || depth2 <= 4 || y_lo + s > h - DIRT_DEPTH)) {
 		return planet_value_for(level, x, z, h, slope, surface || depth2 <= 4);
 	}
 	if (surface || depth2 <= 4) {
@@ -384,7 +384,7 @@ Value TerrainGen::value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32
 Value TerrainGen::planet_value_for(int level, int32_t x, int32_t z, int32_t h, int32_t slope, bool top) const {
 	const int32_t s = 1 << level;
 	double d[3];
-	planet_dir(planet_face_, double(x) + 0.5 * double(s), double(z) + 0.5 * double(s), d);
+	planet_dir(chart_, double(x) + 0.5 * double(s), double(z) + 0.5 * double(s), d);
 	int32_t p[3];
 	planet_noise_point(d, p);
 	auto blob = [&](int cell_log2, uint32_t salt) { return value_noise3(seed_, p[0], p[1], p[2], cell_log2 + PLANET_NOISE_SHIFT, salt) > 32768 ? 1u : 0u; };
@@ -423,7 +423,7 @@ NodeKind TerrainGen::classify_brick(const BrickColumn &col, int32_t by, Value &u
 void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) const {
 	const int32_t s = 1 << col.level, th = solid_threshold(s), half = s >> 1;
 	CaveBlocks cv;
-	const bool caves = planet_face_ < 0 && cave_blocks(seed_, cave_max_level_, col.level, col.bx, by, col.bz, col.hmin, col.hmax, cv);
+	const bool caves = !planet_ && cave_blocks(seed_, cave_max_level_, col.level, col.bx, by, col.bz, col.hmin, col.hmax, cv);
 	// Where the cave noises carve (before the depth band), row by row along x: one blend per voxel
 	// and noise. Bit 0: a tunnel; bit 1: a chamber. As cave_at.
 	uint8_t hit[BRICK_VOXELS];

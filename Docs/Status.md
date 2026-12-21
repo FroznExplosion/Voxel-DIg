@@ -3,6 +3,16 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: The planet's voxel grid is centred under you
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 12.
+
+- The rings sit on a grid centred under the camera (a cube face's grid turned there), re-centred out
+  of sight every 500 m: cells near you are square everywhere (under 0.2 degrees at the old corners,
+  where they were 60). Before, 31% of the planet was more than 10 degrees off square.
+- The GPU generator gets the grid as a quaternion at run time (one planet variant). G is gone.
+  `--planet-shots` 8/8; flat-world probes pass.
+
 ## 2026-12-21: Planet surface patches follow the sphere
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 10.

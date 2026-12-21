@@ -4,20 +4,19 @@ extends Node3D
 
 ## The planet (Docs/PlanetPlan.md): a 2 km cubed-sphere world you can fly around and leave for space.
 ## Afar, its height map traced by the renderer's planet pass, the sea and the atmosphere (the sky shader
-## past it). Near the ground, 5 cm voxels: the LOD rings on the grid of the cube face under the camera
-## (its home face), drawn by the curved march. Over the home face's edge, rings on the next face are
-## built out of sight by a second renderer (hidden) while the home face's go on being drawn (its grid
-## reaches past the edge); past a margin, once they are ready, the two swap.
+## past it). Near the ground, 5 cm voxels: the LOD rings on a grid centred under the camera (a chart:
+## a cube face's grid turned to sit there, section 12, so the cells near the camera are square), drawn
+## by the curved march. Once the camera is `recentre_m` from the chart's centre, rings on a chart
+## centred under it are built out of sight by a second renderer (hidden) while the current ones go on
+## being drawn, then the two swap.
 ##
 ## The camera starts in orbit; fly down to the ground (no collision). V: walk on the ground under the
 ## camera (PlanetWalker) or fly again; with the mouse captured the left button digs and the right
-## builds (PlanetTool; Ctrl + wheel: size). T (Shift + T: back) jumps to the next seam between the
-## cube's faces: the 12 edges, then the 8 corners where three faces meet. G shows the seams: voxels
-## past the home face's edge tinted orange, the first row past it white (the march's debug view 7).
-## M shows beacons at the cube's 8 corners (pillars from the sea floor up, labels seen through the
-## ground: the corner's name, the sea's depth there and the distance to it).
-## Edits are kept here in world metres and played into every new set of rings (a jump, or a new home
-## face), mapped through that face's grid.
+## builds (PlanetTool; Ctrl + wheel: size). T (Shift + T: back) jumps to the next place where the
+## cube's faces meet (the 12 edges, then the 8 corners: where the cube's grid was most skewed). M shows
+## beacons at the cube's 8 corners (pillars from the sea floor up, labels seen through the ground: the
+## corner's name, the sea's depth there and the distance to it). Edits are kept here in world metres
+## and played into every new set of rings (a jump, a re-centre), mapped through that chart's grid.
 ##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
@@ -31,22 +30,22 @@ const SUN_COLOR := Color(1.0, 0.96, 0.9)
 const SKY_COLOR := Color(0.38, 0.46, 0.6)
 const GROUND_COLOR := Color(0.22, 0.2, 0.18)
 const RINGS := 8
-## The rings move to the next face once the camera is this far past the home face's edge (in face
-## coordinates t: 0.04 is ~60 m at the sea's radius), so walking along an edge does not rebuild them.
-const FACE_MARGIN := 0.04
-## Past this (t), the next face's rings take over even if not ready (the old rebuild: the map shows
-## until they are). The home face's grid is good to 1.3.
-const FACE_HARD_LIMIT := 1.22
-## Back on the home face this far inside its edge, the next face's rings (if building) are dropped.
-const FACE_DROP := 0.97
-## Frames the next face's rings have full windows before the swap (their last uploads and generation
+## The rings' grid is a chart centred under the camera (Docs/PlanetPlan.md section 12): square cells
+## there, under 2 degrees off square within 500 m. Once the camera is this far (metres over the sea's
+## sphere) from its centre, a chart centred under it is built out of sight and swapped in. A var: the
+## passes set it smaller to see a re-centre walking.
+var recentre_m := 500.0
+## Past this far from the centre, the new chart takes over even if not ready (the old rebuild: the
+## planet's map shows until its rings are).
+const RECENTRE_HARD_M := 1200.0
+## Frames the next chart's rings have full windows before the swap (their last uploads and generation
 ## passes have run on the GPU).
 const PENDING_SETTLED_FRAMES := 3
-## The next face's rings build within these while the home face's are drawn (frames stay smooth).
+## The next chart's rings build within these while the current ones are drawn (frames stay smooth).
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
 ## GPU generation (as the ring scene): while rings are loading (a window not full yet) a fixed count of
-## sectors a frame; otherwise, and for the next face's rings, a budget of GPU ms a frame.
+## sectors a frame; otherwise, and for the next chart's rings, a budget of GPU ms a frame.
 const GPU_GEN_MS_PLAY := 2.0
 const GPU_SECTORS_PLAY := 256
 const GPU_SECTORS_LOADING := 2048
@@ -64,14 +63,16 @@ const JUMP_REBUILD_M := 300.0
 
 var planet: VoxelPlanet
 var renderer: VoxelRenderer  ## the one drawing (`world`)
-var renderers: Array[VoxelRenderer] = []  ## two: one draws, the other builds the next face (hidden)
-var world: VoxelRings  ## the rings on the home face (named `world` as in the ring scene)
-var home_face := -1
-var face_switches := 0
-var face_rebuilds := 0  ## face changes that could not wait for the next face's rings (the map showed)
-var pending: VoxelRings  ## the next face's rings, building out of sight
-var pending_face := -1
-var _pending_settled := 0  ## frames the next face's rings have been ready
+var renderers: Array[VoxelRenderer] = []  ## two: one draws, the other builds the next chart's rings (hidden)
+var world: VoxelRings  ## the rings on the current chart (named `world` as in the ring scene)
+var chart := Quaternion.IDENTITY  ## the current chart (VoxelPlanet.chart_centred)
+var chart_centre := Vector3.UP  ## its centre direction
+var recentres := 0
+var recentre_rebuilds := 0  ## re-centres that could not wait for the new chart's rings (the map showed)
+var pending: VoxelRings  ## the next chart's rings, building out of sight
+var pending_chart := Quaternion.IDENTITY
+var pending_centre := Vector3.ZERO
+var _pending_settled := 0  ## frames the next chart's rings have been ready
 var _pending_ms := 0.0
 var _built_ready_ms := 0.0
 var _warm: VoxelRings  ## throwaway rings that make the hidden renderer create its pools at the start
@@ -83,7 +84,6 @@ var tool: PlanetTool
 var _hud: Label
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
-var show_seams := false  ## G: the seams drawn (debug view 7)
 var corner_beacons: Node3D  ## M: the corners' beacons (made on first use)
 var _corner_labels: Array = []  ## [Label3D, corner direction, name, depth] per corner
 var _hud_accum := 0.0
@@ -117,10 +117,10 @@ func _ready() -> void:
 	# In orbit over the day side, the terminator in view.
 	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
 	camera.look_from(from, Vector3.ZERO)
-	_build_rings(planet.face_of(camera.global_position))
+	_build_rings(camera.global_position)
 	# The hidden renderer's GPU pools (~300 MB) are created now, while loading, not on the first
 	# crossing (a stalled frame): rings it is given once, dropped when it has sized its pools.
-	_warm = _new_rings(home_face)
+	_warm = _new_rings(chart)
 	renderers[1].set_rings(_warm)
 
 	_make_seams()
@@ -153,10 +153,10 @@ func _ready() -> void:
 		add_child(pass_node)
 
 
-## New rings on face `f`'s grid, every edit so far played in.
-func _new_rings(f: int) -> VoxelRings:
+## New rings on chart `q`'s grid, every edit so far played in.
+func _new_rings(q: Quaternion) -> VoxelRings:
 	var r := VoxelRings.new()
-	r.set_planet_face(f)
+	r.set_planet_chart(q)
 	r.set_gpu_from_ring(1)
 	r.create(RINGS, SEED, 0)
 	for e in edits:
@@ -164,12 +164,20 @@ func _new_rings(f: int) -> VoxelRings:
 	return r
 
 
-## The rings on face `f`'s grid, drawn at once (a jump: until they are built the planet's map shows).
-func _build_rings(f: int) -> void:
+## The chart centred under world position `p`, its grid's heading kept from the current chart.
+func chart_under(p: Vector3) -> Quaternion:
+	var axes: Array = planet.chart_axes(chart)
+	return planet.chart_centred(p.normalized(), axes[1])
+
+
+## Rings on a chart centred under `p`, drawn at once (a jump: until they are built the planet's map
+## shows).
+func _build_rings(p: Vector3) -> void:
 	_drop_pending()
-	world = _new_rings(f)
+	chart = chart_under(p)
+	chart_centre = p.normalized()
+	world = _new_rings(chart)
 	renderer.set_rings(world)
-	home_face = f
 	_built_ms = Time.get_ticks_msec()
 
 
@@ -181,32 +189,34 @@ func _drop_pending() -> void:
 	if pending != null:
 		_other_renderer().set_rings(null)
 		pending = null
-		pending_face = -1
 
 
-## Over the home face's edge (the face under the camera is another): that face's rings are built out of
-## sight; past the margin, once ready, they are drawn instead. Back well inside, they are dropped.
-func _check_face() -> void:
-	var p := camera.global_position
-	var g := planet.to_grid(home_face, p)
-	var out := INF if is_nan(g.x) else maxf(absf(g.x), absf(g.z)) / 32768.0
-	var f := planet.face_of(p)
-	if f == home_face:
-		if pending != null and out < FACE_DROP:
-			_drop_pending()
+## Metres over the sea's sphere between two directions.
+func _arc_m(a: Vector3, b: Vector3) -> float:
+	return a.angle_to(b) * planet.get_radius()
+
+
+## The camera `recentre_m` from the chart's centre: a chart centred under it is built out of sight
+## (again if the camera gets that far from where that one was centred before it is ready), and swapped
+## in once ready. Past RECENTRE_HARD_M, built at once.
+func _check_chart() -> void:
+	var d := camera.global_position.normalized()
+	var off := _arc_m(d, chart_centre)
+	if off < recentre_m:
+		if pending != null and off < recentre_m * 0.5:
+			_drop_pending()  # turned back
 		return
-	if pending_face != f:
+	if pending == null or _arc_m(d, pending_centre) > recentre_m:
 		_drop_pending()
 		_warm = null
-		pending = _new_rings(f)
+		pending_chart = chart_under(camera.global_position)
+		pending_centre = d
+		pending = _new_rings(pending_chart)
 		pending.gpu_sectors_per_frame = GPU_SECTORS_PLAY
 		pending.gpu_gen_ms = GPU_GEN_MS_PLAY
-		pending_face = f
 		_pending_settled = 0
 		_pending_ms = Time.get_ticks_msec()
 		_other_renderer().set_rings(pending)
-	if out <= 1.0 + FACE_MARGIN:
-		return
 	if _pending_settled >= PENDING_SETTLED_FRAMES:
 		var old := renderer
 		var r := _other_renderer()
@@ -215,17 +225,17 @@ func _check_face() -> void:
 		r.set_hidden(false)
 		renderer = r
 		world = pending
+		chart = pending_chart
+		chart_centre = pending_centre
 		pending = null
-		pending_face = -1
-		face_switches += 1
-		print("[planet] home face %d -> %d (built out of sight in %.0f ms)" % [home_face, f, _built_ready_ms])
-		home_face = f
+		recentres += 1
+		print("[planet] grid re-centred %.0f m on (built out of sight in %.0f ms)" % [off, _built_ready_ms])
 		_built_ms = Time.get_ticks_msec()
-	elif out > FACE_HARD_LIMIT:
-		face_switches += 1
-		face_rebuilds += 1
-		print("[planet] home face %d -> %d, not ready: built anew" % [home_face, f])
-		_build_rings(f)
+	elif off > RECENTRE_HARD_M:
+		recentres += 1
+		recentre_rebuilds += 1
+		print("[planet] grid re-centred %.0f m on, not ready: built anew" % off)
+		_build_rings(camera.global_position)
 
 
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
@@ -255,10 +265,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			go_to_seam(seam_index + (-1 if event.shift_pressed else 1))
 		elif event.keycode == KEY_M:
 			toggle_corner_beacons()
-		elif event.keycode == KEY_G:
-			show_seams = not show_seams
-			for r in renderers:
-				r.set_debug_view(7 if show_seams else 0)
 
 
 const FACE_NAMES := ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]
@@ -371,9 +377,9 @@ func is_settled() -> bool:
 func _process(delta: float) -> void:
 	var p_now := camera.global_position
 	if p_now.distance_to(_last_cam) > JUMP_REBUILD_M:
-		_build_rings(planet.face_of(p_now))
+		_build_rings(p_now)
 	_last_cam = p_now
-	_check_face()
+	_check_chart()
 	# Loading: a ring's window not full yet (just built after a jump). Not is_settled: moving, new
 	# sectors are always on the way, and the loading budgets would cost smooth frames.
 	var loading := int(world.get_frame_stats().get("rings_ready", 0)) < RINGS
@@ -405,8 +411,8 @@ func _process(delta: float) -> void:
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
 	var mode := "walking%s" % (" (waiting for the ground)" if walker.waiting else "") if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, face %d (rings on %d%s%s), dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next seam, G show seams, M corner beacons" % [
-			camera.altitude, p.length(), mode, planet.face_of(p), home_face, "" if world.is_settled() else ", building",
-			"" if pending == null else ", face %d %s" % [pending_face, "ready" if _pending_settled > 0 else "building out of sight"], PlanetTool.SIZES[tool.size_index],
-			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back, G %s)" % [seam_index + 1, seams.size(), seams[seam_index][2], "hides the seams" if show_seams else "shows the seams"],
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, grid centre %.0f m away%s%s, dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next cube seam, M cube corner beacons" % [
+			camera.altitude, p.length(), mode, _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
+			"" if pending == null else ", next grid %s" % ("ready" if _pending_settled > 0 else "building out of sight"), PlanetTool.SIZES[tool.size_index],
+			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]

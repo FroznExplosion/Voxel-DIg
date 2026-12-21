@@ -72,8 +72,8 @@ func _shot(name: String, pos: Vector3, target: Vector3) -> void:
 			float(ss.group_max_avg), 100.0 * float(ss.hits) / maxf(1.0, float(ss.rays))])
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
 	get_viewport().get_texture().get_image().save_png("res://shots/planet_%s.png" % name)
-	print("[planet] %-10s %6.0f m over the ground: march %.3f ms, planet pass %.3f ms GPU, frame %.2f ms; rings on face %d settled in %d ms  (shots/planet_%s.png)" % [
-			name, scene.camera.altitude, march / 60.0, gpu / 60.0, frame_ms, scene.home_face, settle_ms, name])
+	print("[planet] %-10s %6.0f m over the ground: march %.3f ms, planet pass %.3f ms GPU, frame %.2f ms; grid centre %.0f m away, rings settled in %d ms  (shots/planet_%s.png)" % [
+			name, scene.camera.altitude, march / 60.0, gpu / 60.0, frame_ms, scene._arc_m(scene.camera.global_position.normalized(), scene.chart_centre), settle_ms, name])
 
 
 func _run() -> void:
@@ -169,7 +169,7 @@ func _walk(land: Vector3, east: Vector3) -> void:
 	check("a dig in front lowers the ground there", d0 > 0.0 and d1 > d0 + 0.3,
 			"the view met the ground %.2f m away, after digging %.2f m" % [d0, d1])
 	# The rings built anew (as after a jump or on a new home face): the hole is still there.
-	scene._build_rings(scene.home_face)
+	scene._build_rings(scene.camera.global_position + Vector3(3, 0, 0))  # another chart: re-voxelised
 	await _frames(5)
 	while not scene.is_settled():
 		await get_tree().process_frame
@@ -180,8 +180,8 @@ func _walk(land: Vector3, east: Vector3) -> void:
 			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.size()])
 
 
-## Low over the ground across a seam (T's first, an edge): the next face's rings are built out of sight
-## and swapped in, every frame drawing complete rings (none where the map alone shows near the camera).
+## Low over the ground (3 m) at 60 m/s for 650 m: the grid re-centres under the camera (the next
+## chart's rings built out of sight and swapped in), every frame drawing complete rings.
 func _cross() -> void:
 	var cam := scene.camera
 	cam.scripted = true
@@ -193,17 +193,16 @@ func _cross() -> void:
 	var t_wait := Time.get_ticks_msec()
 	while not scene.is_settled() and Time.get_ticks_msec() - t_wait < 20000:
 		await get_tree().process_frame
-	var switches := scene.face_switches
-	var rebuilds := scene.face_rebuilds
-	var face0 := scene.home_face
+	var switches := scene.recentres
+	var rebuilds := scene.recentre_rebuilds
 	var gap := 0
 	var frames := 0
 	var worst_ms := 0.0
 	var slow := 0
-	var speed := 15.0
+	var speed := 60.0
 	var travelled := 0.0
 	var last := Time.get_ticks_usec()
-	while travelled < 110.0:
+	while travelled < 650.0:
 		await get_tree().process_frame
 		var now := Time.get_ticks_usec()
 		var dt := float(now - last) / 1e6
@@ -222,14 +221,14 @@ func _cross() -> void:
 		if int(scene.world.get_frame_stats().get("rings_ready", 0)) < scene.RINGS:
 			gap += 1
 	await _shot_here("crossed")
-	check("crossing a seam swaps in the next face's rings built out of sight, with no frame lacking them",
-			scene.face_switches == switches + 1 and scene.face_rebuilds == rebuilds and gap == 0,
-			"face %d -> %d, %d swap(s), %d rebuilt not ready; %d of %d frames with incomplete rings; worst frame %.1f ms, %d over 25 ms" % [
-				face0, scene.home_face, scene.face_switches - switches, scene.face_rebuilds - rebuilds, gap, frames, worst_ms, slow])
+	check("flying 650 m the grid re-centres under the camera, built out of sight, no frame lacking rings",
+			scene.recentres >= switches + 1 and scene.recentre_rebuilds == rebuilds and gap == 0,
+			"%d re-centre(s), %d rebuilt not ready; %d of %d frames with incomplete rings; worst frame %.1f ms, %d over 25 ms" % [
+				scene.recentres - switches, scene.recentre_rebuilds - rebuilds, gap, frames, worst_ms, slow])
 
 
-## Walking over a seam (the edge with the gentlest 100 m on from where T puts you; the sea floor will
-## do): the walker keeps its ground through the swap to the next face's rings.
+## Walking while the grid re-centres (recentre_m set to 25 m for it; on the gentlest of T's edges, the
+## sea floor will do): the walker keeps its ground through the swap to the next chart's rings.
 func _walk_across() -> void:
 	var r := scene.planet.get_radius()
 	var pick := -1
@@ -255,14 +254,14 @@ func _walk_across() -> void:
 	scene.set_walking(true)
 	await get_tree().create_timer(1.0).timeout
 	var w := scene.walker
-	var switches := scene.face_switches
-	var rebuilds := scene.face_rebuilds
+	scene.recentre_m = 25.0
+	var switches := scene.recentres
+	var rebuilds := scene.recentre_rebuilds
 	var waited := w.frames_waiting
-	var face0 := scene.home_face
 	var target: Vector3 = (scene.seams[pick][0] as Vector3).slerp(scene.seams[pick][1], 5.0)
 	var worst := 0.0
 	var t_end := Time.get_ticks_msec() + 30000
-	while Time.get_ticks_msec() < t_end and scene.face_switches == switches:
+	while Time.get_ticks_msec() < t_end and scene.recentres == switches:
 		w.scripted_wish = target * r - w.feet
 		await get_tree().process_frame
 		worst = maxf(worst, absf(w.feet.length() - scene.planet.surface_radius(w.feet.normalized())))
@@ -273,10 +272,11 @@ func _walk_across() -> void:
 	w.scripted_wish = Vector3.ZERO
 	await _shot_here("walked_across")
 	scene.set_walking(false)
-	check("walking over a seam: the next face's rings swap in under the walker, which keeps its ground",
-			scene.face_switches == switches + 1 and scene.face_rebuilds == rebuilds and w.frames_waiting == waited and worst < 0.7,
-			"%s: face %d -> %d, %d rebuilt not ready, %d frames waiting for ground, worst %.2f m off the generated ground" % [
-				scene.seams[pick][2], face0, scene.home_face, scene.face_rebuilds - rebuilds, w.frames_waiting - waited, worst])
+	scene.recentre_m = 500.0
+	check("walking while the grid re-centres: the next chart's rings swap in under the walker, which keeps its ground",
+			scene.recentres >= switches + 1 and scene.recentre_rebuilds == rebuilds and w.frames_waiting == waited and worst < 0.7,
+			"%s: %d re-centre(s), %d rebuilt not ready, %d frames waiting for ground, worst %.2f m off the generated ground" % [
+				scene.seams[pick][2], scene.recentres - switches, scene.recentre_rebuilds - rebuilds, w.frames_waiting - waited, worst])
 
 
 ## T: every seam in turn (12 edges, 8 corners): the camera lands over the ground there and the rings
@@ -285,6 +285,8 @@ func _seam_jump() -> void:
 	var cam := scene.camera
 	var worst := 0
 	var missed := 0
+	var skew := 0.0
+	var sizes := Vector2(INF, 0.0)
 	for i in scene.seams.size():
 		scene.go_to_seam(i)
 		await _frames(3)
@@ -295,10 +297,20 @@ func _seam_jump() -> void:
 		var down: Dictionary = scene.world.raycast(cam.global_position, -cam.global_position.normalized(), 200.0)
 		if down.is_empty() and scene.planet.surface_radius(cam.global_position.normalized()) > scene.planet.get_radius():
 			missed += 1  # land under the camera, but the voxels do not have it
+		# The cells under the camera: square (the grid is centred here since the jump rebuilt it).
+		var g: Vector3 = scene.world.world_to_grid(cam.global_position)
+		var p0: Vector3 = scene.world.grid_to_world(Vector3(floorf(g.x), floorf(g.y), floorf(g.z)))
+		var ea: Vector3 = scene.world.grid_to_world(Vector3(floorf(g.x) + 1.0, floorf(g.y), floorf(g.z))) - p0
+		var eb: Vector3 = scene.world.grid_to_world(Vector3(floorf(g.x), floorf(g.y), floorf(g.z) + 1.0)) - p0
+		skew = maxf(skew, absf(90.0 - rad_to_deg(ea.angle_to(eb))))
+		sizes = Vector2(minf(sizes.x, minf(ea.length(), eb.length())), maxf(sizes.y, maxf(ea.length(), eb.length())))
 		if i == 12:
 			await _shot_here("corner")
 	check("T jumps to every seam, the rings settle there and hold the ground under the camera", missed == 0 and worst < 5000,
 			"%d seams, slowest settled in %d ms, %d over land without ground under them" % [scene.seams.size(), worst, missed])
+	# On the cube's faces these spots had cells up to 30 degrees off square (60 at the corners).
+	check("at the cube's edges and corners the cells under the camera are square", skew < 1.0,
+			"worst %.2f degrees off square, cell sides %.1f..%.1f cm" % [skew, sizes.x * 100.0, sizes.y * 100.0])
 
 
 func _shot_here(name: String) -> void:

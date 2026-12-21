@@ -2,7 +2,7 @@
 #version 450
 
 // The march over the LOD rings on the planet (Docs/PlanetPlan.md section 5): voxel_rings_march.glsl
-// with curved cells. The rings are the grid of one cube face (pc.flags bits 8-10; core/planet.h): a
+// with curved cells. The rings are the grid of one chart (pc.chart; core/planet.h, section 12): a
 // cell is a box in grid coordinates (a, y, b), but in the world its sides are planes through the
 // planet's centre (a or b constant) and spheres (y constant). The ray is straight in the world (metres,
 // planet-centred); a box is left at the nearest of its four plane and two sphere crossings, each worked
@@ -46,6 +46,7 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	uint frame;
 	uint flags;          // bit 0: ring edge dither (R17)
+	vec4 chart;          // the rings' chart: a rotation quaternion (core/planet.h)
 } pc;
 
 #define DEBUG_SHADED 0
@@ -55,7 +56,6 @@ layout(push_constant, std430) uniform Params {
 #define DEBUG_ALBEDO 4
 #define DEBUG_MOTION 5
 #define DEBUG_RINGS 6
-#define DEBUG_SEAMS 7  // the planet's face edges: voxels past the home face's edge tinted, the edge row white
 
 #define SLOTS_PER_RING 4096u
 // Room over the rings' highest voxel for the planet pass's map (bilinear over 3.5 m texels can stand a
@@ -134,7 +134,7 @@ struct PRay {
 	float cos_ta, cos_tb;  // cos(THETA t) at the camera, for warp_diff
 };
 
-int g_face;
+vec3 g_N, g_U, g_V;  // the rings' chart (core/planet.h, PlanetPlan section 12): its normal and axes
 
 // The level-0 grid coordinate of the camera along an axis: its cell plus its fraction.
 float cam_g(int axis) {
@@ -243,7 +243,7 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 	int nrings = pc.cam.w;
 	float t = t_start;
 	vec3 p0 = ray.o + ray.d * t;
-	if (dot(p0, PL_N[g_face]) <= 1.0) {
+	if (dot(p0, g_N) <= 1.0) {
 		return h;  // behind the face: no grid here
 	}
 	int L = 0;
@@ -483,7 +483,7 @@ vec3 hit_normal(Hit h, vec3 p) {
 	}
 	int A = (h.side > 0 ? h.cell[h.axis] : h.cell[h.axis] + 1) << L;
 	float xa = pl_warp(float(A) / PL_FACE_HALF);
-	vec3 m = normalize((h.axis == 0 ? PL_U[g_face] : PL_V[g_face]) - xa * PL_N[g_face]);
+	vec3 m = normalize((h.axis == 0 ? g_U : g_V) - xa * g_N);
 	return m * (h.side > 0 ? -1.0 : 1.0);
 }
 
@@ -519,18 +519,18 @@ void main() {
 		vec3 vn = pn.xyz / pn.w;
 		vec3 vm = pm.xyz / pm.w;
 		vec3 rd = normalize(inv_rot * (vm - vn));
-		g_face = int((pc.flags >> 8u) & 7u);
+		pl_chart(pc.chart, g_N, g_U, g_V);
 		vec3 cam_now = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
 		PRay ray;
 		ray.o = cam_now;
 		ray.d = rd;
-		ray.oN = dot(cam_now, PL_N[g_face]);
-		ray.dN = dot(rd, PL_N[g_face]);
-		ray.dU = dot(rd, PL_U[g_face]);
-		ray.dV = dot(rd, PL_V[g_face]);
+		ray.oN = dot(cam_now, g_N);
+		ray.dN = dot(rd, g_N);
+		ray.dU = dot(rd, g_U);
+		ray.dV = dot(rd, g_V);
 		ray.od = dot(cam_now, rd);
 		ray.r_cam = PL_R0_M + cam_g(1) * PL_VOXEL_M;
-		float oU = dot(cam_now, PL_U[g_face]), oV = dot(cam_now, PL_V[g_face]);
+		float oU = dot(cam_now, g_U), oV = dot(cam_now, g_V);
 		// x = (oU + t dU) / (oN + t dN): dx/dt = oN k / (oN + t dN)^2, so k's sign is a's way.
 		ray.xa_cam = oU / ray.oN;
 		ray.xb_cam = oV / ray.oN;
@@ -628,18 +628,6 @@ void main() {
 				color = vec4(albedo, 1.0);
 			} else if (debug_view == DEBUG_MOTION) {
 				color = vec4(clamp(abs(motion * vec2(pc.size)) / 8.0, 0.0, 1.0), 0.0, 1.0);
-			} else if (debug_view == DEBUG_SEAMS) {
-				// The hit cell's level-0 extent against the face's edge at +-FACE_HALF.
-				int L = h.level;
-				ivec2 lo = h.cell.xz << L, hi = lo + (1 << L);
-				const int E = int(PL_FACE_HALF);
-				bool past = any(greaterThanEqual(lo, ivec2(E))) || any(lessThan(hi, ivec2(-E + 1)));
-				bool edge = any(equal(lo, ivec2(E))) || any(equal(hi, ivec2(-E)));
-				if (edge) {
-					color.rgb = vec3(1.0);
-				} else if (past) {
-					color.rgb = mix(color.rgb, vec3(1.0, 0.45, 0.1), 0.45);
-				}
 			} else if (debug_view == DEBUG_RINGS) {
 				color = vec4(heat(float(h.level) / float(max(pc.cam.w - 1, 1))) * (0.5 + 0.5 * ndl), 1.0);
 			}

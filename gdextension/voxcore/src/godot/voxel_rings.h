@@ -47,11 +47,14 @@ public:
 		out.insert(out.end(), sim_changed_.begin(), sim_changed_.end());
 		sim_changed_.clear();
 	}
-	// The planet (Docs/PlanetPlan.md section 5): before create(), the face (0..5) whose grid the rings
-	// are; -1 the flat world (the default). Positions given in metres (the camera, edits, rays) are
-	// mapped through that face's grid (core/planet.h); positions returned too.
-	void set_planet_face(int f) { planet_face_ = f; }
-	int get_planet_face() const { return planet_face_; }
+	// The planet (Docs/PlanetPlan.md sections 5, 12): before create(), the chart whose grid the rings
+	// are (a rotation: core/planet.h), or face f's (0..5; -1 the flat world, the default). Positions given
+	// in metres (the camera, edits, rays) are mapped through that grid; positions returned too.
+	void set_planet_chart(const Quaternion &q);
+	Quaternion get_planet_chart() const;
+	void set_planet_face(int f);
+	bool is_planet() const { return planet_; }
+	const float *planet_chart_q() const { return chart_q_; }
 	// Metres to level-0 grid units and back (the flat world: divided by the voxel size).
 	void to_grid(const Vector3 &p, double out[3]) const;
 	Vector3 grid_to_world(double x, double y, double z) const;
@@ -153,7 +156,9 @@ private:
 	std::unique_ptr<vox::GpuPacker> packer_;
 	vox::GpuCapacity cap_;
 	int seed_ = 0;
-	int planet_face_ = -1;
+	bool planet_ = false;
+	float chart_q_[4] = { 0, 0, 0, 1 };
+	vox::PlanetFace chart_ = {};
 	int gpu_from_ring_ = 0;
 	bool ring1_caves_ = true;
 	int sim_sectors_ = 0;

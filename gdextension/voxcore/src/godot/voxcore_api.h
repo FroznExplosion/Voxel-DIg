@@ -4,6 +4,7 @@
 #include <godot_cpp/classes/object.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/quaternion.hpp>
 
 namespace godot {
 
@@ -18,13 +19,14 @@ public:
 	static Dictionary jolt_smoke_test(int steps, float drop_height);
 	static String version();
 	// Phase 1 terrain generator (core/terrain_gen.h), for gen_probe.
-	static int gen_height(int seed, int x, int z, int level, int planet_face = -1);
+	static int gen_height(int seed, int x, int z, int level, const Quaternion &planet_chart = Quaternion(0, 0, 0, 0));
+	static Quaternion planet_face_chart(int face);
 	static int gen_voxel(int seed, int level, int x, int y, int z);
 	// Classify vs fill agreement over `count` bricks around the origin at `level`.
 	static Dictionary gen_check_bricks(int seed, int level, int count);
 	static Dictionary gen_bench(int seed);
 	// The CPU generator's dense brick (16^3 values, x + 16 * (y + 16 * z)), for gpu_gen_probe.
-	static PackedInt32Array gen_brick_dense(int seed, int level, int bx, int by, int bz, int planet_face = -1);
+	static PackedInt32Array gen_brick_dense(int seed, int level, int bx, int by, int bz, const Quaternion &planet_chart = Quaternion(0, 0, 0, 0));
 	// Terrain collision and the player (core/physics_world.h), for player_probe.
 	static Dictionary player_course_test();
 	// Box decomposition of ring-0-like generated sectors: exact cover and box counts per order.

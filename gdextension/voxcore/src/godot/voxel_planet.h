@@ -36,6 +36,13 @@ public:
 	// World metres <-> grid (a, y, b) of a face (level-0 cells). to_grid: Vector3(NAN) behind the face.
 	Vector3 to_grid(int face, Vector3 p) const;
 	Vector3 to_world(int face, Vector3 g) const;
+	// Charts (Docs/PlanetPlan.md section 12: a grid centred anywhere, core/planet.h). chart_centred: the
+	// chart centred on direction `centre`, its x axis `u_hint` made tangent there (an old chart's x
+	// axis keeps the grid's heading from one chart to the next). chart_axes: [n, u, v].
+	Quaternion chart_centred(Vector3 centre, Vector3 u_hint) const;
+	Array chart_axes(Quaternion q) const;
+	Vector3 chart_to_grid(Quaternion q, Vector3 p) const;
+	Vector3 chart_to_world(Quaternion q, Vector3 g) const;
 
 	// For the renderer: heights (int16 y, level-0 voxels) packed two to a uint: face f, texel (i, j) at
 	// f * S * S + j * S + i; then the max of each 16 x 16 tile, (S / 16)^2 a face, same order.
