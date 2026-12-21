@@ -4,11 +4,13 @@ extends Node3D
 
 ## The planet (Docs/PlanetPlan.md): a 2 km cubed-sphere world you can fly around and leave for space.
 ## Afar, its height map traced by the renderer's planet pass, the sea and the atmosphere (the sky shader
-## past it). Near the ground, 5 cm voxels: the LOD rings on a grid centred under the camera (a chart:
-## a cube face's grid turned to sit there, section 12, so the cells near the camera are square), drawn
-## by the curved march. Once the camera is `recentre_m` from the chart's centre, rings on a chart
-## centred under it are built out of sight by a second renderer (hidden) while the current ones go on
-## being drawn, then the two swap.
+## past it). Near the ground, 5 cm voxels: the LOD rings on the grid of the AREA the camera is in
+## (section 13): 150 fixed areas, a 5 x 5 lattice on each cube face, each with its own chart (a cube
+## face's grid turned to be centred on the area: square cells near its centre, under 1.5 degrees off
+## square anywhere in it). Every place has the same grid every visit, so what is built there comes back
+## voxel for voxel. Crossing into another area (once its centre is `switch_margin_m` nearer than the
+## current one's), its rings are built out of sight by a second renderer (hidden) while the current ones
+## go on being drawn, then the two swap.
 ##
 ## The camera starts in orbit; fly down to the ground (no collision). V: walk on the ground under the
 ## camera (PlanetWalker) or fly again; with the mouse captured the left button digs and the right
@@ -16,7 +18,8 @@ extends Node3D
 ## cube's faces meet (the 12 edges, then the 8 corners: where the cube's grid was most skewed). M shows
 ## beacons at the cube's 8 corners (pillars from the sea floor up, labels seen through the ground: the
 ## corner's name, the sea's depth there and the distance to it). Edits are kept here in world metres
-## and played into every new set of rings (a jump, a re-centre), mapped through that chart's grid.
+## and played into every new set of rings (a jump, another area), mapped through that area's grid: the
+## same mapping on the same grid, the same voxels.
 ##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
@@ -30,14 +33,15 @@ const SUN_COLOR := Color(1.0, 0.96, 0.9)
 const SKY_COLOR := Color(0.38, 0.46, 0.6)
 const GROUND_COLOR := Color(0.22, 0.2, 0.18)
 const RINGS := 8
-## The rings' grid is a chart centred under the camera (Docs/PlanetPlan.md section 12): square cells
-## there, under 2 degrees off square within 500 m. Once the camera is this far (metres over the sea's
-## sphere) from its centre, a chart centred under it is built out of sight and swapped in. A var: the
-## passes set it smaller to see a re-centre walking.
-var recentre_m := 500.0
-## Past this far from the centre, the new chart takes over even if not ready (the old rebuild: the
-## planet's map shows until its rings are).
-const RECENTRE_HARD_M := 1200.0
+## The areas (Docs/PlanetPlan.md section 13): AREAS_PER_SIDE x AREAS_PER_SIDE centres on each cube face
+## (~630 m apart on the sea's sphere), each with a fixed chart. The rings use the area whose centre is
+## nearest the camera, switching once another's is `switch_margin_m` nearer (walking along a boundary
+## does not switch back and forth; a var: the passes set 0 to switch right at a boundary).
+const AREAS_PER_SIDE := 5
+var switch_margin_m := 40.0
+## Further than this from the current area's centre, the next area's rings take over even if not ready
+## (the old rebuild: the planet's map shows until they are).
+const AREA_HARD_M := 900.0
 ## Frames the next chart's rings have full windows before the swap (their last uploads and generation
 ## passes have run on the GPU).
 const PENDING_SETTLED_FRAMES := 3
@@ -65,13 +69,14 @@ var planet: VoxelPlanet
 var renderer: VoxelRenderer  ## the one drawing (`world`)
 var renderers: Array[VoxelRenderer] = []  ## two: one draws, the other builds the next chart's rings (hidden)
 var world: VoxelRings  ## the rings on the current chart (named `world` as in the ring scene)
-var chart := Quaternion.IDENTITY  ## the current chart (VoxelPlanet.chart_centred)
+var areas: Array = []  ## [centre direction, chart, name] per area (_make_areas)
+var area := -1  ## the rings' area
+var chart := Quaternion.IDENTITY  ## its chart
 var chart_centre := Vector3.UP  ## its centre direction
-var recentres := 0
-var recentre_rebuilds := 0  ## re-centres that could not wait for the new chart's rings (the map showed)
-var pending: VoxelRings  ## the next chart's rings, building out of sight
-var pending_chart := Quaternion.IDENTITY
-var pending_centre := Vector3.ZERO
+var recentres := 0  ## area switches
+var recentre_rebuilds := 0  ## switches that could not wait for the next area's rings (the map showed)
+var pending: VoxelRings  ## the next area's rings, building out of sight
+var pending_area := -1
 var _pending_settled := 0  ## frames the next chart's rings have been ready
 var _pending_ms := 0.0
 var _built_ready_ms := 0.0
@@ -117,6 +122,7 @@ func _ready() -> void:
 	# In orbit over the day side, the terminator in view.
 	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
 	camera.look_from(from, Vector3.ZERO)
+	_make_areas()
 	_build_rings(camera.global_position)
 	# The hidden renderer's GPU pools (~300 MB) are created now, while loading, not on the first
 	# crossing (a stalled frame): rings it is given once, dropped when it has sized its pools.
@@ -164,18 +170,41 @@ func _new_rings(q: Quaternion) -> VoxelRings:
 	return r
 
 
-## The chart centred under world position `p`, its grid's heading kept from the current chart.
-func chart_under(p: Vector3) -> Quaternion:
-	var axes: Array = planet.chart_axes(chart)
-	return planet.chart_centred(p.normalized(), axes[1])
+## The 150 areas: on each cube face, centres at face coordinates (2i + 1) / N - 1 (never on an edge),
+## each chart centred there with the face's own x axis made tangent (a fixed heading per area).
+func _make_areas() -> void:
+	areas.clear()
+	var n := AREAS_PER_SIDE
+	for f in 6:
+		var face_u: Vector3 = planet.chart_axes(VoxCore.planet_face_chart(f))[1]
+		for j in n:
+			for i in n:
+				var t := -1.0 + (2.0 * i + 1.0) / n
+				var s2 := -1.0 + (2.0 * j + 1.0) / n
+				var d := planet.to_world(f, Vector3(t * 32768.0, 3600.0, s2 * 32768.0)).normalized()
+				areas.append([d, planet.chart_centred(d, face_u), "face %d (%d, %d)" % [f, i, j]])
 
 
-## Rings on a chart centred under `p`, drawn at once (a jump: until they are built the planet's map
-## shows).
+## The area whose centre is nearest direction `d`.
+func nearest_area(d: Vector3) -> int:
+	var best := 0
+	var best_dot := -2.0
+	for k in areas.size():
+		var c: Vector3 = areas[k][0]
+		var dt := c.dot(d)
+		if dt > best_dot:
+			best_dot = dt
+			best = k
+	return best
+
+
+## Rings on the grid of the area around `p`, drawn at once (a jump: until they are built the planet's
+## map shows).
 func _build_rings(p: Vector3) -> void:
 	_drop_pending()
-	chart = chart_under(p)
-	chart_centre = p.normalized()
+	area = nearest_area(p.normalized())
+	chart = areas[area][1]
+	chart_centre = areas[area][0]
 	world = _new_rings(chart)
 	renderer.set_rings(world)
 	_built_ms = Time.get_ticks_msec()
@@ -189,6 +218,7 @@ func _drop_pending() -> void:
 	if pending != null:
 		_other_renderer().set_rings(null)
 		pending = null
+		pending_area = -1
 
 
 ## Metres over the sea's sphere between two directions.
@@ -196,22 +226,22 @@ func _arc_m(a: Vector3, b: Vector3) -> float:
 	return a.angle_to(b) * planet.get_radius()
 
 
-## The camera `recentre_m` from the chart's centre: a chart centred under it is built out of sight
-## (again if the camera gets that far from where that one was centred before it is ready), and swapped
-## in once ready. Past RECENTRE_HARD_M, built at once.
-func _check_chart() -> void:
+## In another area (its centre `switch_margin_m` nearer than the current one's): its rings are built out
+## of sight and swapped in once ready; back in the current area, dropped. Past AREA_HARD_M from the
+## current centre, built at once.
+func _check_area() -> void:
 	var d := camera.global_position.normalized()
+	var best := nearest_area(d)
 	var off := _arc_m(d, chart_centre)
-	if off < recentre_m:
-		if pending != null and off < recentre_m * 0.5:
+	if best == area or off - _arc_m(d, areas[best][0]) < switch_margin_m:
+		if pending != null and best == area:
 			_drop_pending()  # turned back
 		return
-	if pending == null or _arc_m(d, pending_centre) > recentre_m:
+	if pending_area != best:
 		_drop_pending()
 		_warm = null
-		pending_chart = chart_under(camera.global_position)
-		pending_centre = d
-		pending = _new_rings(pending_chart)
+		pending_area = best
+		pending = _new_rings(areas[best][1])
 		pending.gpu_sectors_per_frame = GPU_SECTORS_PLAY
 		pending.gpu_gen_ms = GPU_GEN_MS_PLAY
 		_pending_settled = 0
@@ -225,16 +255,18 @@ func _check_chart() -> void:
 		r.set_hidden(false)
 		renderer = r
 		world = pending
-		chart = pending_chart
-		chart_centre = pending_centre
+		print("[planet] area %s -> %s (built out of sight in %.0f ms)" % [areas[area][2], areas[best][2], _built_ready_ms])
+		area = best
+		chart = areas[best][1]
+		chart_centre = areas[best][0]
 		pending = null
+		pending_area = -1
 		recentres += 1
-		print("[planet] grid re-centred %.0f m on (built out of sight in %.0f ms)" % [off, _built_ready_ms])
 		_built_ms = Time.get_ticks_msec()
-	elif off > RECENTRE_HARD_M:
+	elif off > AREA_HARD_M:
 		recentres += 1
 		recentre_rebuilds += 1
-		print("[planet] grid re-centred %.0f m on, not ready: built anew" % off)
+		print("[planet] area %s -> %s, not ready: built anew" % [areas[area][2], areas[best][2]])
 		_build_rings(camera.global_position)
 
 
@@ -379,7 +411,7 @@ func _process(delta: float) -> void:
 	if p_now.distance_to(_last_cam) > JUMP_REBUILD_M:
 		_build_rings(p_now)
 	_last_cam = p_now
-	_check_chart()
+	_check_area()
 	# Loading: a ring's window not full yet (just built after a jump). Not is_settled: moving, new
 	# sectors are always on the way, and the loading budgets would cost smooth frames.
 	var loading := int(world.get_frame_stats().get("rings_ready", 0)) < RINGS
@@ -411,8 +443,8 @@ func _process(delta: float) -> void:
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
 	var mode := "walking%s" % (" (waiting for the ground)" if walker.waiting else "") if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, grid centre %.0f m away%s%s, dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next cube seam, M cube corner beacons" % [
-			camera.altitude, p.length(), mode, _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
-			"" if pending == null else ", next grid %s" % ("ready" if _pending_settled > 0 else "building out of sight"), PlanetTool.SIZES[tool.size_index],
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next cube seam, M cube corner beacons" % [
+			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
+			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), PlanetTool.SIZES[tool.size_index],
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]

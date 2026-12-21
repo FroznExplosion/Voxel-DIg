@@ -287,3 +287,29 @@ cell at their boundaries.
   orientations: 0.09% of voxels differ (0.06% on the faces, whose bases are exact), allowed 0.2%.
   Flat-world probes (gen 18, ring 16, edit 14, far 10, island 6, gpu_gen, gpu_ring 49) pass; `--fly`
   unchanged (0.49-0.66 ms).
+
+## 13. Fixed areas: every place has one grid (2026-12-21)
+
+With a chart re-centred wherever the camera happened to be (section 12), a place's grid depended on
+how you came to it: what was built there was mapped onto a different lattice on every visit, and
+"the voxel at this spot" had no fixed meaning (saving, multiplayer). Now the planet is cut into 150
+fixed **areas**: on each cube face a 5 x 5 lattice of centres at face coordinates (2i + 1) / 5 - 1
+(never on an edge; ~630 m apart on the sea's sphere), each with a fixed chart centred on it (the face's
+own x axis made tangent there). The rings use the area whose centre is nearest the camera, switching
+once another's is 40 m nearer (`switch_margin_m`: no flipping back and forth along a boundary), built
+out of sight and swapped in (sections 8, 12; at once past 900 m from the current centre).
+
+- In an area, cells are at most ~1.5 degrees off square (~450 m from its centre at worst); at T's 20
+  cube-edge and corner spots 0.40 degrees.
+- Edits stay a list in world metres, replayed into each set of rings: on the same area's grid the same
+  double-precision mapping gives the same cells, so a build comes back voxel for voxel whenever you are
+  in its area. Seen from a neighbouring area (a boundary within a few hundred metres) it is mapped onto
+  that area's lattice, approximately.
+- `--planet-shots` 9/9. New: fills and a dig near the camera, the rings built in another area 1.5 km
+  off, then back: 225 of 225 rays meet the ground at the same point; the control, the same place on
+  the neighbouring area's grid, matches 5 of 225 (the check tells a moved build from a kept one).
+  Flying 900 m at 60 m/s: 2 area switches, no frame lacking rings (worst frame 24.2 ms, other programs
+  running). Walking over a cube edge (an area boundary): the walker never waits for ground.
+
+**Left:** caves; water; bodies on the planet; far editing (a ray that follows the planet's curve,
+bigger brushes); edits in the far map; edits kept per area (a re-centre replays the whole list).

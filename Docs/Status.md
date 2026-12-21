@@ -3,6 +3,15 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: Planet areas: every place has one grid
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 13.
+
+- 150 fixed areas (5 x 5 per cube face, ~630 m apart), each with its own grid centred on it; the rings
+  switch area out of sight. Cells near you stay square (under 1.5 degrees in any area), and a build
+  comes back voxel for voxel whenever you are in its area (checked: 225 of 225 rays, against 5 of 225
+  on a neighbouring area's grid). `--planet-shots` 9/9.
+
 ## 2026-12-21: The planet's voxel grid is centred under you
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 12.
