@@ -14,6 +14,8 @@ extends Node3D
 ## builds (PlanetTool; Ctrl + wheel: size). T (Shift + T: back) jumps to the next seam between the
 ## cube's faces: the 12 edges, then the 8 corners where three faces meet. G shows the seams: voxels
 ## past the home face's edge tinted orange, the first row past it white (the march's debug view 7).
+## M shows beacons at the cube's 8 corners (pillars from the sea floor up, labels seen through the
+## ground: the corner's name, the sea's depth there and the distance to it).
 ## Edits are kept here in world metres and played into every new set of rings (a jump, or a new home
 ## face), mapped through that face's grid.
 ##
@@ -82,6 +84,8 @@ var _hud: Label
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
 var show_seams := false  ## G: the seams drawn (debug view 7)
+var corner_beacons: Node3D  ## M: the corners' beacons (made on first use)
+var _corner_labels: Array = []  ## [Label3D, corner direction, name, depth] per corner
 var _hud_accum := 0.0
 
 
@@ -249,6 +253,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			set_walking(not walker.active)
 		elif event.keycode == KEY_T:
 			go_to_seam(seam_index + (-1 if event.shift_pressed else 1))
+		elif event.keycode == KEY_M:
+			toggle_corner_beacons()
 		elif event.keycode == KEY_G:
 			show_seams = not show_seams
 			for r in renderers:
@@ -279,6 +285,68 @@ func _make_seams() -> void:
 		var rest := Vector3(0, k.y, k.z)
 		seams.append([(n1 + rest * (1.0 - SEAM_BACK)).normalized(), k.normalized(),
 				"corner %s %s %s" % ["+X" if k.x > 0 else "-X", "+Y" if k.y > 0 else "-Y", "+Z" if k.z > 0 else "-Z"]])
+
+
+const BEACON_HEIGHT := 150.0  ## metres over the sea
+const BEACON_COLOR := Color(1.0, 0.55, 0.15)
+
+
+## M: beacons at the cube's 8 corners, so they can be found and looked at (all are under the sea on
+## seed 7: the largest noise octave's lattice puts every corner near a cell's middle, the least varied
+## spot; PlanetPlan section 11).
+func toggle_corner_beacons() -> void:
+	if corner_beacons == null:
+		corner_beacons = Node3D.new()
+		corner_beacons.name = "CornerBeacons"
+		add_child(corner_beacons)
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = BEACON_COLOR
+		var r := planet.get_radius()
+		for c in 8:
+			var k := Vector3(1 if c & 1 else -1, 1 if c & 2 else -1, 1 if c & 4 else -1).normalized()
+			var floor_r := planet.surface_radius(k)
+			var top_r := r + BEACON_HEIGHT
+			var pillar := MeshInstance3D.new()
+			var mesh := CylinderMesh.new()
+			mesh.top_radius = 1.5
+			mesh.bottom_radius = 1.5
+			mesh.height = top_r - floor_r
+			mesh.radial_segments = 12
+			mesh.material = mat
+			pillar.mesh = mesh
+			pillar.position = k * (floor_r + top_r) * 0.5
+			# The cylinder's axis (y) along the radius.
+			var side := k.cross(Vector3.UP if absf(k.y) < 0.9 else Vector3.RIGHT).normalized()
+			pillar.basis = Basis(side, k, side.cross(k))
+			corner_beacons.add_child(pillar)
+			var label := Label3D.new()
+			label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			label.fixed_size = true
+			label.pixel_size = 0.0012
+			label.font_size = 28
+			label.outline_size = 8
+			label.no_depth_test = true
+			label.modulate = Color(1.0, 0.85, 0.6)
+			label.position = k * (top_r + 8.0)
+			corner_beacons.add_child(label)
+			var nm := "corner %s%s%s" % ["+X" if k.x > 0 else "-X", "+Y" if k.y > 0 else "-Y", "+Z" if k.z > 0 else "-Z"]
+			_corner_labels.append([label, k, nm, r - floor_r])
+		_update_corner_labels()
+	else:
+		corner_beacons.visible = not corner_beacons.visible
+
+
+func _update_corner_labels() -> void:
+	var cam := camera.global_position
+	for e in _corner_labels:
+		var k: Vector3 = e[1]
+		var at := k * planet.get_radius()
+		var depth: float = e[3]
+		# Only the corners on the camera's half of the planet: the others would show through it.
+		e[0].visible = cam.normalized().dot(k) > 0.0
+		e[0].text = "%s\n%s, %s away" % [e[2], ("sea %.0f m deep" % depth) if depth > 0.0 else ("land %.0f m up" % -depth),
+				("%.1f km" % (cam.distance_to(at) / 1000.0)) if cam.distance_to(at) >= 1000.0 else ("%.0f m" % cam.distance_to(at))]
 
 
 ## Jump to seam `i` (wrapping): 1.7 m over its ground (or the sea), looking across it; walking, the
@@ -331,11 +399,13 @@ func _process(delta: float) -> void:
 	if _hud_accum < 0.2:
 		return
 	_hud_accum = 0.0
+	if corner_beacons != null and corner_beacons.visible:
+		_update_corner_labels()
 	_hud.visible = not TestWindow.hands_off
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
 	var mode := "walking%s" % (" (waiting for the ground)" if walker.waiting else "") if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, face %d (rings on %d%s%s), dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU" % [
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, face %d (rings on %d%s%s), dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next seam, G show seams, M corner beacons" % [
 			camera.altitude, p.length(), mode, planet.face_of(p), home_face, "" if world.is_settled() else ", building",
 			"" if pending == null else ", face %d %s" % [pending_face, "ready" if _pending_settled > 0 else "building out of sight"], PlanetTool.SIZES[tool.size_index],
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back, G %s)" % [seam_index + 1, seams.size(), seams[seam_index][2], "hides the seams" if show_seams else "shows the seams"],
