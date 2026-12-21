@@ -104,6 +104,7 @@ func _run() -> void:
 	await _cross()
 	await _walk_across()
 	await _seam_jump()
+	await _exact_build()
 	print("[planet] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -180,8 +181,8 @@ func _walk(land: Vector3, east: Vector3) -> void:
 			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.size()])
 
 
-## Low over the ground (3 m) at 60 m/s for 650 m: the grid re-centres under the camera (the next
-## chart's rings built out of sight and swapped in), every frame drawing complete rings.
+## Low over the ground (3 m) at 60 m/s for 900 m: into the next area (its rings built out of sight and
+## swapped in), every frame drawing complete rings.
 func _cross() -> void:
 	var cam := scene.camera
 	cam.scripted = true
@@ -202,7 +203,7 @@ func _cross() -> void:
 	var speed := 60.0
 	var travelled := 0.0
 	var last := Time.get_ticks_usec()
-	while travelled < 650.0:
+	while travelled < 900.0:
 		await get_tree().process_frame
 		var now := Time.get_ticks_usec()
 		var dt := float(now - last) / 1e6
@@ -221,14 +222,14 @@ func _cross() -> void:
 		if int(scene.world.get_frame_stats().get("rings_ready", 0)) < scene.RINGS:
 			gap += 1
 	await _shot_here("crossed")
-	check("flying 650 m the grid re-centres under the camera, built out of sight, no frame lacking rings",
+	check("flying 900 m into the next area, its rings built out of sight, no frame lacking rings",
 			scene.recentres >= switches + 1 and scene.recentre_rebuilds == rebuilds and gap == 0,
 			"%d re-centre(s), %d rebuilt not ready; %d of %d frames with incomplete rings; worst frame %.1f ms, %d over 25 ms" % [
 				scene.recentres - switches, scene.recentre_rebuilds - rebuilds, gap, frames, worst_ms, slow])
 
 
-## Walking while the grid re-centres (recentre_m set to 25 m for it; on the gentlest of T's edges, the
-## sea floor will do): the walker keeps its ground through the swap to the next chart's rings.
+## Walking into the next area (over the gentlest of T's cube edges, which are area boundaries; the sea
+## floor will do; switch_margin_m 0 for it): the walker keeps its ground through the swap.
 func _walk_across() -> void:
 	var r := scene.planet.get_radius()
 	var pick := -1
@@ -254,7 +255,7 @@ func _walk_across() -> void:
 	scene.set_walking(true)
 	await get_tree().create_timer(1.0).timeout
 	var w := scene.walker
-	scene.recentre_m = 25.0
+	scene.switch_margin_m = 0.0
 	var switches := scene.recentres
 	var rebuilds := scene.recentre_rebuilds
 	var waited := w.frames_waiting
@@ -272,8 +273,8 @@ func _walk_across() -> void:
 	w.scripted_wish = Vector3.ZERO
 	await _shot_here("walked_across")
 	scene.set_walking(false)
-	scene.recentre_m = 500.0
-	check("walking while the grid re-centres: the next chart's rings swap in under the walker, which keeps its ground",
+	scene.switch_margin_m = 40.0
+	check("walking into the next area: its rings swap in under the walker, which keeps its ground",
 			scene.recentres >= switches + 1 and scene.recentre_rebuilds == rebuilds and w.frames_waiting == waited and worst < 0.7,
 			"%s: %d re-centre(s), %d rebuilt not ready, %d frames waiting for ground, worst %.2f m off the generated ground" % [
 				scene.seams[pick][2], scene.recentres - switches, scene.recentre_rebuilds - rebuilds, w.frames_waiting - waited, worst])
@@ -308,9 +309,99 @@ func _seam_jump() -> void:
 			await _shot_here("corner")
 	check("T jumps to every seam, the rings settle there and hold the ground under the camera", missed == 0 and worst < 5000,
 			"%d seams, slowest settled in %d ms, %d over land without ground under them" % [scene.seams.size(), worst, missed])
-	# On the cube's faces these spots had cells up to 30 degrees off square (60 at the corners).
-	check("at the cube's edges and corners the cells under the camera are square", skew < 1.0,
+	# On the cube's faces these spots had cells up to 30 degrees off square (60 at the corners); in an
+	# area at most ~450 m from its centre (~1.5 degrees).
+	check("at the cube's edges and corners the cells under the camera are square", skew < 2.0,
 			"worst %.2f degrees off square, cell sides %.1f..%.1f cm" % [skew, sizes.x * 100.0, sizes.y * 100.0])
+
+
+## Built, left, back (section 13): fills and a dig near the camera; the rings built in another area
+## 1.5 km off; then back at the same place: every one of 225 rays meets the ground at the same point as
+## before, to the bit (the same area, the same grid, the same edits mapped the same way).
+func _exact_build() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var land := _find(15.0, 120.0, true)
+	var ground := scene.planet.surface_radius(land)
+	var east := land.cross(Vector3.UP if absf(land.y) < 0.9 else Vector3.RIGHT).normalized()
+	var eye := land * (ground + 1.6)
+	var ahead := land * ground + east * 3.0
+	cam.look_from(eye, ahead)
+	scene._build_rings(eye)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	var dirt: int = VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
+	var up := land
+	var side := up.cross(east).normalized()
+	for k in 5:
+		var at := land * (ground + 0.2) + east * (2.0 + 0.4 * k) + side * (0.3 * (k - 2))
+		scene.edit_sphere(at, 0.15 + 0.07 * k, 1, dirt)
+	scene.edit_sphere(land * ground + east * 4.0 - side * 1.0, 0.6, 0, 0)
+	await _frames(10)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	var area0: int = scene.area
+	var before := _fan(eye, ahead)
+	# Away into another area 1.5 km off (a jump: built anew there), then back to the same place.
+	var far := (land + east * 0.75).normalized()
+	cam.look_from(far * (scene.planet.surface_radius(far) + 2.0), far * 2000.0 + east * 50.0)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	var area_away: int = scene.area
+	cam.look_from(eye, ahead)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	await _frames(5)
+	var after := _fan(eye, ahead)
+	var same := 0
+	var hits := 0
+	for i in before.size():
+		hits += 1 if before[i] != Vector3.INF else 0
+		same += 1 if before[i] == after[i] else 0
+	await _shot_here("built")
+	# The control: the same place on the next-nearest area's grid (as the old re-centred grid would
+	# have been on a return from elsewhere): the build mapped onto another lattice.
+	var d0: Vector3 = eye.normalized()
+	var other := -1
+	var other_dot := -2.0
+	for k in scene.areas.size():
+		var c: Vector3 = scene.areas[k][0]
+		if k != area0 and c.dot(d0) > other_dot:
+			other_dot = c.dot(d0)
+			other = k
+	scene.world = scene._new_rings(scene.areas[other][1])
+	scene.renderer.set_rings(scene.world)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	var on_other := _fan(eye, ahead)
+	var same_other := 0
+	for i in before.size():
+		same_other += 1 if before[i] == on_other[i] else 0
+	scene._build_rings(eye)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	check("a build comes back voxel for voxel after leaving its area and returning", area_away != area0 and scene.area == area0 and same == before.size() and hits > 150 and same_other < before.size() / 2,
+			"area %s, away in %s; %d of %d rays met the ground at the same point (%d hit it); on the neighbouring area %s's grid %d would have" % [
+				scene.areas[area0][2], scene.areas[area_away][2], same, before.size(), hits, scene.areas[other][2], same_other])
+
+
+## Where 15 x 15 rays from `eye` around the direction to `at` meet the voxels (Vector3.INF: no hit).
+func _fan(eye: Vector3, at: Vector3) -> Array:
+	var out := []
+	var fwd := (at - eye).normalized()
+	var right := fwd.cross(eye.normalized()).normalized()
+	var upv := right.cross(fwd)
+	for j in 15:
+		for i in 15:
+			var d := (fwd + right * (float(i) - 7.0) * 0.05 + upv * (float(j) - 7.0) * 0.04).normalized()
+			var h: Dictionary = scene.world.raycast(eye, d, 10.0)
+			out.append(h.position if not h.is_empty() else Vector3.INF)
+	return out
 
 
 func _shot_here(name: String) -> void:
