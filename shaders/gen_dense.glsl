@@ -18,12 +18,16 @@ layout(push_constant, std430) uniform Push {
 	uint seed;
 	uint count;
 	uint pad0, pad1;
+	vec4 chart;  // the planet (TG_PLANET): the chart, a rotation quaternion (core/planet.h)
 } pc;
 
 shared int hs[18 * 18];
 shared int s_hmin, s_hmax;
 
 void main() {
+#ifdef TG_PLANET
+	tg_set_chart(pc.chart);
+#endif
 	const uint bi = gl_WorkGroupID.x;
 	if (bi >= pc.count) {
 		return;

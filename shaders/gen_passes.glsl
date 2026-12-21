@@ -157,6 +157,9 @@ void pyramid_pass() {
 }
 
 void main() {
+#ifdef TG_PLANET
+	tg_set_chart(pc.chart);
+#endif
 	switch (pc.mode) {
 		case 0u: heights_pass(); break;
 		case 1u: free_pass(); break;

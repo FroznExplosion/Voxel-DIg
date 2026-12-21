@@ -48,6 +48,20 @@ vec2 pl_ts(int f, vec3 d) {
 	return vec2(pl_unwarp(dot(d, PL_U[f]) / dn), pl_unwarp(dot(d, PL_V[f]) / dn));
 }
 
+// A chart (core/planet.h, Docs/PlanetPlan.md section 12): a face's grid turned to any orientation by a
+// rotation quaternion (x, y, z, w) taking the x, y, z axes to u, n x u, n; v = u x n.
+void pl_chart(vec4 q, out vec3 n, out vec3 u, out vec3 v) {
+	float s = 2.0 / max(dot(q, q), 1e-30);
+	u = vec3(1.0 - s * (q.y * q.y + q.z * q.z), s * (q.x * q.y + q.w * q.z), s * (q.x * q.z - q.w * q.y));
+	n = vec3(s * (q.x * q.z + q.w * q.y), s * (q.y * q.z - q.w * q.x), 1.0 - s * (q.x * q.x + q.y * q.y));
+	v = cross(u, n);
+}
+
+// Unit direction of chart (n, u, v) at face coordinates t, s.
+vec3 pl_dir_chart(vec3 n, vec3 u, vec3 v, float t, float s) {
+	return normalize(n + pl_warp(t) * u + pl_warp(s) * v);
+}
+
 float pl_radius_at(float y) {
 	return PL_R0_M + y * PL_VOXEL_M;
 }

@@ -8,6 +8,8 @@
 // Coordinates are level-0 voxel units unless named otherwise (int32: +-107,000 km).
 #pragma once
 
+#include "core/planet.h"
+
 #include "core/gpu_layout.h"
 #include "core/world.h"
 
@@ -47,11 +49,28 @@ public:
 	// (TG_CAVE_MAX_LEVEL, VoxelRenderer).
 	void set_cave_max_level(int level) { cave_max_level_ = level < 0 ? 0 : (level > 1 ? 1 : level); }
 	int cave_max_level() const { return cave_max_level_; }
-	// The planet (Docs/PlanetPlan.md section 5): columns are those of face `f`'s grid (core/planet.h),
-	// their heights planet_height at the column's direction; air past the grid's reach (|t| > T_MAX).
-	// No caves. -1: the flat world (the default). Set before generating.
-	void set_planet_face(int f) { planet_face_ = f; }
-	int planet_face() const { return planet_face_; }
+	// The planet (Docs/PlanetPlan.md sections 5, 12): columns are those of a chart's grid (core/planet.h:
+	// a face's grid turned to any orientation, by its quaternion), their heights planet_height at the
+	// column's direction; air past the grid's reach (|t| > T_MAX). No caves. Set before generating;
+	// the default is the flat world. set_planet_face(f): face f's chart (-1: the flat world).
+	void set_planet_chart(const float q[4]) {
+		planet_ = true;
+		for (int k = 0; k < 4; ++k) {
+			chart_q_[k] = q[k];
+		}
+		chart_ = planet_chart(q);
+	}
+	void set_planet_face(int f) {
+		if (f < 0) {
+			planet_ = false;
+			return;
+		}
+		float q[4];
+		planet_face_quat(f, q);
+		set_planet_chart(q);
+	}
+	bool is_planet() const { return planet_; }
+	const float *planet_chart_quat() const { return chart_q_; }
 
 	// Surface height at level-0 column (x, z), in level-0 voxels: voxels with y < height are ground.
 	// `level` drops octaves finer than twice that level's voxel (filtering by omission), so far rings
@@ -91,7 +110,9 @@ public:
 private:
 	uint32_t seed_;
 	int cave_max_level_ = 1;
-	int planet_face_ = -1;
+	bool planet_ = false;
+	float chart_q_[4] = { 0, 0, 0, 1 };
+	PlanetFace chart_ = {};
 	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
 	// value_for on the planet near the surface (top: the surface layer; else dirt).
 	Value planet_value_for(int level, int32_t x, int32_t z, int32_t h, int32_t slope, bool top) const;

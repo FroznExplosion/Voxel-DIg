@@ -77,9 +77,77 @@ inline int planet_face_of(const double p[3]) {
 	return p[2] >= 0 ? 4 : 5;
 }
 
-// Unit direction of grid point (a, b) (level-0 cells, continuous) on face f.
-inline void planet_dir(int f, double a, double b, double out[3]) {
+// A CHART (Docs/PlanetPlan.md section 12): a face's grid turned to any orientation, so the rings can
+// sit on a grid centred under the camera (square cells there) instead of on the nearest cube face
+// (cells skewed up to 30 degrees near its corners). The same maths as a face, with its own basis: n
+// (the grid's centre direction), u and v (its x and z), u x n = v. Defined by a rotation quaternion
+// (x, y, z, w) taking the world's x, y, z axes to u, n x u, n: four float32s, the same on the CPU and
+// the GPU (the march and the generation passes get them as push constants), the basis worked out
+// from them in double here and in float32 there.
+inline PlanetFace planet_chart(const float q[4]) {
+	const double x = q[0], y = q[1], z = q[2], w = q[3];
+	const double n2 = x * x + y * y + z * z + w * w;
+	const double s = n2 > 0.0 ? 2.0 / n2 : 0.0;
+	// Columns of the rotation matrix: the images of the x, y and z axes.
+	const double cx[3] = { 1 - s * (y * y + z * z), s * (x * y + w * z), s * (x * z - w * y) };
+	const double cz[3] = { s * (x * z + w * y), s * (y * z - w * x), 1 - s * (x * x + y * y) };
+	PlanetFace c;
+	for (int k = 0; k < 3; ++k) {
+		c.u[k] = cx[k];
+		c.n[k] = cz[k];
+	}
+	c.v[0] = c.u[1] * c.n[2] - c.u[2] * c.n[1];
+	c.v[1] = c.u[2] * c.n[0] - c.u[0] * c.n[2];
+	c.v[2] = c.u[0] * c.n[1] - c.u[1] * c.n[0];
+	return c;
+}
+
+// The quaternion (x, y, z, w) of the rotation with columns u, n x u, n (planet_chart's inverse).
+inline void planet_chart_quat(const double u[3], const double n[3], float out[4]) {
+	const double m1[3] = { n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0] };
+	// Rotation matrix R (rows r, columns c): R[r][0] = u[r], R[r][1] = m1[r], R[r][2] = n[r].
+	const double m00 = u[0], m11 = m1[1], m22 = n[2];
+	double x, y, z, w;
+	const double tr = m00 + m11 + m22;
+	if (tr > 0.0) {
+		const double s = std::sqrt(tr + 1.0) * 2.0;
+		w = 0.25 * s;
+		x = (m1[2] - n[1]) / s;
+		y = (n[0] - u[2]) / s;
+		z = (u[1] - m1[0]) / s;
+	} else if (m00 > m11 && m00 > m22) {
+		const double s = std::sqrt(1.0 + m00 - m11 - m22) * 2.0;
+		w = (m1[2] - n[1]) / s;
+		x = 0.25 * s;
+		y = (m1[0] + u[1]) / s;
+		z = (n[0] + u[2]) / s;
+	} else if (m11 > m22) {
+		const double s = std::sqrt(1.0 + m11 - m00 - m22) * 2.0;
+		w = (n[0] - u[2]) / s;
+		x = (m1[0] + u[1]) / s;
+		y = 0.25 * s;
+		z = (n[1] + m1[2]) / s;
+	} else {
+		const double s = std::sqrt(1.0 + m22 - m00 - m11) * 2.0;
+		w = (u[1] - m1[0]) / s;
+		x = (n[0] + u[2]) / s;
+		y = (n[1] + m1[2]) / s;
+		z = 0.25 * s;
+	}
+	out[0] = float(x);
+	out[1] = float(y);
+	out[2] = float(z);
+	out[3] = float(w);
+}
+
+// Face f as a chart's quaternion.
+inline void planet_face_quat(int f, float out[4]) {
 	const PlanetFace &F = planet_face(f);
+	planet_chart_quat(F.u, F.n, out);
+}
+
+// Unit direction of grid point (a, b) (level-0 cells, continuous) on chart (or face) F.
+inline void planet_dir(const PlanetFace &F, double a, double b, double out[3]) {
 	const double x = planet_warp(a / PLANET_FACE_HALF), y = planet_warp(b / PLANET_FACE_HALF);
 	double len2 = 0;
 	for (int k = 0; k < 3; ++k) {
@@ -92,23 +160,26 @@ inline void planet_dir(int f, double a, double b, double out[3]) {
 	}
 }
 
+inline void planet_dir(int f, double a, double b, double out[3]) {
+	planet_dir(planet_face(f), a, b, out);
+}
+
 inline double planet_radius_at(double y) {
 	return PLANET_R0_M + y * PLANET_VOXEL_M;
 }
 
-// Grid (a, y, b) of face f (level-0 cells, continuous) to world metres.
-inline void planet_to_world(int f, const double g[3], double out[3]) {
+// Grid (a, y, b) of chart (or face) F (level-0 cells, continuous) to world metres.
+inline void planet_to_world(const PlanetFace &F, const double g[3], double out[3]) {
 	double d[3];
-	planet_dir(f, g[0], g[2], d);
+	planet_dir(F, g[0], g[2], d);
 	const double r = planet_radius_at(g[1]);
 	for (int k = 0; k < 3; ++k) {
 		out[k] = d[k] * r;
 	}
 }
 
-// World metres to grid (a, y, b) of face f. False where the face's grid does not reach (behind it).
-inline bool planet_to_grid(int f, const double p[3], double out[3]) {
-	const PlanetFace &F = planet_face(f);
+// World metres to grid (a, y, b) of chart (or face) F. False where its grid does not reach (behind it).
+inline bool planet_to_grid(const PlanetFace &F, const double p[3], double out[3]) {
 	const double dn = p[0] * F.n[0] + p[1] * F.n[1] + p[2] * F.n[2];
 	const double len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
 	if (dn <= 1e-9 * len) {
@@ -120,6 +191,14 @@ inline bool planet_to_grid(int f, const double p[3], double out[3]) {
 	out[1] = (len - PLANET_R0_M) / PLANET_VOXEL_M;
 	out[2] = planet_unwarp(y) * PLANET_FACE_HALF;
 	return true;
+}
+
+inline void planet_to_world(int f, const double g[3], double out[3]) {
+	planet_to_world(planet_face(f), g, out);
+}
+
+inline bool planet_to_grid(int f, const double p[3], double out[3]) {
+	return planet_to_grid(planet_face(f), p, out);
 }
 
 // Where the planet's height noise is sampled for direction d: the point on the sea's sphere, in

@@ -24,7 +24,9 @@ std::atomic<uint64_t> g_generation{ 1 };
 void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("move_box", "pos", "half", "delta", "step"), &VoxelRings::move_box);
 	ClassDB::bind_method(D_METHOD("set_planet_face", "face"), &VoxelRings::set_planet_face);
-	ClassDB::bind_method(D_METHOD("get_planet_face"), &VoxelRings::get_planet_face);
+	ClassDB::bind_method(D_METHOD("set_planet_chart", "rotation"), &VoxelRings::set_planet_chart);
+	ClassDB::bind_method(D_METHOD("get_planet_chart"), &VoxelRings::get_planet_chart);
+	ClassDB::bind_method(D_METHOD("is_planet"), &VoxelRings::is_planet);
 	ClassDB::bind_method(D_METHOD("world_to_grid", "p"), &VoxelRings::world_to_grid_v);
 	ClassDB::bind_method(D_METHOD("grid_to_world", "g"), &VoxelRings::grid_to_world_v);
 	ClassDB::bind_method(D_METHOD("create", "rings", "seed", "threads"), &VoxelRings::create);
@@ -93,8 +95,10 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	set_->set_region_fetch([region](const vox::IVec3s &sct, size_t need, vox::SectorOccupancy &o) {
 		return region != nullptr && region->get_current(sct, need, o);
 	});
-	set_->set_cave_max_level(ring1_caves_ && planet_face_ < 0 ? 1 : 0);
-	set_->set_planet_face(planet_face_);
+	set_->set_cave_max_level(ring1_caves_ && !planet_ ? 1 : 0);
+	if (planet_) {
+		set_->set_planet_chart(chart_q_);
+	}
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
 	cap_ = vox::GpuCapacity();
@@ -177,15 +181,38 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	}
 }
 
+void VoxelRings::set_planet_chart(const Quaternion &q) {
+	planet_ = true;
+	chart_q_[0] = float(q.x);
+	chart_q_[1] = float(q.y);
+	chart_q_[2] = float(q.z);
+	chart_q_[3] = float(q.w);
+	chart_ = vox::planet_chart(chart_q_);
+}
+
+Quaternion VoxelRings::get_planet_chart() const {
+	return Quaternion(chart_q_[0], chart_q_[1], chart_q_[2], chart_q_[3]);
+}
+
+void VoxelRings::set_planet_face(int f) {
+	if (f < 0) {
+		planet_ = false;
+		return;
+	}
+	float q[4];
+	vox::planet_face_quat(f, q);
+	set_planet_chart(Quaternion(q[0], q[1], q[2], q[3]));
+}
+
 void VoxelRings::to_grid(const Vector3 &p, double out[3]) const {
 	const double w[3] = { double(p.x), double(p.y), double(p.z) };
-	if (planet_face_ < 0) {
+	if (!planet_) {
 		for (int k = 0; k < 3; ++k) {
 			out[k] = w[k] / vox::VOXEL_SIZE_M;
 		}
 		return;
 	}
-	if (!vox::planet_to_grid(planet_face_, w, out)) {
+	if (!vox::planet_to_grid(chart_, w, out)) {
 		// Behind the face: far outside the rings (nothing there is drawn from them).
 		out[0] = out[2] = 4.0 * vox::PLANET_FACE_HALF;
 		out[1] = 1.0e6;
@@ -335,13 +362,13 @@ Dictionary VoxelRings::move_box(Vector3 pos, Vector3 half, Vector3 delta, float 
 }
 
 Vector3 VoxelRings::grid_to_world(double x, double y, double z) const {
-	if (planet_face_ < 0) {
+	if (!planet_) {
 		const double vs = vox::VOXEL_SIZE_M;
 		return Vector3(float(x * vs), float(y * vs), float(z * vs));
 	}
 	const double g[3] = { x, y, z };
 	double w[3];
-	vox::planet_to_world(planet_face_, g, w);
+	vox::planet_to_world(chart_, g, w);
 	return Vector3(float(w[0]), float(w[1]), float(w[2]));
 }
 
@@ -785,7 +812,7 @@ float VoxelRings::edit_box(Vector3 lo, Vector3 hi, int mode, int value) {
 	op.shape = vox::EditShape::Box;
 	op.mode = vox::EditMode(mode);
 	op.value = vox::Value(value);
-	if (planet_face_ >= 0) {
+	if (planet_) {
 		// The planet: the box between its corners' cells in the grid.
 		double gl[3], gh[3];
 		to_grid(lo, gl);
@@ -895,7 +922,7 @@ Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 	double o[3];
 	double v[3] = { double(dir.x), double(dir.y), double(dir.z) };
 	to_grid(origin, o);
-	if (planet_face_ >= 0) {
+	if (planet_) {
 		// The planet: the ray as the straight line between its ends in the grid (bent by under a
 		// hundredth of a voxel over the few metres a tool reaches).
 		double e[3];

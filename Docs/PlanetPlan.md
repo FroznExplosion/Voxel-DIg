@@ -252,3 +252,38 @@ per octave would end it but moves every coast; kept as it is (the corners, where
 skewed, are mostly hidden under the sea). **M** puts beacons at the 8 corners: a pillar from the sea
 floor to 150 m over the sea, a label seen through the ground (on the camera's half of the planet) with
 the corner's name, the sea's depth and the distance. `--planet-closeups --beacons` takes pictures.
+
+## 12. A grid centred under the camera (2026-12-21)
+
+On the cube's faces the cells were skewed over most of the planet (sampled over the sphere: 54% of
+the surface more than 5 degrees off square, 31% more than 10, 16% more than 15, 60 at the corners):
+on a 2 km planet a face is ~3 km across and you are never far from its skewed part. The rings now sit
+on a **chart**: a cube face's grid (the same warp, the same planes through the centre and spheres)
+turned to be centred under the camera. Its skew is 0.1 degrees 100 m out, 0.6 at 300 m, 1.8 at 500 m,
+6.9 at 1 km: only the far, coarse rings ever see it. A grid per LOD ring (ring 0 under the camera,
+the rest on the faces) was considered and set aside: the visible re-snap is ring 0's either way, ring 1
+starts 25 m out (its skew would show from there), and rings on different lattices do not meet cell to
+cell at their boundaries.
+
+- A chart is a rotation quaternion (x, y, z, w) taking the x, y, z axes to u, n x u, n (core/planet.h
+  `planet_chart`, `planet_chart_quat`; shaders/planet.glslinc `pl_chart`): four float32s, the basis
+  worked out in double on the CPU and in float32 on the GPU. The six faces are six charts.
+- TerrainGen, RingSet and VoxelRings take a chart (`set_planet_chart`; `set_planet_face` still gives a
+  face's). The GPU generation passes are compiled once for the planet (TG_PLANET) and get the chart in
+  their push constant (GenPush 64 -> 80 bytes); the march gets it after RingsPush (PlanetRingsPush, 128
+  bytes; the water and bodies passes keep RingsPush).
+- The scene re-centres once the camera is `recentre_m` (500 m) over the sea's sphere from the chart's
+  centre: a chart centred under it (its x axis the old one's, made tangent: the grid keeps its heading)
+  is built out of sight by the hidden renderer and swapped in when its windows are full (section 8);
+  again if the camera gets 500 m from that one first; at once (the map shows) past 1200 m. A re-centre
+  re-voxelises the ground near you onto the new grid, as a face change did: dug spheres keep their
+  shape, other edits are mapped approximately.
+- G (the seam view) is gone (there are no seams); T and M still go to and mark the cube's edges and
+  corners, where the old grid was worst.
+- `--planet-shots` 8/8: flying 650 m at 60 m/s re-centres once with no frame lacking rings (worst frame
+  19.7 ms); walking through a re-centre (recentre_m 25 m) the walker never waits for ground; at all 20
+  of T's spots the cells under the camera are within 0.14 degrees of square (sides 5.4-5.7 cm).
+  `gpu_gen_probe` compares the GPU and CPU generators on the three faces and three charts at random
+  orientations: 0.09% of voxels differ (0.06% on the faces, whose bases are exact), allowed 0.2%.
+  Flat-world probes (gen 18, ring 16, edit 14, far 10, island 6, gpu_gen, gpu_ring 49) pass; `--fly`
+  unchanged (0.49-0.66 ms).

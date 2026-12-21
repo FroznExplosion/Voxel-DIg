@@ -73,6 +73,7 @@ layout(push_constant, std430) uniform GenPush {
 	uint mode;           // gen_passes.glsl: which pass
 	uint op_lists;       // 1: gen_oplist holds this chunk's op lists (sector job w = offset + 1)
 	uint pad2;
+	vec4 chart;          // the planet (TG_PLANET): the rings' chart, a rotation quaternion (core/planet.h)
 } pc;
 
 uint brick_stack() { return GEN_HEADER; }

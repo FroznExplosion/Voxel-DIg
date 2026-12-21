@@ -658,6 +658,9 @@ void alloc_pass() {
 }
 
 void main() {
+#ifdef TG_PLANET
+	tg_set_chart(pc.chart);
+#endif
 	if (pc.mode == 2u) {
 		alloc_pass();
 	} else {

@@ -103,10 +103,10 @@ public:
 	// Caves in ring 1 (TerrainGen::set_cave_max_level). Before the first set_camera only.
 	void set_cave_max_level(int level) { gen_.set_cave_max_level(level); }
 	int cave_max_level() const { return gen_.cave_max_level(); }
-	// The planet (Docs/PlanetPlan.md section 5): the rings are face `f`'s grid. Before the first
+	// The planet (Docs/PlanetPlan.md sections 5, 12): the rings are a chart's grid. Before the first
 	// set_camera only.
-	void set_planet_face(int f) { gen_.set_planet_face(f); }
-	int planet_face() const { return gen_.planet_face(); }
+	void set_planet_chart(const float q[4]) { gen_.set_planet_chart(q); }
+	bool is_planet() const { return gen_.is_planet(); }
 	~RingSet();
 
 	int ring_count() const { return int(rings_.size()); }

@@ -256,6 +256,9 @@ bool ensure_brick_page() {
 }
 
 void main() {
+#ifdef TG_PLANET
+	tg_set_chart(pc.chart);
+#endif
 	const uint t = gl_LocalInvocationIndex;
 	const uint wg = gl_WorkGroupID.x;
 	if (wg >= pc.n_sec) {
