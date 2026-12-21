@@ -22,9 +22,11 @@ std::atomic<uint64_t> g_generation{ 1 };
 } // namespace
 
 void VoxelRings::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("move_box", "pos", "half", "delta", "step"), &VoxelRings::move_box);
 	ClassDB::bind_method(D_METHOD("set_planet_face", "face"), &VoxelRings::set_planet_face);
 	ClassDB::bind_method(D_METHOD("get_planet_face"), &VoxelRings::get_planet_face);
 	ClassDB::bind_method(D_METHOD("world_to_grid", "p"), &VoxelRings::world_to_grid_v);
+	ClassDB::bind_method(D_METHOD("grid_to_world", "g"), &VoxelRings::grid_to_world_v);
 	ClassDB::bind_method(D_METHOD("create", "rings", "seed", "threads"), &VoxelRings::create);
 	ClassDB::bind_method(D_METHOD("get_ring_count"), &VoxelRings::get_ring_count);
 	ClassDB::bind_method(D_METHOD("get_voxel_size"), &VoxelRings::get_voxel_size);
@@ -188,6 +190,148 @@ void VoxelRings::to_grid(const Vector3 &p, double out[3]) const {
 		out[0] = out[2] = 4.0 * vox::PLANET_FACE_HALF;
 		out[1] = 1.0e6;
 	}
+}
+
+namespace {
+// Ring 0's voxels as solid / not, sector by sector (cached for one move_box call).
+struct OccCache {
+	const vox::RingSet *set;
+	bool unknown = false;
+	struct Entry {
+		vox::IVec3s s;
+		bool ok;
+		std::unique_ptr<vox::SectorOccupancy> occ;
+	};
+	std::vector<Entry> entries;
+	bool solid(int32_t x, int32_t y, int32_t z) {
+		vox::IVec3s sc;
+		sc[0] = x >> 6;
+		sc[1] = y >> 6;
+		sc[2] = z >> 6;
+		Entry *e = nullptr;
+		for (Entry &c : entries) {
+			if (c.s == sc) {
+				e = &c;
+				break;
+			}
+		}
+		if (!e) {
+			Entry n;
+			n.s = sc;
+			n.occ = std::make_unique<vox::SectorOccupancy>();
+			n.ok = set->sector_occupancy(0, sc, *n.occ);
+			entries.push_back(std::move(n));
+			e = &entries.back();
+		}
+		if (!e->ok) {
+			unknown = true;
+			return true;
+		}
+		return (e->occ->rows[vox::occ_row(y & 63, z & 63)] >> (x & 63)) & 1u;
+	}
+};
+
+// Is any voxel of [lo, hi) (inclusive cell ranges) solid?
+bool any_solid(OccCache &c, const int32_t lo[3], const int32_t hi[3]) {
+	for (int32_t z = lo[2]; z <= hi[2]; ++z) {
+		for (int32_t y = lo[1]; y <= hi[1]; ++y) {
+			for (int32_t x = lo[0]; x <= hi[0]; ++x) {
+				if (c.solid(x, y, z)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+// Move the box (centre p, half h) along `axis` by d; returns how far it went (stopped at a solid voxel).
+double sweep(OccCache &c, double p[3], const double h[3], int axis, double d, bool &hit) {
+	constexpr double EPS = 1e-4;
+	// Overlap is judged on the box shrunk by 3% of a voxel: callers hold positions in float32 world
+	// metres (0.1-0.2 mm at the planet's radius, ~0.005 voxel), so a box resting on a voxel's top comes
+	// back from the round trip a hair inside it, and would be blocked sideways by the ground it stands on.
+	constexpr double SHRINK = 0.03;
+	hit = false;
+	if (d == 0.0) {
+		return 0.0;
+	}
+	int32_t lo[3], hi[3];
+	for (int k = 0; k < 3; ++k) {
+		lo[k] = int32_t(std::floor(p[k] - h[k] + SHRINK));
+		hi[k] = int32_t(std::floor(p[k] + h[k] - SHRINK));
+	}
+	const double lead = d > 0 ? p[axis] + h[axis] : p[axis] - h[axis];
+	const double target = lead + d;
+	if (d > 0) {
+		for (int32_t s = int32_t(std::floor(lead - SHRINK)) + 1; s <= int32_t(std::floor(target)); ++s) {
+			int32_t a[3] = { lo[0], lo[1], lo[2] }, b[3] = { hi[0], hi[1], hi[2] };
+			a[axis] = b[axis] = s;
+			if (any_solid(c, a, b)) {
+				const double moved = std::max(0.0, double(s) - EPS - lead);
+				p[axis] += moved;
+				hit = true;
+				return moved;
+			}
+		}
+	} else {
+		for (int32_t s = int32_t(std::floor(lead + SHRINK)) - 1; s >= int32_t(std::floor(target)); --s) {
+			int32_t a[3] = { lo[0], lo[1], lo[2] }, b[3] = { hi[0], hi[1], hi[2] };
+			a[axis] = b[axis] = s;
+			if (any_solid(c, a, b)) {
+				const double moved = std::min(0.0, double(s + 1) + EPS - lead);
+				p[axis] += moved;
+				hit = true;
+				return moved;
+			}
+		}
+	}
+	p[axis] += d;
+	return d;
+}
+} // namespace
+
+Dictionary VoxelRings::move_box(Vector3 pos, Vector3 half, Vector3 delta, float step) {
+	Dictionary out;
+	if (!set_) {
+		return out;
+	}
+	OccCache c;
+	c.set = set_.get();
+	double p[3] = { pos.x, pos.y, pos.z };
+	const double h[3] = { half.x, half.y, half.z };
+	bool hit_y = false, hit_x = false, hit_z = false;
+	sweep(c, p, h, 1, delta.y, hit_y);
+	const bool grounded = hit_y && delta.y < 0.0;
+	double stepped = 0.0;
+	double q[3] = { p[0], p[1], p[2] };
+	sweep(c, q, h, 0, delta.x, hit_x);
+	sweep(c, q, h, 2, delta.z, hit_z);
+	if ((hit_x || hit_z) && grounded && step > 0.0f) {
+		// A ledge: up by as much as it takes (at most `step`), across, then back down onto it.
+		double r[3] = { p[0], p[1], p[2] };
+		bool up_hit = false, rx = false, rz = false, down_hit = false;
+		const double rose = sweep(c, r, h, 1, double(step), up_hit);
+		sweep(c, r, h, 0, delta.x, rx);
+		sweep(c, r, h, 2, delta.z, rz);
+		sweep(c, r, h, 1, -rose, down_hit);
+		const double gained = std::abs(r[0] - p[0]) + std::abs(r[2] - p[2]);
+		const double plain = std::abs(q[0] - p[0]) + std::abs(q[2] - p[2]);
+		if (gained > plain + 1e-6) {
+			stepped = r[1] - p[1];
+			q[0] = r[0];
+			q[1] = r[1];
+			q[2] = r[2];
+			hit_x = rx;
+			hit_z = rz;
+		}
+	}
+	out["position"] = Vector3(float(q[0]), float(q[1]), float(q[2]));
+	out["hit"] = Vector3i(hit_x ? 1 : 0, hit_y ? 1 : 0, hit_z ? 1 : 0);
+	out["grounded"] = grounded;
+	out["unknown"] = c.unknown;
+	out["stepped"] = stepped;
+	return out;
 }
 
 Vector3 VoxelRings::grid_to_world(double x, double y, double z) const {

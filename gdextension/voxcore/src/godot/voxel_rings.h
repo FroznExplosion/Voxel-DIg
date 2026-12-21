@@ -56,6 +56,7 @@ public:
 	void to_grid(const Vector3 &p, double out[3]) const;
 	Vector3 grid_to_world(double x, double y, double z) const;
 	Vector3 world_to_grid_v(Vector3 p) const;
+	Vector3 grid_to_world_v(Vector3 g) const { return grid_to_world(g.x, g.y, g.z); }
 	void set_ring1_caves(bool on) { ring1_caves_ = on; }
 	bool get_ring1_caves() const { return ring1_caves_; }
 	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 1 : 0); }
@@ -125,6 +126,13 @@ public:
 	// PROBES: level-0 voxels of `sector` that differ between ring 0 and the sector worked out from the
 	// generator and the log (core/far_terrain); -1 when ring 0 does not hold it.
 	int debug_far_mismatch(Vector3i sector) const;
+	// A box moving through ring 0 (Docs/PlanetPlan.md step 4: the planet's walker; any world): `pos`
+	// its centre and `half` its half sizes in level-0 grid units, moved by `delta` (grid units) one axis
+	// at a time (y, then x, then z), stopping at solid voxels. Blocked sideways while on the ground, it
+	// tries again up to `step` units higher (climbing a ledge). Voxels outside ring 0's window count
+	// as solid. Returns {position, hit: Vector3i (1 where an axis was stopped), grounded, unknown
+	// (ring 0 does not hold some of the voxels looked at), stepped (units climbed)}.
+	Dictionary move_box(Vector3 pos, Vector3 half, Vector3 delta, float step);
 	// Probe helper: what ring `ring` should hold at absolute ring-level voxel p: the generator and
 	// every edit op in order, evaluated directly.
 	int expected_voxel(int ring, Vector3i p) const;

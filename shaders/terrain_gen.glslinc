@@ -351,12 +351,14 @@ uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, i
 // face whose grid the rings use) and no caves.
 #include "planet.glslinc"
 
+const int TG_PLANET_OCT_AMP[6] = int[6](2400, 1100, 320, 90, 14, 2);  // terrain_gen.cpp PLANET_OCTAVES
+
 int tg_planet_height(uint seed, ivec3 p, int level) {
 	int64_t h = int64_t(2900);
 	uint salt = 1u;
 	for (int i = 0; i < 6; ++i) {
 		if (TG_OCT_LOG2[i] >= level + 1) {
-			h += (int64_t(tg_noise3(seed, p.x, p.y, p.z, TG_OCT_LOG2[i] + 2, salt) - 32768) * int64_t(TG_OCT_AMP[i])) >> 15;
+			h += (int64_t(tg_noise3(seed, p.x, p.y, p.z, TG_OCT_LOG2[i] + 2, salt) - 32768) * int64_t(TG_PLANET_OCT_AMP[i])) >> 15;
 		}
 		salt++;
 	}

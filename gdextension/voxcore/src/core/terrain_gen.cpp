@@ -305,11 +305,15 @@ int32_t TerrainGen::height(int32_t x, int32_t z, int level) const {
 // sea), lower mountains (a 2 km planet). Mirrored in shaders/planet.glslinc tg_planet_height.
 constexpr int32_t PLANET_BASE_HEIGHT = 2900;   // 145 m: the sea at 180 m covers about half
 constexpr int32_t PLANET_MOUNTAIN_AMP = 4000;  // up to +200 m
+// The flat world's octaves with the two finest calmer: 3D value noise on the sphere is steeper than the
+// 2D noise along a row (up to ~sqrt(3)), and with 22 and 5 neighbouring columns differed by 2 voxels
+// all over gentle ground (cliff rock speckled on the grass).
+constexpr Octave PLANET_OCTAVES[] = { { 14, 2400 }, { 12, 1100 }, { 10, 320 }, { 8, 90 }, { 6, 14 }, { 4, 2 } };
 
 int32_t TerrainGen::planet_height(const int32_t p[3], int level) const {
 	int64_t h = PLANET_BASE_HEIGHT;
 	uint32_t salt = 1;
-	for (const Octave &o : OCTAVES) {
+	for (const Octave &o : PLANET_OCTAVES) {
 		if (o.cell_log2 >= level + 1) {
 			h += (int64_t(value_noise3(seed_, p[0], p[1], p[2], o.cell_log2 + PLANET_NOISE_SHIFT, salt) - 32768) * o.amp) >> 15;
 		}

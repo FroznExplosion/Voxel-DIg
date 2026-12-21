@@ -15,6 +15,7 @@ extends Camera3D
 
 var planet: VoxelPlanet
 var scripted := false  ## a pass moves the camera; input is ignored
+var move_enabled := true  ## false: something else (the walker) moves it; look stays
 var speed_scale := 1.0
 var _heading := Vector3.FORWARD  ## level, in the tangent plane at the camera
 var _pitch := 0.0
@@ -74,7 +75,8 @@ func _process(delta: float) -> void:
 	var up := global_position.normalized()
 	var ground := planet.surface_radius(up)
 	altitude = global_position.length() - maxf(ground, planet.get_radius())
-	if scripted:
+	if scripted or not move_enabled:
+		speed = 0.0
 		_apply()
 		return
 	var fwd := -global_transform.basis.z

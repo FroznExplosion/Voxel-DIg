@@ -1,0 +1,115 @@
+class_name PlanetWalker
+extends Node
+
+## Walking on the planet (Docs/PlanetPlan.md step 4). Gravity pulls toward the centre; the body is a box
+## 0.6 m wide and 1.8 m tall moved through ring 0's voxels in the rings' grid (VoxelRings.move_box),
+## where "down" is simply -y: each frame's move is worked out in metres in the world, turned into grid
+## units through the face's grid (so its cells' 3.6..5.4 cm widths are accounted for), and the box is
+## stopped by solid voxels and climbs ledges up to STEP. The camera (PlanetCamera, look only) sits at
+## eye height. WASD: walk, Shift: run, Space: jump.
+
+const EYE := 1.62
+const HALF_WIDTH := 0.3
+const HEIGHT := 1.8
+const WALK := 4.5
+const RUN := 10.0
+const JUMP := 5.2
+const GRAVITY := 9.8
+const STEP := 0.55  ## metres climbed without a jump (5 cm voxel slopes are stairs)
+const ACCEL := 14.0  ## m/s^2 toward the wanted speed on the ground
+const AIR_ACCEL := 3.0
+
+var scene: PlanetScene
+var feet := Vector3.ZERO  ## the bottom centre of the body (world metres)
+var velocity := Vector3.ZERO  ## world m/s
+var grounded := false
+var waiting := false  ## ring 0 does not hold the ground here yet: the body waits
+var active := false
+## Frames counted (for passes): waiting for the ground, stopped sideways, climbed a ledge.
+var frames_waiting := 0
+var frames_blocked := 0
+var frames_stepped := 0
+var scripted_wish := Vector3.ZERO  ## a pass walks: a world direction (made tangent), used while the camera is scripted
+
+
+func place(at: Vector3) -> void:
+	feet = at
+	velocity = Vector3.ZERO
+	grounded = false
+	active = true
+	_put_camera()
+
+
+func _put_camera() -> void:
+	scene.camera.global_position = feet + feet.normalized() * EYE
+
+
+func _physics_process(delta: float) -> void:
+	if not active or scene.world == null:
+		return
+	var cam := scene.camera
+	var up := feet.normalized()
+	var fwd := -cam.global_transform.basis.z
+	fwd = (fwd - up * fwd.dot(up)).normalized()
+	var right := fwd.cross(up).normalized()
+	var wish := Vector3.ZERO
+	if cam.scripted and scripted_wish != Vector3.ZERO:
+		wish = (scripted_wish - up * scripted_wish.dot(up)).normalized()
+	if not cam.scripted:
+		if Input.is_key_pressed(KEY_W):
+			wish += fwd
+		if Input.is_key_pressed(KEY_S):
+			wish -= fwd
+		if Input.is_key_pressed(KEY_D):
+			wish += right
+		if Input.is_key_pressed(KEY_A):
+			wish -= right
+	var speed := RUN if Input.is_key_pressed(KEY_SHIFT) else WALK
+	wish = wish.normalized() * speed if wish != Vector3.ZERO else Vector3.ZERO
+	var v_up := velocity.dot(up)
+	var v_tan := velocity - up * v_up
+	v_tan = v_tan.move_toward(wish, (ACCEL if grounded else AIR_ACCEL) * delta)
+	if grounded and Input.is_key_pressed(KEY_SPACE) and not cam.scripted:
+		v_up = JUMP
+		grounded = false
+	v_up -= GRAVITY * delta
+	velocity = v_tan + up * v_up
+	var move := velocity * delta
+
+	# The move in the rings' grid: the body's centre and where the move would take it.
+	var world := scene.world
+	var centre := feet + up * (HEIGHT * 0.5)
+	var g0 := world.world_to_grid(centre)
+	var g1 := world.world_to_grid(centre + move)
+	var w0 := world.grid_to_world(g0)
+	var m_a := (world.grid_to_world(g0 + Vector3(1, 0, 0)) - w0).length()
+	var m_b := (world.grid_to_world(g0 + Vector3(0, 0, 1)) - w0).length()
+	var vs := 0.05
+	var half := Vector3(HALF_WIDTH / m_a, HEIGHT * 0.5 / vs, HALF_WIDTH / m_b)
+	var r: Dictionary = world.move_box(g0, half, g1 - g0, STEP / vs)
+	if r.is_empty() or bool(r.unknown):
+		# The ground here is not built yet (ring 0 rebuilt, or just arrived): hold still.
+		waiting = true
+		frames_waiting += 1
+		velocity = Vector3.ZERO
+		_put_camera()
+		return
+	waiting = false
+	var c := world.grid_to_world(r.position)
+	var new_up := c.normalized()
+	feet = c - new_up * (HEIGHT * 0.5)
+	var hit: Vector3i = r.hit
+	grounded = bool(r.grounded)
+	if float(r.stepped) > 0.0:
+		frames_stepped += 1
+	if hit.y == 1:
+		var vu := velocity.dot(new_up)
+		velocity -= new_up * vu  # landed, or bumped a ceiling
+	if hit.x == 1 or hit.z == 1:
+		frames_blocked += 1
+		# Stopped sideways: keep only what the box actually did.
+		var done := (c - centre) - new_up * (c - centre).dot(new_up)
+		var tangent := velocity - new_up * velocity.dot(new_up)
+		if delta > 0.0 and tangent.length() > 0.0:
+			velocity = new_up * velocity.dot(new_up) + done / delta
+	_put_camera()

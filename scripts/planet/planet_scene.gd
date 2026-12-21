@@ -5,7 +5,10 @@ extends Node3D
 ## Afar, its height map traced by the renderer's planet pass, the sea and the atmosphere (the sky shader
 ## past it). Near the ground, 5 cm voxels: the LOD rings on the grid of the cube face under the camera
 ## (its home face), drawn by the curved march; past a margin beyond that face's edge the rings are
-## built again on the next face. The camera starts in orbit; fly down to the ground.
+## built again on the next face. The camera starts in orbit; fly down to the ground. V: walk on the
+## ground under the camera (PlanetWalker) or fly again; with the mouse captured the left button digs and
+## the right builds (PlanetTool; Ctrl + wheel: size). Edits are lost when the rings are built anew (a
+## jump, or a new home face): PlanetPlan step 5.
 ##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
@@ -39,6 +42,8 @@ var home_face := -1
 var face_switches := 0
 var _built_ms := 0.0  ## when the current rings were created
 var _last_cam := Vector3.ZERO
+var walker: PlanetWalker
+var tool: PlanetTool
 var _hud: Label
 var _hud_accum := 0.0
 
@@ -68,6 +73,15 @@ func _ready() -> void:
 	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
 	camera.look_from(from, Vector3.ZERO)
 	_build_rings(planet.face_of(camera.global_position))
+
+	walker = PlanetWalker.new()
+	walker.name = "Walker"
+	walker.scene = self
+	add_child(walker)
+	tool = PlanetTool.new()
+	tool.name = "Tool"
+	tool.scene = self
+	add_child(tool)
 
 	var hud_layer := CanvasLayer.new()
 	hud_layer.layer = 90
@@ -109,6 +123,22 @@ func _check_face() -> void:
 			_build_rings(f)
 
 
+## Walk (true) on the ground under the camera, or fly (false) from where the walker is.
+func set_walking(on: bool) -> void:
+	if on:
+		var d := camera.global_position.normalized()
+		walker.place(d * (planet.surface_radius(d) + 0.02))
+		camera.move_enabled = false
+	else:
+		walker.active = false
+		camera.move_enabled = true
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V and not camera.scripted:
+		set_walking(not walker.active)
+
+
 func is_settled() -> bool:
 	return world != null and world.is_settled()
 
@@ -128,6 +158,7 @@ func _process(delta: float) -> void:
 	_hud.visible = not TestWindow.hands_off
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %.0f m/s, face %d (rings on %d%s)\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU" % [
-			camera.altitude, p.length(), camera.speed, planet.face_of(p), home_face, "" if world.is_settled() else ", building",
+	var mode := "walking%s" % (" (waiting for the ground)" if walker.waiting else "") if walker.active else "flying %.0f m/s" % camera.speed
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, face %d (rings on %d%s), dig size %.2f m\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU" % [
+			camera.altitude, p.length(), mode, planet.face_of(p), home_face, "" if world.is_settled() else ", building", PlanetTool.SIZES[tool.size_index],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]
