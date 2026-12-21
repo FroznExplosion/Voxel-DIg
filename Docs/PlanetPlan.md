@@ -181,3 +181,37 @@ exact); the far pass's tile maxima unused. (Crossing a face and the march's cost
   land seam. `--planet-shots` 7/7. Flat-world probes after the renderer changes: gen 18, ring 16,
   edit 14, far 10, island 6, gpu_gen 8, gpu_ring 49, all passing.
 - GPU memory: the second renderer's pools stay allocated (~300 MB) for the session.
+
+## 9. Leaks in the curved march; the seams shown (2026-12-21)
+
+Seen close to the ground (reported with screenshots): light dashes along voxel edges, long thin lines
+through the view, once a terrain-coloured streak in the sky. `--planet-closeups` (tools/shots/
+planet_closeups.gd: 0.4 m over the ground at seams, `--seam=N`, `--nudge=m`, `--debug=view`,
+`--topdown`, `--passview`) reproduces them. Three causes, all in shaders/voxel_planet_march.glsl:
+
+- **The next cell from the world position.** Leaving a box of many cells, the cell was found from the
+  ray's world point, 2 km from the centre in float32: ~0.002 voxel off sideways, so up to ~10 cm early
+  or late along a ray that crosses a plane at a shallow angle, in disagreement with the crossings.
+  Now `cell_at_t` works each axis out from the camera's own grid position: a as x(t) - x_cam =
+  t k / (oN + t dN) and the atan difference formula, y as (2 t o.d + t^2) / (|p| + |o|). Cheaper too
+  (no world point, no length).
+- **Ties.** Where the ray passes along an edge two sides tie; the second, worked out a hair behind the
+  ray, was skipped and the ray went on in the wrong cell (the dashes). A side the ray moves towards,
+  within 2 mm + 1e-4 t behind, is now left at once; for the spheres only the way the ray goes at t
+  (outer while going up, inner while going down), else a grazing ray stepped down and up to the step
+  cap. Not further behind: a ray whose way along a slows to nothing before the next plane never meets
+  it, and its "crossing" is behind the camera (that was the streak in the sky).
+- **Never back.** The recomputed cell of a box's exit is never behind the current cell along a or b
+  (one way along a ray) or y (the way it goes at t): a hair behind, the cell went back, its side was
+  again a hair behind and left at once, back and forth to the step cap.
+- The denominator of the plane crossing is k + (x_cam - x_A) dN, k worked out once a ray (taken
+  directly, two numbers ~0.7 apart by ~1e-5 for rays near the camera's own plane).
+
+What is not a bug: the long straight lines of terrain on even slopes are the one-voxel terraces along
+the contours, seen edge-on (top-down views at an edge and at mid-face look alike). Steps a ray and the
+march's cost are unchanged (A/B under the same load: ground 2.66-2.69 vs 2.68-2.75 ms; that run's GPU
+was ~2.3x slower than in section 8 for every pass, the unchanged planet pass included). Max steps a ray
+back to 174-255 (the cap, 512, was reached while the tie rule allowed both ways). `--planet-shots` 7/7.
+
+**G** shows the seams (debug view 7): voxels past the home face's edge tinted orange, the first row past
+it white. Seamless otherwise: T lands next to a seam you cannot see.

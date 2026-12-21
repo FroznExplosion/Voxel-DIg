@@ -7,11 +7,15 @@ extends Node3D
 ## past it). Near the ground, 5 cm voxels: the LOD rings on the grid of the cube face under the camera
 ## (its home face), drawn by the curved march. Over the home face's edge, rings on the next face are
 ## built out of sight by a second renderer (hidden) while the home face's go on being drawn (its grid
-## reaches past the edge); past a margin, once they are ready, the two swap. The camera starts in orbit; fly down to the ground. V: walk on the
-## ground under the camera (PlanetWalker) or fly again; with the mouse captured the left button digs and
-## the right builds (PlanetTool; Ctrl + wheel: size). T (Shift + T: back) jumps to the next seam between
-## the cube's faces: the 12 edges, then the 8 corners where three faces meet. Edits are kept here in world metres and played
-## into every new set of rings (a jump, or a new home face), mapped through that face's grid.
+## reaches past the edge); past a margin, once they are ready, the two swap.
+##
+## The camera starts in orbit; fly down to the ground (no collision). V: walk on the ground under the
+## camera (PlanetWalker) or fly again; with the mouse captured the left button digs and the right
+## builds (PlanetTool; Ctrl + wheel: size). T (Shift + T: back) jumps to the next seam between the
+## cube's faces: the 12 edges, then the 8 corners where three faces meet. G shows the seams: voxels
+## past the home face's edge tinted orange, the first row past it white (the march's debug view 7).
+## Edits are kept here in world metres and played into every new set of rings (a jump, or a new home
+## face), mapped through that face's grid.
 ##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
@@ -77,6 +81,7 @@ var tool: PlanetTool
 var _hud: Label
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
+var show_seams := false  ## G: the seams drawn (debug view 7)
 var _hud_accum := 0.0
 
 
@@ -134,6 +139,10 @@ func _ready() -> void:
 	_hud.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_hud.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 10)
 	hud_layer.add_child(_hud)
+	if "--planet-closeups" in OS.get_cmdline_user_args():
+		var close_node: Node = load("res://tools/shots/planet_closeups.gd").new()
+		close_node.set("scene", self)
+		add_child(close_node)
 	if "--planet-shots" in OS.get_cmdline_user_args():
 		var pass_node: Node = load("res://tools/shots/planet_pass.gd").new()
 		pass_node.set("scene", self)
@@ -240,6 +249,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			set_walking(not walker.active)
 		elif event.keycode == KEY_T:
 			go_to_seam(seam_index + (-1 if event.shift_pressed else 1))
+		elif event.keycode == KEY_G:
+			show_seams = not show_seams
+			for r in renderers:
+				r.set_debug_view(7 if show_seams else 0)
 
 
 const FACE_NAMES := ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]
@@ -325,5 +338,5 @@ func _process(delta: float) -> void:
 	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, face %d (rings on %d%s%s), dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU" % [
 			camera.altitude, p.length(), mode, planet.face_of(p), home_face, "" if world.is_settled() else ", building",
 			"" if pending == null else ", face %d %s" % [pending_face, "ready" if _pending_settled > 0 else "building out of sight"], PlanetTool.SIZES[tool.size_index],
-			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
+			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back, G %s)" % [seam_index + 1, seams.size(), seams[seam_index][2], "hides the seams" if show_seams else "shows the seams"],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]
