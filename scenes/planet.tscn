@@ -1,0 +1,35 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/planet/planet_scene.gd" id="1_scene"]
+[ext_resource type="Script" path="res://scripts/planet/planet_camera.gd" id="2_cam"]
+[ext_resource type="Shader" path="res://shaders/planet_sky.gdshader" id="3_sky"]
+
+[sub_resource type="ShaderMaterial" id="SkyMat"]
+shader = ExtResource("3_sky")
+
+[sub_resource type="Sky" id="Sky"]
+sky_material = SubResource("SkyMat")
+process_mode = 3
+
+[sub_resource type="Environment" id="Env"]
+background_mode = 2
+sky = SubResource("Sky")
+ambient_light_source = 2
+ambient_light_color = Color(0.3, 0.33, 0.4, 1)
+reflected_light_source = 1
+tonemap_mode = 4
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_scene")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Env")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+light_color = Color(1, 0.96, 0.88, 1)
+light_energy = 1.1
+
+[node name="Camera" type="Camera3D" parent="."]
+fov = 70.0
+far = 60000.0
+script = ExtResource("2_cam")

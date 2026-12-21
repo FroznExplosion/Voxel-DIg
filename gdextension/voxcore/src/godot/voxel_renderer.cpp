@@ -183,6 +183,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_physics"), &VoxelRenderer::get_physics);
 	ClassDB::bind_method(D_METHOD("set_water", "water"), &VoxelRenderer::set_water);
 	ClassDB::bind_method(D_METHOD("get_water"), &VoxelRenderer::get_water);
+	ClassDB::bind_method(D_METHOD("set_planet", "planet"), &VoxelRenderer::set_planet);
+	ClassDB::bind_method(D_METHOD("get_planet"), &VoxelRenderer::get_planet);
 	ClassDB::bind_method(D_METHOD("set_step_cap", "steps"), &VoxelRenderer::set_step_cap);
 	ClassDB::bind_method(D_METHOD("get_step_cap"), &VoxelRenderer::get_step_cap);
 	ClassDB::bind_method(D_METHOD("set_debug_view", "view"), &VoxelRenderer::set_debug_view);
@@ -219,11 +221,16 @@ void VoxelRenderer::_notification(int p_what) {
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
 				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
-				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_ }) {
+				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_ }) {
 		rids.push_back(r);
 	}
 	for (const RID &b : bufs_) {
 		rids.push_back(b);
+	}
+	for (const auto &[face, v] : gen_planet_) {
+		for (const RID &r : { v.passes_pipeline, v.passes_shader, v.sectors_pipeline, v.sectors_shader, v.bricks_pipeline, v.bricks_shader }) {
+			rids.push_back(r);
+		}
 	}
 	for (const auto &[key, v] : variants_) {
 		rids.push_back(v.pipeline);
@@ -275,6 +282,16 @@ Ref<VoxelWater> VoxelRenderer::get_water() const {
 	return water_;
 }
 
+void VoxelRenderer::set_planet(const Ref<VoxelPlanet> &p) {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	planet_ = p;
+}
+
+Ref<VoxelPlanet> VoxelRenderer::get_planet() const {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	return planet_;
+}
+
 void VoxelRenderer::set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground) {
 	std::lock_guard<std::mutex> lock(settings_mutex_);
 	sun_dir_ = sun_dir.normalized();
@@ -294,6 +311,8 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["objects_skipped"] = int64_t(objects_skipped_);
 	d["objects_pool_uints"] = int64_t(pool_used_);
 	d["water_gpu_ms"] = water_gpu_ms_;
+	d["planet_gpu_ms"] = planet_gpu_ms_;
+	d["planet_pipeline"] = planet_pipeline_.is_valid();
 	d["water_slots"] = int64_t(water_slots_);
 	d["water_far_tiles"] = int64_t(water_far_tiles_);
 	d["water_dist_entries"] = int64_t(water_dist_entries_);
@@ -463,6 +482,14 @@ bool VoxelRenderer::ensure_init() {
 		water_far_buf_ = rd_->storage_buffer_create(vox::WATER_FAR_UINTS * 4u);
 		rd_->buffer_clear(water_far_buf_, 0, vox::WATER_FAR_UINTS * 4u);
 	}
+	planet_march_shader_ = compile("res://shaders/voxel_planet_march.glsl", "VoxelPlanetMarch");
+	if (planet_march_shader_.is_valid()) {
+		planet_march_pipeline_ = rd_->compute_pipeline_create(planet_march_shader_);
+	}
+	planet_shader_ = compile("res://shaders/voxel_planet.glsl", "VoxelPlanet");
+	if (planet_shader_.is_valid()) {
+		planet_pipeline_ = rd_->compute_pipeline_create(planet_shader_);
+	}
 	sample_shader_ = compile("res://shaders/voxel_sample.glsl", "VoxelSample");
 	if (sample_shader_.is_valid()) {
 		sample_pipeline_ = rd_->compute_pipeline_create(sample_shader_);
@@ -532,6 +559,7 @@ void VoxelRenderer::sync_world() {
 	if (rg.is_valid()) {
 		gen_seed_ = uint32_t(rg->get_seed());
 		gen_cave_level_ = rg->get_cave_max_level();
+		gen_planet_face_ = rg->get_planet_face();
 		if (gen_cost_sectors_ > 0) {
 			rg->report_gen_cost(gen_cost_ms_, gen_cost_sectors_);
 			gen_cost_sectors_ = 0;
@@ -685,7 +713,35 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 			bri_pipeline = gen_bricks0_pipeline_;
 		}
 	}
-	sets(gen_passes_shader_, pa0, pa1);
+	RID pas_shader = gen_passes_shader_, pas_pipeline = gen_passes_pipeline_;
+	if (gen_planet_face_ >= 0) {
+		// The planet (Docs/PlanetPlan.md section 5): the passes compiled for the rings' face, no caves.
+		auto it = gen_planet_.find(gen_planet_face_);
+		if (it == gen_planet_.end()) {
+			const String def = vformat("#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET_FACE %d\n", gen_planet_face_);
+			GenVariant v;
+			v.passes_shader = compile("res://shaders/gen_passes.glsl", vformat("VoxelGenPassesP%d", gen_planet_face_), def);
+			v.sectors_shader = compile("res://shaders/gen_sectors.glsl", vformat("VoxelGenSectorsP%d", gen_planet_face_), def);
+			v.bricks_shader = compile("res://shaders/gen_bricks.glsl", vformat("VoxelGenBricksP%d", gen_planet_face_), def);
+			if (v.passes_shader.is_valid() && v.sectors_shader.is_valid() && v.bricks_shader.is_valid()) {
+				v.passes_pipeline = rd_->compute_pipeline_create(v.passes_shader);
+				v.sectors_pipeline = rd_->compute_pipeline_create(v.sectors_shader);
+				v.bricks_pipeline = rd_->compute_pipeline_create(v.bricks_shader);
+			}
+			it = gen_planet_.emplace(gen_planet_face_, v).first;
+		}
+		const GenVariant &v = it->second;
+		if (!v.passes_pipeline.is_valid() || !v.sectors_pipeline.is_valid() || !v.bricks_pipeline.is_valid()) {
+			return;  // never the flat world's terrain on the planet
+		}
+		pas_shader = v.passes_shader;
+		pas_pipeline = v.passes_pipeline;
+		sec_shader = v.sectors_shader;
+		sec_pipeline = v.sectors_pipeline;
+		bri_shader = v.bricks_shader;
+		bri_pipeline = v.bricks_pipeline;
+	}
+	sets(pas_shader, pa0, pa1);
 	sets(gen_bricks_ ? bri_shader : sec_shader, se0, se1);
 	// One compute list per pass: the render graph orders them by the buffers they share.
 	auto dispatch = [&](const RID &pipeline, const RID &set0, const RID &set1, uint32_t mode, uint32_t groups, int pass) {
@@ -710,8 +766,8 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	if (gather_stats_) {
 		rd_->capture_timestamp("VoxelGen p5");  // the job upload and uniform sets: pass 5
 	}
-	dispatch(gen_passes_pipeline_, pa0, pa1, 0, c.n_col * 16, 0);           // column heights
-	dispatch(gen_passes_pipeline_, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
+	dispatch(pas_pipeline, pa0, pa1, 0, c.n_col * 16, 0);           // column heights
+	dispatch(pas_pipeline, pa0, pa1, 1, (c.n_sec + 255) / 256, 1);  // free old pages
 	// Per-brick sector pass (shaders/gen_bricks.glsl): measure every brick, allocate per sector,
 	// write every stored brick. One workgroup per brick instead of a sector walking its 64.
 	if (gen_bricks_) {
@@ -721,8 +777,8 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	} else {
 		dispatch(sec_pipeline, se0, se1, 0, c.n_sec, 2);      // generate + encode, per sector
 	}
-	dispatch(gen_passes_pipeline_, pa0, pa1, 2, 1, 3);                       // settle the stacks
-	dispatch(gen_passes_pipeline_, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
+	dispatch(pas_pipeline, pa0, pa1, 2, 1, 3);                       // settle the stacks
+	dispatch(pas_pipeline, pa0, pa1, 3, vox::MAX_RINGS, 4);          // height pyramids
 }
 
 void VoxelRenderer::on_gen_stats(const PackedByteArray &data) {
@@ -806,7 +862,7 @@ void VoxelRenderer::on_samples(const PackedByteArray &data) {
 
 void VoxelRenderer::read_timestamps() {
 	const uint32_t n = rd_->get_captured_timestamps_count();
-	uint64_t t_begin = 0, t_march = 0, t_obj = 0, t_water = 0, t_comp = 0, g_begin = 0, g_end = 0;
+	uint64_t t_begin = 0, t_march = 0, t_obj = 0, t_water = 0, t_comp = 0, g_begin = 0, g_end = 0, p_begin = 0, p_end = 0;
 	int64_t g_sectors = 0;
 	double pass_ms[8] = {};
 	uint64_t prev = 0;
@@ -834,6 +890,10 @@ void VoxelRenderer::read_timestamps() {
 			t_begin = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelMarch end") {
 			t_march = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == "VoxelPlanet begin") {
+			p_begin = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == "VoxelPlanet end") {
+			p_end = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelObjects end") {
 			t_obj = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelWater end") {
@@ -851,9 +911,26 @@ void VoxelRenderer::read_timestamps() {
 			gen_pass_ms_[k] = pass_ms[k];
 		}
 	}
+	// The planet pass (between the march and the objects, or alone): its own time; the passes after it
+	// are timed from its end.
+	const double planet_ms = (p_begin && p_end >= p_begin) ? double(p_end - p_begin) / 1.0e6 : 0.0;
+	if (p_begin && p_end >= p_begin) {
+		std::lock_guard<std::mutex> lock(stats_mutex_);
+		planet_gpu_ms_ = planet_ms;
+		if (!t_begin) {
+			march_gpu_ms_ = 0.0;
+			if (t_comp >= p_end) {
+				composite_gpu_ms_ = double(t_comp - p_end) / 1.0e6;
+			}
+		}
+	}
+	const uint64_t t_march_only = t_march;
+	if (p_end && t_march && p_end > t_march) {
+		t_march = p_end;
+	}
 	if (t_begin && t_march >= t_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
-		march_gpu_ms_ = double(t_march - t_begin) / 1.0e6;  // nanoseconds
+		march_gpu_ms_ = double(t_march_only - t_begin) / 1.0e6;  // nanoseconds
 		const uint64_t t_before_water = t_obj >= t_march ? t_obj : t_march;
 		water_gpu_ms_ = t_water >= t_before_water ? double(t_water - t_before_water) / 1.0e6 : 0.0;
 		const uint64_t t_before_comp = t_water >= t_before_water ? t_water : t_before_water;
@@ -899,6 +976,31 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	}
 	read_timestamps();
 	sync_world();
+	{
+		// The planet alone (no rings, no world): its pass draws every pixel.
+		bool planet_only = false;
+		float sun_dir[4], sun_color[4], sky_color[4], ground_color[4];
+		{
+			std::lock_guard<std::mutex> lock(settings_mutex_);
+			planet_only = planet_.is_valid() && world_.is_null() && rings_.is_null();
+			const float l[4][4] = { { sun_dir_.x, sun_dir_.y, sun_dir_.z, 0 }, { sun_color_.r, sun_color_.g, sun_color_.b, 0 },
+				{ sky_color_.r, sky_color_.g, sky_color_.b, 0 }, { ground_color_.r, ground_color_.g, ground_color_.b, 0 } };
+			std::memcpy(sun_dir, l[0], 16);
+			std::memcpy(sun_color, l[1], 16);
+			std::memcpy(sky_color, l[2], 16);
+			std::memcpy(ground_color, l[3], 16);
+		}
+		if (planet_only) {
+			ensure_images(size);
+			run_planet(sd, size, false, sun_dir, sun_color, sky_color, ground_color);
+			const bool vel = run_composite(rb);
+			std::lock_guard<std::mutex> lock(stats_mutex_);
+			callback_cpu_ms_ = ms_since(t0);
+			internal_size_ = size;
+			status_ = vel ? "ok (planet)" : "ok (planet, no velocity buffer)";
+			return;
+		}
+	}
 	if (!bufs_[0].is_valid()) {
 		return;
 	}
@@ -947,7 +1049,10 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		RingsPush rp{};
 		const double vs = rg->get_voxel_size();
 		const Vector3 cam = sd->get_cam_transform().origin;
-		const double c[3] = { double(cam.x) / vs, double(cam.y) / vs, double(cam.z) / vs };
+		// The camera in the rings' grid (on a planet: the face's grid, core/planet.h).
+		double c[3];
+		rg->to_grid(cam, c);
+		const int planet_face = rg->get_planet_face();
 		for (int a = 0; a < 3; ++a) {
 			rp.cam[a] = int32_t(std::floor(c[a]));
 			rp.cam_frac[a] = float(c[a] - std::floor(c[a]));
@@ -967,9 +1072,17 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		rp.frame = frame_++;
 		rp.flags = uint32_t(int(march_flags_));
 		push.resize(sizeof(RingsPush));
-		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
 		shader = rings_shader_;
 		pipeline = rings_pipeline_;
+		if (planet_face >= 0) {
+			if (!planet_march_pipeline_.is_valid()) {
+				return;
+			}
+			rp.flags = (rp.flags & 0xFFu) | (uint32_t(planet_face) << 8);
+			shader = planet_march_shader_;
+			pipeline = planet_march_pipeline_;
+		}
+		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
 		nbufs = vox::BUF_COUNT;
 	}
 	if (!rings_mode) {
@@ -1039,6 +1152,10 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		rd_->buffer_get_data_async(stats_buf_, callable_mp_static(&async_stats).bind(int64_t(get_instance_id())), 0, 32);
 	}
 
+	// The planet past the voxels, the sea over them, the haze.
+	if (rings_mode) {
+		run_planet(sd, size, true, pc.sun_dir, pc.sun_color, pc.sky_color, pc.ground_color);
+	}
 	// Voxel bodies over the march's output (rings mode only).
 	if (rings_mode) {
 		const uint32_t drawn = run_objects(sd, push, size);
@@ -1050,6 +1167,15 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		}
 	}
 
+	const bool velocity_ok = run_composite(rb);
+
+	std::lock_guard<std::mutex> lock(stats_mutex_);
+	callback_cpu_ms_ = ms_since(t0);
+	internal_size_ = size;
+	status_ = velocity_ok ? "ok" : "ok (no velocity buffer)";
+}
+
+bool VoxelRenderer::run_composite(const Ref<RenderSceneBuffersRD> &rb) {
 	// Composite into Godot's own framebuffer: colour, velocity, depth.
 	const RID color = rb->get_color_texture();
 	const RID depth = rb->get_depth_texture();
@@ -1099,10 +1225,67 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		rd_->capture_timestamp("VoxelComposite end");
 	}
 
-	std::lock_guard<std::mutex> lock(stats_mutex_);
-	callback_cpu_ms_ = ms_since(t0);
-	internal_size_ = size;
-	status_ = velocity.is_valid() ? "ok" : "ok (no velocity buffer)";
+	return velocity.is_valid();
+}
+
+bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4]) {
+	Ref<VoxelPlanet> planet;
+	{
+		std::lock_guard<std::mutex> lock(settings_mutex_);
+		planet = planet_;
+	}
+	if (planet.is_null() || !planet_pipeline_.is_valid() || planet->get_map_size() <= 0) {
+		return false;
+	}
+	if (!planet_map_buf_.is_valid() || planet_map_version_ != planet->map_version()) {
+		if (planet_map_buf_.is_valid()) {
+			rd_->free_rid(planet_map_buf_);
+		}
+		const std::vector<uint32_t> &m = planet->map_data();
+		PackedByteArray b;
+		b.resize(int64_t(m.size() * 4));
+		std::memcpy(b.ptrw(), m.data(), m.size() * 4);
+		planet_map_buf_ = rd_->storage_buffer_create(uint32_t(b.size()), b);
+		planet_map_version_ = planet->map_version();
+	}
+	struct PlanetPush {
+		float sun_dir[4], sun_color[4], sky_color[4], ground_color[4];
+		int32_t size[2];
+		uint32_t frame, debug;
+	} pp{};
+	static_assert(sizeof(PlanetPush) == 80, "push constant layout");
+	std::memcpy(pp.sun_dir, sun_dir, 16);
+	std::memcpy(pp.sun_color, sun_color, 16);
+	std::memcpy(pp.sky_color, sky_color, 16);
+	std::memcpy(pp.ground_color, ground_color, 16);
+	pp.sun_dir[3] = VoxelWater::pass_time();
+	pp.sun_color[3] = keep_voxels ? 1.0f : 0.0f;
+	pp.sky_color[3] = float(planet->get_map_size());
+	pp.ground_color[3] = planet->get_radius() + planet->get_max_height();
+	pp.size[0] = size.x;
+	pp.size[1] = size.y;
+	pp.frame = frame_;
+	pp.debug = uint32_t(int(debug_view_));
+	PackedByteArray push;
+	push.resize(sizeof(PlanetPush));
+	std::memcpy(push.ptrw(), &pp, sizeof(PlanetPush));
+	TypedArray<Ref<RDUniform>> u;
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 2, img_depth_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 3, img_normal_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, planet_map_buf_));
+	const RID set0 = UniformSetCacheRD::get_cache(planet_shader_, 0, u);
+	rd_->capture_timestamp("VoxelPlanet begin");
+	const int64_t cl = rd_->compute_list_begin();
+	rd_->compute_list_bind_compute_pipeline(cl, planet_pipeline_);
+	rd_->compute_list_bind_uniform_set(cl, set0, 0);
+	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
+	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
+	rd_->compute_list_end();
+	rd_->capture_timestamp("VoxelPlanet end");
+	return true;
 }
 
 // The water pass (Docs/WaterPlan.md step 2): the water's packed tile uploads (buffer_update: uploads,

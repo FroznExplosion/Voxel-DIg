@@ -1,0 +1,81 @@
+shader_type sky;
+
+// The sky around the planet (Docs/PlanetPlan.md section 4): the atmosphere is a shell over the sea's
+// sphere, density exp(-h / atm_h) up to atm_top, light scattered with Rayleigh-like colours. The same
+// model as shaders/voxel_planet.glsl (its haze on the ground and the sea): change both together. Past
+// the atmosphere, space: black, the sun's disc and stars. The planet itself is drawn by the planet
+// pass, so here a ray stops where it meets the sea's sphere.
+
+uniform vec3 sun_dir = vec3(0.4, 0.8, 0.3);
+uniform vec3 sun_color : source_color = vec3(1.0, 0.96, 0.9);
+uniform float planet_radius = 2000.0;
+uniform float atm_top = 600.0;
+uniform float atm_h = 140.0;
+
+const vec3 BETA = vec3(1.1e-4, 2.6e-4, 6.2e-4);
+
+vec2 sphere(vec3 o, vec3 d, float r) {
+	float b = dot(o, d);
+	float c = dot(o, o) - r * r;
+	float disc = b * b - c;
+	if (disc < 0.0) {
+		return vec2(-1.0);
+	}
+	float s = sqrt(disc);
+	return vec2(-b - s, -b + s);
+}
+
+vec3 sun_transmit(vec3 p, vec3 sun) {
+	vec3 up = normalize(p);
+	float mu = dot(up, sun);
+	float h = max(length(p) - planet_radius, 0.0);
+	float depth = exp(-h / atm_h) * atm_h / max(mu + 0.15, 0.02);
+	float shadow = smoothstep(-0.12, 0.02, mu);
+	return exp(-BETA * depth) * shadow;
+}
+
+float hash(vec3 p) {
+	p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+	p *= 17.0;
+	return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+
+void sky() {
+	vec3 o = POSITION;
+	vec3 d = normalize(EYEDIR);
+	vec3 sun = normalize(sun_dir);
+	vec3 ins = vec3(0.0);
+	vec3 tr = vec3(1.0);
+	vec2 g = sphere(o, d, planet_radius);
+	bool blocked = g.x > 0.0;
+	vec2 a = sphere(o, d, planet_radius + atm_top);
+	if (a.y > 0.0) {
+		float t0 = max(a.x, 0.0);
+		float t1 = blocked ? g.x : a.y;
+		if (t1 > t0) {
+			const int N = 16;
+			float dt = (t1 - t0) / float(N);
+			float mu = dot(d, sun);
+			float phase = 0.0596831 * (1.0 + mu * mu);
+			for (int i = 0; i < N; i++) {
+				vec3 p = o + d * (t0 + (float(i) + 0.5) * dt);
+				float h = max(length(p) - planet_radius, 0.0);
+				vec3 ext = BETA * exp(-h / atm_h) * dt;
+				ins += tr * sun_transmit(p, sun) * ext * phase * 35.0;  // voxel_planet.glsl ATM_SUN
+				tr *= exp(-ext);
+			}
+		}
+	}
+	vec3 col = ins * sun_color;
+	if (!blocked) {
+		float mu = dot(d, sun);
+		col += tr * sun_color * smoothstep(0.99955, 0.99975, mu) * 30.0;
+		col += tr * sun_color * pow(max(mu, 0.0), 800.0) * 2.0;
+		vec3 cell = floor(d * 420.0);
+		float s = hash(cell);
+		float star = step(0.9975, s) * (0.4 + 0.6 * hash(cell + 7.0));
+		float night = clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0);
+		col += vec3(star) * tr * night * 1.5;
+	}
+	COLOR = col;
+}

@@ -6,6 +6,7 @@
 
 #include "godot/voxcore_api.h"
 #include "godot/voxel_physics.h"
+#include "godot/voxel_planet.h"
 #include "godot/voxel_renderer.h"
 #include "godot/voxel_rings.h"
 #include "godot/voxel_water.h"
@@ -23,6 +24,7 @@ static void initialize_voxcore(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(VoxelRenderer);
 	GDREGISTER_CLASS(VoxelPhysics);
 	GDREGISTER_CLASS(VoxelWater);
+	GDREGISTER_CLASS(VoxelPlanet);
 }
 
 static void uninitialize_voxcore(ModuleInitializationLevel p_level) {

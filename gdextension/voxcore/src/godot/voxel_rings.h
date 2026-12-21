@@ -47,6 +47,16 @@ public:
 		out.insert(out.end(), sim_changed_.begin(), sim_changed_.end());
 		sim_changed_.clear();
 	}
+	// The planet (Docs/PlanetPlan.md section 5): before create(), the face (0..5) whose grid the rings
+	// are; -1 the flat world (the default). Positions given in metres (the camera, edits, rays) are
+	// mapped through that face's grid (core/planet.h); positions returned too.
+	void set_planet_face(int f) { planet_face_ = f; }
+	int get_planet_face() const { return planet_face_; }
+	// Metres to level-0 grid units and back (the flat world: divided by the voxel size).
+	void to_grid(const Vector3 &p, double out[3]) const;
+	Vector3 grid_to_world(double x, double y, double z) const;
+	Vector3 world_to_grid_v(Vector3 p) const;
+	Vector3 grid_to_world_v(Vector3 g) const { return grid_to_world(g.x, g.y, g.z); }
 	void set_ring1_caves(bool on) { ring1_caves_ = on; }
 	bool get_ring1_caves() const { return ring1_caves_; }
 	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 1 : 0); }
@@ -116,6 +126,13 @@ public:
 	// PROBES: level-0 voxels of `sector` that differ between ring 0 and the sector worked out from the
 	// generator and the log (core/far_terrain); -1 when ring 0 does not hold it.
 	int debug_far_mismatch(Vector3i sector) const;
+	// A box moving through ring 0 (Docs/PlanetPlan.md step 4: the planet's walker; any world): `pos`
+	// its centre and `half` its half sizes in level-0 grid units, moved by `delta` (grid units) one axis
+	// at a time (y, then x, then z), stopping at solid voxels. Blocked sideways while on the ground, it
+	// tries again up to `step` units higher (climbing a ledge). Voxels outside ring 0's window count
+	// as solid. Returns {position, hit: Vector3i (1 where an axis was stopped), grounded, unknown
+	// (ring 0 does not hold some of the voxels looked at), stepped (units climbed)}.
+	Dictionary move_box(Vector3 pos, Vector3 half, Vector3 delta, float step);
 	// Probe helper: what ring `ring` should hold at absolute ring-level voxel p: the generator and
 	// every edit op in order, evaluated directly.
 	int expected_voxel(int ring, Vector3i p) const;
@@ -136,6 +153,7 @@ private:
 	std::unique_ptr<vox::GpuPacker> packer_;
 	vox::GpuCapacity cap_;
 	int seed_ = 0;
+	int planet_face_ = -1;
 	int gpu_from_ring_ = 0;
 	bool ring1_caves_ = true;
 	int sim_sectors_ = 0;

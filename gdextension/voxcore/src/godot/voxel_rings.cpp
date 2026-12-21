@@ -1,6 +1,7 @@
 #include "godot/voxel_rings.h"
 
 #include "core/far_terrain.h"
+#include "core/planet.h"
 
 #include <godot_cpp/core/class_db.hpp>
 
@@ -21,6 +22,11 @@ std::atomic<uint64_t> g_generation{ 1 };
 } // namespace
 
 void VoxelRings::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("move_box", "pos", "half", "delta", "step"), &VoxelRings::move_box);
+	ClassDB::bind_method(D_METHOD("set_planet_face", "face"), &VoxelRings::set_planet_face);
+	ClassDB::bind_method(D_METHOD("get_planet_face"), &VoxelRings::get_planet_face);
+	ClassDB::bind_method(D_METHOD("world_to_grid", "p"), &VoxelRings::world_to_grid_v);
+	ClassDB::bind_method(D_METHOD("grid_to_world", "g"), &VoxelRings::grid_to_world_v);
 	ClassDB::bind_method(D_METHOD("create", "rings", "seed", "threads"), &VoxelRings::create);
 	ClassDB::bind_method(D_METHOD("get_ring_count"), &VoxelRings::get_ring_count);
 	ClassDB::bind_method(D_METHOD("get_voxel_size"), &VoxelRings::get_voxel_size);
@@ -87,7 +93,8 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	set_->set_region_fetch([region](const vox::IVec3s &sct, size_t need, vox::SectorOccupancy &o) {
 		return region != nullptr && region->get_current(sct, need, o);
 	});
-	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
+	set_->set_cave_max_level(ring1_caves_ && planet_face_ < 0 ? 1 : 0);
+	set_->set_planet_face(planet_face_);
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
 	cap_ = vox::GpuCapacity();
@@ -170,6 +177,180 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	}
 }
 
+void VoxelRings::to_grid(const Vector3 &p, double out[3]) const {
+	const double w[3] = { double(p.x), double(p.y), double(p.z) };
+	if (planet_face_ < 0) {
+		for (int k = 0; k < 3; ++k) {
+			out[k] = w[k] / vox::VOXEL_SIZE_M;
+		}
+		return;
+	}
+	if (!vox::planet_to_grid(planet_face_, w, out)) {
+		// Behind the face: far outside the rings (nothing there is drawn from them).
+		out[0] = out[2] = 4.0 * vox::PLANET_FACE_HALF;
+		out[1] = 1.0e6;
+	}
+}
+
+namespace {
+// Ring 0's voxels as solid / not, sector by sector (cached for one move_box call).
+struct OccCache {
+	const vox::RingSet *set;
+	bool unknown = false;
+	struct Entry {
+		vox::IVec3s s;
+		bool ok;
+		std::unique_ptr<vox::SectorOccupancy> occ;
+	};
+	std::vector<Entry> entries;
+	bool solid(int32_t x, int32_t y, int32_t z) {
+		vox::IVec3s sc;
+		sc[0] = x >> 6;
+		sc[1] = y >> 6;
+		sc[2] = z >> 6;
+		Entry *e = nullptr;
+		for (Entry &c : entries) {
+			if (c.s == sc) {
+				e = &c;
+				break;
+			}
+		}
+		if (!e) {
+			Entry n;
+			n.s = sc;
+			n.occ = std::make_unique<vox::SectorOccupancy>();
+			n.ok = set->sector_occupancy(0, sc, *n.occ);
+			entries.push_back(std::move(n));
+			e = &entries.back();
+		}
+		if (!e->ok) {
+			unknown = true;
+			return true;
+		}
+		return (e->occ->rows[vox::occ_row(y & 63, z & 63)] >> (x & 63)) & 1u;
+	}
+};
+
+// Is any voxel of [lo, hi) (inclusive cell ranges) solid?
+bool any_solid(OccCache &c, const int32_t lo[3], const int32_t hi[3]) {
+	for (int32_t z = lo[2]; z <= hi[2]; ++z) {
+		for (int32_t y = lo[1]; y <= hi[1]; ++y) {
+			for (int32_t x = lo[0]; x <= hi[0]; ++x) {
+				if (c.solid(x, y, z)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+// Move the box (centre p, half h) along `axis` by d; returns how far it went (stopped at a solid voxel).
+double sweep(OccCache &c, double p[3], const double h[3], int axis, double d, bool &hit) {
+	constexpr double EPS = 1e-4;
+	// Overlap is judged on the box shrunk by 3% of a voxel: callers hold positions in float32 world
+	// metres (0.1-0.2 mm at the planet's radius, ~0.005 voxel), so a box resting on a voxel's top comes
+	// back from the round trip a hair inside it, and would be blocked sideways by the ground it stands on.
+	constexpr double SHRINK = 0.03;
+	hit = false;
+	if (d == 0.0) {
+		return 0.0;
+	}
+	int32_t lo[3], hi[3];
+	for (int k = 0; k < 3; ++k) {
+		lo[k] = int32_t(std::floor(p[k] - h[k] + SHRINK));
+		hi[k] = int32_t(std::floor(p[k] + h[k] - SHRINK));
+	}
+	const double lead = d > 0 ? p[axis] + h[axis] : p[axis] - h[axis];
+	const double target = lead + d;
+	if (d > 0) {
+		for (int32_t s = int32_t(std::floor(lead - SHRINK)) + 1; s <= int32_t(std::floor(target)); ++s) {
+			int32_t a[3] = { lo[0], lo[1], lo[2] }, b[3] = { hi[0], hi[1], hi[2] };
+			a[axis] = b[axis] = s;
+			if (any_solid(c, a, b)) {
+				const double moved = std::max(0.0, double(s) - EPS - lead);
+				p[axis] += moved;
+				hit = true;
+				return moved;
+			}
+		}
+	} else {
+		for (int32_t s = int32_t(std::floor(lead + SHRINK)) - 1; s >= int32_t(std::floor(target)); --s) {
+			int32_t a[3] = { lo[0], lo[1], lo[2] }, b[3] = { hi[0], hi[1], hi[2] };
+			a[axis] = b[axis] = s;
+			if (any_solid(c, a, b)) {
+				const double moved = std::min(0.0, double(s + 1) + EPS - lead);
+				p[axis] += moved;
+				hit = true;
+				return moved;
+			}
+		}
+	}
+	p[axis] += d;
+	return d;
+}
+} // namespace
+
+Dictionary VoxelRings::move_box(Vector3 pos, Vector3 half, Vector3 delta, float step) {
+	Dictionary out;
+	if (!set_) {
+		return out;
+	}
+	OccCache c;
+	c.set = set_.get();
+	double p[3] = { pos.x, pos.y, pos.z };
+	const double h[3] = { half.x, half.y, half.z };
+	bool hit_y = false, hit_x = false, hit_z = false;
+	sweep(c, p, h, 1, delta.y, hit_y);
+	const bool grounded = hit_y && delta.y < 0.0;
+	double stepped = 0.0;
+	double q[3] = { p[0], p[1], p[2] };
+	sweep(c, q, h, 0, delta.x, hit_x);
+	sweep(c, q, h, 2, delta.z, hit_z);
+	if ((hit_x || hit_z) && grounded && step > 0.0f) {
+		// A ledge: up by as much as it takes (at most `step`), across, then back down onto it.
+		double r[3] = { p[0], p[1], p[2] };
+		bool up_hit = false, rx = false, rz = false, down_hit = false;
+		const double rose = sweep(c, r, h, 1, double(step), up_hit);
+		sweep(c, r, h, 0, delta.x, rx);
+		sweep(c, r, h, 2, delta.z, rz);
+		sweep(c, r, h, 1, -rose, down_hit);
+		const double gained = std::abs(r[0] - p[0]) + std::abs(r[2] - p[2]);
+		const double plain = std::abs(q[0] - p[0]) + std::abs(q[2] - p[2]);
+		if (gained > plain + 1e-6) {
+			stepped = r[1] - p[1];
+			q[0] = r[0];
+			q[1] = r[1];
+			q[2] = r[2];
+			hit_x = rx;
+			hit_z = rz;
+		}
+	}
+	out["position"] = Vector3(float(q[0]), float(q[1]), float(q[2]));
+	out["hit"] = Vector3i(hit_x ? 1 : 0, hit_y ? 1 : 0, hit_z ? 1 : 0);
+	out["grounded"] = grounded;
+	out["unknown"] = c.unknown;
+	out["stepped"] = stepped;
+	return out;
+}
+
+Vector3 VoxelRings::grid_to_world(double x, double y, double z) const {
+	if (planet_face_ < 0) {
+		const double vs = vox::VOXEL_SIZE_M;
+		return Vector3(float(x * vs), float(y * vs), float(z * vs));
+	}
+	const double g[3] = { x, y, z };
+	double w[3];
+	vox::planet_to_world(planet_face_, g, w);
+	return Vector3(float(w[0]), float(w[1]), float(w[2]));
+}
+
+Vector3 VoxelRings::world_to_grid_v(Vector3 p) const {
+	double g[3];
+	to_grid(p, g);
+	return Vector3(float(g[0]), float(g[1]), float(g[2]));
+}
+
 float VoxelRings::terrain_height(float x, float z) const {
 	if (!set_) {
 		return 0.0f;
@@ -183,8 +364,9 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 		return 0;
 	}
 	const auto t0 = std::chrono::steady_clock::now();
-	const double vs = vox::VOXEL_SIZE_M;
-	set_->set_camera(double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs);
+	double cam_g[3];
+	to_grid(camera, cam_g);
+	set_->set_camera(cam_g[0], cam_g[1], cam_g[2]);
 	// Sector edits left over from big ops (Docs/BackendPlan.md B1), then the islands they cut.
 	edit_apply_ms_last_ = set_->edits_queued() > 0 ? set_->apply_pending(EDIT_FRAME_MS) : 0.0;
 	run_detach();
@@ -198,7 +380,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	}
 	if (sim_) {
 		// After this frame's ops (edits, islands), so it never serves a sector an op has touched.
-		const double c[3] = { double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs };
+		const double *c = cam_g;
 		const auto s0 = std::chrono::steady_clock::now();
 		sim_->update(c, set_->edits().snapshot(), SIM_COMMIT_MS, sim_changed_);
 		sim_update_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
@@ -236,7 +418,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	}
 	// A ring whose move just completed may need the next one now (its shrink goes out last, before
 	// any data of the slab it makes room for, which is packed next frame at the earliest).
-	set_->set_camera(double(camera.x) / vs, double(camera.y) / vs, double(camera.z) / vs);
+	set_->set_camera(cam_g[0], cam_g[1], cam_g[2]);
 	emit_changes();
 	last_pack_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
 	packed_total_ += batch.total_bytes;
@@ -584,9 +766,11 @@ float VoxelRings::edit_sphere(Vector3 centre, float radius, int mode, int value)
 	op.mode = vox::EditMode(mode);
 	op.value = vox::Value(value);
 	const double vs = vox::VOXEL_SIZE_M;
-	op.a[0] = int32_t(std::lround(double(centre.x) / vs));
-	op.a[1] = int32_t(std::lround(double(centre.y) / vs));
-	op.a[2] = int32_t(std::lround(double(centre.z) / vs));
+	double g[3];
+	to_grid(centre, g);
+	op.a[0] = int32_t(std::lround(g[0]));
+	op.a[1] = int32_t(std::lround(g[1]));
+	op.a[2] = int32_t(std::lround(g[2]));
 	op.r = std::max(1, int32_t(std::lround(double(radius) / vs)));
 	const double ms = set_->add_edit(op);
 	after_edit(op);
@@ -601,12 +785,23 @@ float VoxelRings::edit_box(Vector3 lo, Vector3 hi, int mode, int value) {
 	op.shape = vox::EditShape::Box;
 	op.mode = vox::EditMode(mode);
 	op.value = vox::Value(value);
-	op.a[0] = to_voxel(lo.x);
-	op.a[1] = to_voxel(lo.y);
-	op.a[2] = to_voxel(lo.z);
-	op.b[0] = to_voxel(hi.x);
-	op.b[1] = to_voxel(hi.y);
-	op.b[2] = to_voxel(hi.z);
+	if (planet_face_ >= 0) {
+		// The planet: the box between its corners' cells in the grid.
+		double gl[3], gh[3];
+		to_grid(lo, gl);
+		to_grid(hi, gh);
+		for (int k = 0; k < 3; ++k) {
+			op.a[k] = int32_t(std::floor(std::min(gl[k], gh[k])));
+			op.b[k] = int32_t(std::floor(std::max(gl[k], gh[k])));
+		}
+	} else {
+		op.a[0] = to_voxel(lo.x);
+		op.a[1] = to_voxel(lo.y);
+		op.a[2] = to_voxel(lo.z);
+		op.b[0] = to_voxel(hi.x);
+		op.b[1] = to_voxel(hi.y);
+		op.b[2] = to_voxel(hi.z);
+	}
 	const double ms = set_->add_edit(op);
 	after_edit(op);
 	return float(ms);
@@ -697,8 +892,28 @@ Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 		return d;
 	}
 	const double vs = vox::VOXEL_SIZE_M;
-	const double o[3] = { double(origin.x) / vs, double(origin.y) / vs, double(origin.z) / vs };
-	const double v[3] = { double(dir.x), double(dir.y), double(dir.z) };
+	double o[3];
+	double v[3] = { double(dir.x), double(dir.y), double(dir.z) };
+	to_grid(origin, o);
+	if (planet_face_ >= 0) {
+		// The planet: the ray as the straight line between its ends in the grid (bent by under a
+		// hundredth of a voxel over the few metres a tool reaches).
+		double e[3];
+		to_grid(origin + dir.normalized() * max_dist, e);
+		double len = 0.0;
+		for (int k = 0; k < 3; ++k) {
+			v[k] = e[k] - o[k];
+			len += v[k] * v[k];
+		}
+		len = std::sqrt(len);
+		if (len <= 0.0) {
+			return d;
+		}
+		for (double &c : v) {
+			c /= len;
+		}
+		max_dist = float(len * vs);
+	}
 	int32_t hit[3], before[3];
 	bool far = false;
 	const auto t0 = std::chrono::steady_clock::now();
@@ -718,7 +933,7 @@ Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 	d["ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	d["hit"] = Vector3i(hit[0], hit[1], hit[2]);
 	d["before"] = Vector3i(before[0], before[1], before[2]);
-	d["position"] = Vector3(float((hit[0] + 0.5) * vs), float((hit[1] + 0.5) * vs), float((hit[2] + 0.5) * vs));
+	d["position"] = grid_to_world(hit[0] + 0.5, hit[1] + 0.5, hit[2] + 0.5);
 	return d;
 }
 

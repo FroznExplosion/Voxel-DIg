@@ -1,0 +1,172 @@
+extends Node
+
+## The planet seen (Docs/PlanetPlan.md): pictures from orbit down to the ground, each with the planet
+## pass's GPU time (mean of 60 frames) and the frame time. shots/planet_<name>.png. Then walking and
+## digging (step 4), checked: the walker stands on the ground, walks 5 s over it without falling in or
+## floating, and a dig in front of it lowers the ground there.
+##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
+
+var scene: PlanetScene
+
+
+func _ready() -> void:
+	_run.call_deferred()
+
+
+## A direction whose ground is over the sea by `lo`..`hi` metres (searched on a spiral), and, with
+## `flat`, no more than 1.5 m higher or lower 10 m away in any of eight directions.
+func _find(lo: float, hi: float, flat := false) -> Vector3:
+	var r := scene.planet.get_radius()
+	for i in 4000:
+		var y := 1.0 - (float(i) + 0.5) / 2000.0
+		if y < -1.0:
+			break
+		var rr := sqrt(maxf(0.0, 1.0 - y * y))
+		var phi := float(i) * 2.39996323
+		var d := Vector3(cos(phi) * rr, y, sin(phi) * rr)
+		var h := scene.planet.surface_radius(d) - r
+		if h >= lo and h <= hi and d.dot(scene.SUN_DIR.normalized()) > 0.35:
+			if flat:
+				var t1 := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
+				var t2 := d.cross(t1)
+				var ok := true
+				for k in 8:
+					var a := float(k) * TAU / 8.0
+					var e := (d * r + (t1 * cos(a) + t2 * sin(a)) * 10.0).normalized()
+					if absf(scene.planet.surface_radius(e) - r - h) > 1.5:
+						ok = false
+						break
+				if not ok:
+					continue
+			return d
+	return Vector3.UP
+
+
+func _shot(name: String, pos: Vector3, target: Vector3) -> void:
+	scene.camera.scripted = true
+	scene.camera.look_from(pos, target)
+	var t_wait := Time.get_ticks_msec()
+	for i in 5:
+		await get_tree().process_frame
+	while not scene.is_settled() and Time.get_ticks_msec() - t_wait < 30000:
+		await get_tree().process_frame
+	var settle_ms := Time.get_ticks_msec() - t_wait
+	for i in 30:
+		await get_tree().process_frame
+	var gpu := 0.0
+	var march := 0.0
+	var t0 := Time.get_ticks_usec()
+	for i in 60:
+		await get_tree().process_frame
+		var st: Dictionary = scene.renderer.get_stats()
+		gpu += float(st.get("planet_gpu_ms", 0.0))
+		march += float(st.get("march_gpu_ms", 0.0))
+	var frame_ms := float(Time.get_ticks_usec() - t0) / 60000.0
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
+	get_viewport().get_texture().get_image().save_png("res://shots/planet_%s.png" % name)
+	print("[planet] %-10s %6.0f m over the ground: march %.3f ms, planet pass %.3f ms GPU, frame %.2f ms; rings on face %d settled in %d ms  (shots/planet_%s.png)" % [
+			name, scene.camera.altitude, march / 60.0, gpu / 60.0, frame_ms, scene.home_face, settle_ms, name])
+
+
+func _run() -> void:
+	if "--no-vsync" in OS.get_cmdline_user_args():
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	var r := scene.planet.get_radius()
+	var sun := scene.SUN_DIR.normalized()
+	var land := _find(40.0, 120.0)
+	var coast := _find(1.0, 6.0)
+	var up_land := land
+	var east := up_land.cross(Vector3.UP if absf(up_land.y) < 0.9 else Vector3.RIGHT).normalized()
+	var ground := scene.planet.surface_radius(land)
+	print("[planet] land at %.0f m over the sea, coast at %.1f m" % [ground - r, scene.planet.surface_radius(coast) - r])
+	await _shot("orbit", (sun + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0, Vector3.ZERO)
+	await _shot("terminator", sun.cross(Vector3.UP).normalized().rotated(Vector3.UP, 0.3) * 6000.0, Vector3.ZERO)
+	await _shot("high", land * (ground + 1500.0), land * ground + east * 2500.0)
+	await _shot("low", land * (ground + 150.0), land * (ground - 40.0) + east * 1500.0)
+	await _shot("ground", land * (ground + 2.0), land * (ground + 1.0) + east * 400.0)
+	var cg := maxf(scene.planet.surface_radius(coast), r)
+	var ce := coast.cross(Vector3.UP if absf(coast.y) < 0.9 else Vector3.RIGHT).normalized()
+	await _shot("coast", coast * (cg + 30.0), coast * (r - 30.0) + ce * 400.0)
+	var flat := _find(15.0, 120.0, true)
+	await _walk(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized())
+	print("[planet] %d checks, %d failed" % [_checks, _failed])
+	get_tree().quit(0 if _failed == 0 else 1)
+
+
+var _checks := 0
+var _failed := 0
+
+
+func check(what: String, ok: bool, detail: String) -> void:
+	_checks += 1
+	if not ok:
+		_failed += 1
+	print("[planet] %2d %s  %s  (%s)" % [_checks, "ok  " if ok else "FAIL", what, detail])
+
+
+func _frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
+
+
+func _walk(land: Vector3, east: Vector3) -> void:
+	var cam := scene.camera
+	var ground := scene.planet.surface_radius(land)
+	cam.scripted = true
+	cam.look_from(land * (ground + 1.6), land * ground + east * 20.0)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	scene.set_walking(true)
+	await get_tree().create_timer(1.5).timeout
+	var w := scene.walker
+	var surf := scene.planet.surface_radius(w.feet.normalized())
+	var stand := w.feet.length() - surf
+	check("the walker stands on the ground", not w.waiting and w.grounded and absf(stand) < 0.2,
+			"feet %.3f m over the generated ground, grounded %s, waiting %s" % [stand, w.grounded, w.waiting])
+	var start := w.feet
+	w.scripted_wish = east
+	var worst := 0.0
+	var t_end := Time.get_ticks_msec() + 5000
+	while Time.get_ticks_msec() < t_end:
+		await get_tree().process_frame
+		var s := scene.planet.surface_radius(w.feet.normalized())
+		worst = maxf(worst, absf(w.feet.length() - s))
+	w.scripted_wish = Vector3.ZERO
+	var walked := start.distance_to(w.feet)
+	await _shot_here("walk")
+	check("it walks over the ground (5 s) without falling in or floating", walked > 12.0 and worst < 0.7,
+			"%.1f m walked, worst %.2f m off the generated ground; frames waiting %d, blocked %d, climbed %d" % [walked, worst, w.frames_waiting, w.frames_blocked, w.frames_stepped])
+	# Dig in front: the ground there goes down.
+	var up := w.feet.normalized()
+	var ahead := w.feet + (east - up * east.dot(up)).normalized() * 2.5 - up * 0.5
+	cam.look_from(cam.global_position, ahead)
+	await _frames(3)
+	var before: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, 10.0)
+	for i in 4:
+		scene.tool.use(true)
+		await _frames(4)
+	await _frames(10)
+	var after: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, 10.0)
+	var d0 := cam.global_position.distance_to(before.position) if not before.is_empty() else -1.0
+	var d1 := cam.global_position.distance_to(after.position) if not after.is_empty() else -1.0
+	await _shot_here("dug")
+	check("a dig in front lowers the ground there", d0 > 0.0 and d1 > d0 + 0.3,
+			"the view met the ground %.2f m away, after digging %.2f m" % [d0, d1])
+	# The rings built anew (as after a jump or on a new home face): the hole is still there.
+	scene._build_rings(scene.home_face)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	await _frames(10)
+	var again: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, 10.0)
+	var d2 := cam.global_position.distance_to(again.position) if not again.is_empty() else -1.0
+	check("the hole survives the rings being built anew", absf(d2 - d1) < 0.1,
+			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.size()])
+
+
+func _shot_here(name: String) -> void:
+	await _frames(20)
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
+	get_viewport().get_texture().get_image().save_png("res://shots/planet_%s.png" % name)
+	print("[planet] shots/planet_%s.png" % name)
