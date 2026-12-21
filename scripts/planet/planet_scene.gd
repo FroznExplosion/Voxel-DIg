@@ -1,18 +1,23 @@
 class_name PlanetScene
 extends Node3D
 
+
 ## The planet (Docs/PlanetPlan.md): a 2 km cubed-sphere world you can fly around and leave for space.
 ## Afar, its height map traced by the renderer's planet pass, the sea and the atmosphere (the sky shader
 ## past it). Near the ground, 5 cm voxels: the LOD rings on the grid of the cube face under the camera
-## (its home face), drawn by the curved march; past a margin beyond that face's edge the rings are
-## built again on the next face. The camera starts in orbit; fly down to the ground. V: walk on the
+## (its home face), drawn by the curved march. Over the home face's edge, rings on the next face are
+## built out of sight by a second renderer (hidden) while the home face's go on being drawn (its grid
+## reaches past the edge); past a margin, once they are ready, the two swap. The camera starts in orbit; fly down to the ground. V: walk on the
 ## ground under the camera (PlanetWalker) or fly again; with the mouse captured the left button digs and
-## the right builds (PlanetTool; Ctrl + wheel: size). Edits are kept here in world metres and played
+## the right builds (PlanetTool; Ctrl + wheel: size). T (Shift + T: back) jumps to the next seam between
+## the cube's faces: the 12 edges, then the 8 corners where three faces meet. Edits are kept here in world metres and played
 ## into every new set of rings (a jump, or a new home face), mapped through that face's grid.
 ##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
 
+## The autoload's script: its static functions are called on the script, not the autoload node.
+const TEST_WINDOW := preload("res://scripts/core/test_window.gd")
 const SEED := 7
 const MAP_SIZE := 1024
 const SUN_DIR := Vector3(0.62, 0.45, 0.64)
@@ -23,6 +28,22 @@ const RINGS := 8
 ## The rings move to the next face once the camera is this far past the home face's edge (in face
 ## coordinates t: 0.04 is ~60 m at the sea's radius), so walking along an edge does not rebuild them.
 const FACE_MARGIN := 0.04
+## Past this (t), the next face's rings take over even if not ready (the old rebuild: the map shows
+## until they are). The home face's grid is good to 1.3.
+const FACE_HARD_LIMIT := 1.22
+## Back on the home face this far inside its edge, the next face's rings (if building) are dropped.
+const FACE_DROP := 0.97
+## Frames the next face's rings have full windows before the swap (their last uploads and generation
+## passes have run on the GPU).
+const PENDING_SETTLED_FRAMES := 3
+## The next face's rings build within these while the home face's are drawn (frames stay smooth).
+const COMMIT_MS_PENDING := 4.0
+const UPLOAD_CAP_PENDING := 16 << 20
+## GPU generation (as the ring scene): while rings are loading (a window not full yet) a fixed count of
+## sectors a frame; otherwise, and for the next face's rings, a budget of GPU ms a frame.
+const GPU_GEN_MS_PLAY := 2.0
+const GPU_SECTORS_PLAY := 256
+const GPU_SECTORS_LOADING := 2048
 const COMMIT_MS_PLAY := 2.0
 const COMMIT_MS_LOADING := 12.0
 const UPLOAD_CAP_PLAY := 1 << 20
@@ -36,36 +57,50 @@ const JUMP_REBUILD_M := 300.0
 @onready var environment: WorldEnvironment = $WorldEnvironment
 
 var planet: VoxelPlanet
-var renderer: VoxelRenderer
+var renderer: VoxelRenderer  ## the one drawing (`world`)
+var renderers: Array[VoxelRenderer] = []  ## two: one draws, the other builds the next face (hidden)
 var world: VoxelRings  ## the rings on the home face (named `world` as in the ring scene)
 var home_face := -1
 var face_switches := 0
+var face_rebuilds := 0  ## face changes that could not wait for the next face's rings (the map showed)
+var pending: VoxelRings  ## the next face's rings, building out of sight
+var pending_face := -1
+var _pending_settled := 0  ## frames the next face's rings have been ready
+var _pending_ms := 0.0
+var _built_ready_ms := 0.0
+var _warm: VoxelRings  ## throwaway rings that make the hidden renderer create its pools at the start
 var _built_ms := 0.0  ## when the current rings were created
 var _last_cam := Vector3.ZERO
 var edits: Array = []  ## [centre: Vector3 (world metres), radius, mode, value] per edit, in order
 var walker: PlanetWalker
 var tool: PlanetTool
 var _hud: Label
+var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
+var seam_index := -1
 var _hud_accum := 0.0
 
 
 func _ready() -> void:
-	if TestWindow.is_test_window():
+	if TEST_WINDOW.is_test_window():
 		TestWindow.use_default_settings()
 	planet = VoxelPlanet.new()
 	var ms := planet.create(SEED, MAP_SIZE)
 	print("[planet] height map %d x %d a face, baked in %.0f ms; highest ground %.0f m over the sea" % [
 			MAP_SIZE, MAP_SIZE, ms, planet.get_max_height()])
-	renderer = VoxelRenderer.new()
-	renderer.set_planet(planet)
 	var sun_dir := SUN_DIR.normalized()
-	renderer.set_lighting(sun_dir, SUN_COLOR, SKY_COLOR, GROUND_COLOR)
+	for i in 2:
+		var r := VoxelRenderer.new()
+		r.set_planet(planet)
+		r.set_lighting(sun_dir, SUN_COLOR, SKY_COLOR, GROUND_COLOR)
+		r.set_hidden(i == 1)
+		renderers.append(r)
+	renderer = renderers[0]
 	sun.look_at_from_position(Vector3.ZERO, -sun_dir, Vector3.UP if absf(sun_dir.y) < 0.99 else Vector3.RIGHT)
 	var sky_mat := environment.environment.sky.sky_material as ShaderMaterial
 	sky_mat.set_shader_parameter("sun_dir", sun_dir)
 	sky_mat.set_shader_parameter("planet_radius", planet.get_radius())
 	var comp := Compositor.new()
-	comp.compositor_effects = [renderer]
+	comp.compositor_effects = [renderers[0], renderers[1]]
 	camera.compositor = comp
 	camera.planet = planet
 	camera.near = 0.05
@@ -74,7 +109,12 @@ func _ready() -> void:
 	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
 	camera.look_from(from, Vector3.ZERO)
 	_build_rings(planet.face_of(camera.global_position))
+	# The hidden renderer's GPU pools (~300 MB) are created now, while loading, not on the first
+	# crossing (a stalled frame): rings it is given once, dropped when it has sized its pools.
+	_warm = _new_rings(home_face)
+	renderers[1].set_rings(_warm)
 
+	_make_seams()
 	walker = PlanetWalker.new()
 	walker.name = "Walker"
 	walker.scene = self
@@ -100,36 +140,87 @@ func _ready() -> void:
 		add_child(pass_node)
 
 
-## The rings on face `f`'s grid (any rings before go: their edits are not carried over yet).
-func _build_rings(f: int) -> void:
-	world = VoxelRings.new()
-	world.set_planet_face(f)
-	world.set_gpu_from_ring(1)
-	world.create(RINGS, SEED, 0)
+## New rings on face `f`'s grid, every edit so far played in.
+func _new_rings(f: int) -> VoxelRings:
+	var r := VoxelRings.new()
+	r.set_planet_face(f)
+	r.set_gpu_from_ring(1)
+	r.create(RINGS, SEED, 0)
 	for e in edits:
-		world.edit_sphere(e[0], e[1], e[2], e[3])
+		r.edit_sphere(e[0], e[1], e[2], e[3])
+	return r
+
+
+## The rings on face `f`'s grid, drawn at once (a jump: until they are built the planet's map shows).
+func _build_rings(f: int) -> void:
+	_drop_pending()
+	world = _new_rings(f)
 	renderer.set_rings(world)
 	home_face = f
 	_built_ms = Time.get_ticks_msec()
 
 
-## Past the margin beyond the home face's edge: the face under the camera becomes home.
+func _other_renderer() -> VoxelRenderer:
+	return renderers[1] if renderer == renderers[0] else renderers[0]
+
+
+func _drop_pending() -> void:
+	if pending != null:
+		_other_renderer().set_rings(null)
+		pending = null
+		pending_face = -1
+
+
+## Over the home face's edge (the face under the camera is another): that face's rings are built out of
+## sight; past the margin, once ready, they are drawn instead. Back well inside, they are dropped.
 func _check_face() -> void:
 	var p := camera.global_position
 	var g := planet.to_grid(home_face, p)
-	var lim := (1.0 + FACE_MARGIN) * 32768.0
-	if is_nan(g.x) or absf(g.x) > lim or absf(g.z) > lim:
-		var f := planet.face_of(p)
-		if f != home_face:
-			face_switches += 1
-			print("[planet] home face %d -> %d" % [home_face, f])
-			_build_rings(f)
+	var out := INF if is_nan(g.x) else maxf(absf(g.x), absf(g.z)) / 32768.0
+	var f := planet.face_of(p)
+	if f == home_face:
+		if pending != null and out < FACE_DROP:
+			_drop_pending()
+		return
+	if pending_face != f:
+		_drop_pending()
+		_warm = null
+		pending = _new_rings(f)
+		pending.gpu_sectors_per_frame = GPU_SECTORS_PLAY
+		pending.gpu_gen_ms = GPU_GEN_MS_PLAY
+		pending_face = f
+		_pending_settled = 0
+		_pending_ms = Time.get_ticks_msec()
+		_other_renderer().set_rings(pending)
+	if out <= 1.0 + FACE_MARGIN:
+		return
+	if _pending_settled >= PENDING_SETTLED_FRAMES:
+		var old := renderer
+		var r := _other_renderer()
+		old.set_hidden(true)
+		old.set_rings(null)
+		r.set_hidden(false)
+		renderer = r
+		world = pending
+		pending = null
+		pending_face = -1
+		face_switches += 1
+		print("[planet] home face %d -> %d (built out of sight in %.0f ms)" % [home_face, f, _built_ready_ms])
+		home_face = f
+		_built_ms = Time.get_ticks_msec()
+	elif out > FACE_HARD_LIMIT:
+		face_switches += 1
+		face_rebuilds += 1
+		print("[planet] home face %d -> %d, not ready: built anew" % [home_face, f])
+		_build_rings(f)
 
 
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
 func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
 	edits.append([centre, radius, mode, value])
 	world.edit_sphere(centre, radius, mode, value)
+	if pending != null:
+		pending.edit_sphere(centre, radius, mode, value)
 
 
 ## Walk (true) on the ground under the camera, or fly (false) from where the walker is.
@@ -144,8 +235,52 @@ func set_walking(on: bool) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V and not camera.scripted:
-		set_walking(not walker.active)
+	if event is InputEventKey and event.pressed and not event.echo and not camera.scripted:
+		if event.keycode == KEY_V:
+			set_walking(not walker.active)
+		elif event.keycode == KEY_T:
+			go_to_seam(seam_index + (-1 if event.shift_pressed else 1))
+
+
+const FACE_NAMES := ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]
+const FACE_NORMALS := [Vector3.RIGHT, Vector3.LEFT, Vector3.UP, Vector3.DOWN, Vector3.BACK, Vector3.FORWARD]
+## How far before a seam a jump puts you (in cube coordinates: 0.015 is ~15 m on the ground).
+const SEAM_BACK := 0.015
+
+
+## The 12 edges (two faces meet), then the 8 corners (three meet). Each is stood on from its first
+## face, looking across the seam.
+func _make_seams() -> void:
+	seams.clear()
+	for i in 6:
+		for j in range(i + 1, 6):
+			if j == i + 1 and i % 2 == 0:
+				continue  # opposite faces
+			var n1: Vector3 = FACE_NORMALS[i]
+			var n2: Vector3 = FACE_NORMALS[j]
+			seams.append([(n1 + n2 * (1.0 - SEAM_BACK)).normalized(), (n1 + n2 * (1.0 + SEAM_BACK)).normalized(),
+					"edge %s | %s" % [FACE_NAMES[i], FACE_NAMES[j]]])
+	for c in 8:
+		var k := Vector3(1 if c & 1 else -1, 1 if c & 2 else -1, 1 if c & 4 else -1)
+		var n1 := Vector3(k.x, 0, 0)
+		var rest := Vector3(0, k.y, k.z)
+		seams.append([(n1 + rest * (1.0 - SEAM_BACK)).normalized(), k.normalized(),
+				"corner %s %s %s" % ["+X" if k.x > 0 else "-X", "+Y" if k.y > 0 else "-Y", "+Z" if k.z > 0 else "-Z"]])
+
+
+## Jump to seam `i` (wrapping): 1.7 m over its ground (or the sea), looking across it; walking, the
+## walker is put on the ground there.
+func go_to_seam(i: int) -> void:
+	seam_index = posmod(i, seams.size())
+	var s: Array = seams[seam_index]
+	var d: Vector3 = s[0]
+	var ground := planet.surface_radius(d)
+	var at := d * (maxf(ground, planet.get_radius()) + 1.7)
+	var across: Vector3 = s[1]
+	camera.look_from(at, across * at.length())
+	if walker.active:
+		walker.place(d * (ground + 0.02))
+	print("[planet] seam %d/%d: %s" % [seam_index + 1, seams.size(), s[2]])
 
 
 func is_settled() -> bool:
@@ -158,8 +293,27 @@ func _process(delta: float) -> void:
 		_build_rings(planet.face_of(p_now))
 	_last_cam = p_now
 	_check_face()
-	var loading := not world.is_settled()
+	# Loading: a ring's window not full yet (just built after a jump). Not is_settled: moving, new
+	# sectors are always on the way, and the loading budgets would cost smooth frames.
+	var loading := int(world.get_frame_stats().get("rings_ready", 0)) < RINGS
+	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING if loading else GPU_SECTORS_PLAY
+	world.gpu_gen_ms = 0.0 if loading else GPU_GEN_MS_PLAY
 	world.update(camera.global_position, COMMIT_MS_LOADING if loading else COMMIT_MS_PLAY, UPLOAD_CAP_LOADING if loading else UPLOAD_CAP_PLAY)
+	if _warm != null:
+		_warm.update(camera.global_position, 0.5, 1 << 16)
+		if int(renderers[1].get_stats().get("gpu_pool_bytes", 0)) > 0:
+			renderers[1].set_rings(null)
+			_warm = null
+	if pending != null:
+		pending.update(camera.global_position, COMMIT_MS_PENDING, UPLOAD_CAP_PENDING)
+		# Ready: every ring's render window full (moving, new sectors are always on the way, so
+		# is_settled is seldom true).
+		if int(pending.get_frame_stats().get("rings_ready", 0)) == RINGS:
+			if _pending_settled == 0:
+				_built_ready_ms = Time.get_ticks_msec() - _pending_ms
+			_pending_settled += 1
+		else:
+			_pending_settled = 0
 	_hud_accum += delta
 	if _hud_accum < 0.2:
 		return
@@ -168,6 +322,8 @@ func _process(delta: float) -> void:
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
 	var mode := "walking%s" % (" (waiting for the ground)" if walker.waiting else "") if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, face %d (rings on %d%s), dig size %.2f m\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU" % [
-			camera.altitude, p.length(), mode, planet.face_of(p), home_face, "" if world.is_settled() else ", building", PlanetTool.SIZES[tool.size_index],
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, face %d (rings on %d%s%s), dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU" % [
+			camera.altitude, p.length(), mode, planet.face_of(p), home_face, "" if world.is_settled() else ", building",
+			"" if pending == null else ", face %d %s" % [pending_face, "ready" if _pending_settled > 0 else "building out of sight"], PlanetTool.SIZES[tool.size_index],
+			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]

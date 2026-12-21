@@ -3,6 +3,20 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: Planet seams without a gap; a cheaper march; T jumps to seams
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 8.
+
+- Crossing a cube face: the next face's rings are built out of sight by a second, hidden renderer and
+  swapped in once complete; no frame lacks voxels (checked flying and walking). The stalls that made
+  were removed: GPU pools made once and reused, every face's generation shaders made at the start,
+  a GPU generation budget on the planet.
+- The march skips rays that cannot meet a voxel (a sphere over the rings' highest ground): from orbit
+  0.47 -> 0.03 ms, 1.5 km up 0.75 -> 0.31 ms, on the ground 1.31 -> ~1.15 ms.
+- T / Shift + T jumps between the 12 edges and 8 corners; flying has no collision.
+  `--planet-shots` 7/7; flat-world probes all passing.
+- The second renderer keeps ~300 MB of GPU pools for the session.
+
 ## 2026-12-21: A round planet you can leave for space
 
 Details: [PlanetPlan.md](PlanetPlan.md). Scene `scenes/planet.tscn`.
