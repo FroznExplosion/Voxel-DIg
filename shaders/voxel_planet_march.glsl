@@ -55,6 +55,7 @@ layout(push_constant, std430) uniform Params {
 #define DEBUG_ALBEDO 4
 #define DEBUG_MOTION 5
 #define DEBUG_RINGS 6
+#define DEBUG_SEAMS 7  // the planet's face edges: voxels past the home face's edge tinted, the edge row white
 
 #define SLOTS_PER_RING 4096u
 // Room over the rings' highest voxel for the planet pass's map (bilinear over 3.5 m texels can stand a
@@ -128,6 +129,8 @@ struct PRay {
 	// Along a straight ray a face coordinate x = (oU + t dU) / (oN + t dN) only ever grows or only
 	// shrinks (the sign of dU oN - oU dN): a box is left through one a side and one b side at most.
 	int sa, sb;      // +1: a (b) grows along the ray
+	float ka, kb;    // dU - x_cam dN, dV - x_cam' dN: how fast the ray leaves the camera's a (b) plane
+	float xa_cam, xb_cam;  // the camera's warped face coordinates (oU / oN, oV / oN)
 	float cos_ta, cos_tb;  // cos(THETA t) at the camera, for warp_diff
 };
 
@@ -139,19 +142,20 @@ float cam_g(int axis) {
 }
 
 // Where the ray crosses the plane of level-0 coordinate A on grid axis 0 (a) or 2 (b); 1e30 if never.
-// x_cam - x_A (the camera's warped face coordinate less the plane's) comes from tan(u) - tan(v) =
-// sin(u - v) / (cos u cos v), u - v from the grid difference: precise at 2 km from the centre.
+// The plane is p.U = x_A p.N: t = -oN (x_cam - x_A) / (dU - x_A dN). Both differences are taken apart
+// so neither loses its digits: x_cam - x_A (the camera's warped face coordinate less the plane's) from
+// tan(u) - tan(v) = sin(u - v) / (cos u cos v), u - v from the grid difference; and the denominator as
+// k + (x_cam - x_A) dN with k = dU - x_cam dN worked out once a ray. Taken directly, dU - x_A dN for a
+// ray near the camera's own plane is two numbers ~0.7 apart by ~1e-5: a crossing a voxel off (a line
+// through the view, on that plane).
 float plane_t(PRay r, int axis, int A) {
-	float ang = PL_THETA * float(A) / PL_FACE_HALF;
-	float sa = sin(ang), ca = cos(ang);
-	float xa = sa / (ca * PL_TAN_THETA);
-	float du = axis == 0 ? r.dU : r.dV;
-	float den = du - xa * r.dN;
+	float ca = cos(PL_THETA * float(A) / PL_FACE_HALF);
+	float dt = (float(pc.cam[axis] - A) + pc.cam_frac[axis]) / PL_FACE_HALF;
+	float diff = sin(PL_THETA * dt) / ((axis == 0 ? r.cos_ta : r.cos_tb) * ca * PL_TAN_THETA);  // x_cam - x_A
+	float den = (axis == 0 ? r.ka : r.kb) + diff * r.dN;
 	if (abs(den) < 1e-12) {
 		return 1e30;
 	}
-	float dt = (float(pc.cam[axis] - A) + pc.cam_frac[axis]) / PL_FACE_HALF;
-	float diff = sin(PL_THETA * dt) / ((axis == 0 ? r.cos_ta : r.cos_tb) * ca * PL_TAN_THETA);  // x_cam - x_A
 	return -r.oN * diff / den;
 }
 
@@ -170,26 +174,34 @@ vec2 sphere_t(PRay r, int Y) {
 	return vec2(min(t1, t2), max(t1, t2));
 }
 
-// The level-0 grid coordinates (a, y, b) of world point p, as floats.
-vec3 grid_of(vec3 p) {
-	float pn = dot(p, PL_N[g_face]);
-	float a = pl_unwarp(dot(p, PL_U[g_face]) / pn) * PL_FACE_HALF;
-	float b = pl_unwarp(dot(p, PL_V[g_face]) / pn) * PL_FACE_HALF;
-	float y = (length(p) - PL_R0_M) / PL_VOXEL_M;
-	return vec3(a, y, b);
-}
-
-ivec3 cell_at_p(int L, vec3 p) {
-	return ivec3(floor(grid_of(p) / float(1 << L)));
-}
-
-// cell_at_p but for grid axis `skip`, left 0 (the caller sets it): one atan or sqrt fewer.
-ivec3 cell_at_p_but(int L, vec3 p, int skip) {
-	float pn = dot(p, PL_N[g_face]);
-	float a = skip == 0 ? 0.0 : pl_unwarp(dot(p, PL_U[g_face]) / pn) * PL_FACE_HALF;
-	float b = skip == 2 ? 0.0 : pl_unwarp(dot(p, PL_V[g_face]) / pn) * PL_FACE_HALF;
-	float y = skip == 1 ? 0.0 : (length(p) - PL_R0_M) / PL_VOXEL_M;
-	return ivec3(floor(vec3(a, y, b) / float(1 << L)));
+// The ring-L cell of the ray's point at t, worked out from the camera's own grid position: each axis as
+// the camera's coordinate plus how far the ray has moved along it, that difference taken directly (no
+// world position: at 2 km from the centre a float32 point is ~0.002 voxel off sideways, and a ray
+// crossing a plane at a shallow angle then lands in the next column up to ~10 cm early or late along
+// itself, not where plane_t says: a voxel met through its side, lines through the view).
+//   a: x(t) - x_cam = t k / (oN + t dN), then atan(T x) - atan(T x_cam) = atan(T dx / (1 + T^2 x x_cam));
+//   y: |p| - |o| = (2 t o.d + t^2) / (|p| + |o|).
+// Axis `skip` is left 0 (the caller sets it).
+ivec3 cell_at_t(int L, PRay r, float t, int skip) {
+	ivec3 c = ivec3(0);
+	float den = r.oN + t * r.dN;
+	for (int axis = 0; axis < 3; axis += 2) {
+		if (axis == skip) {
+			continue;
+		}
+		float xc = axis == 0 ? r.xa_cam : r.xb_cam;
+		float dx = t * (axis == 0 ? r.ka : r.kb) / den;
+		float du = atan(PL_TAN_THETA * dx / (1.0 + PL_TAN_THETA * PL_TAN_THETA * xc * (xc + dx))) / PL_THETA;
+		float w = pc.cam_frac[axis] + du * PL_FACE_HALF;
+		c[axis] = (pc.cam[axis] + int(floor(w))) >> L;
+	}
+	if (skip != 1) {
+		float q = t * (2.0 * r.od + t);
+		float dr = q / (sqrt(max(r.r_cam * r.r_cam + q, 0.0)) + r.r_cam);
+		float w = pc.cam_frac[1] + dr / PL_VOXEL_M;
+		c[1] = (pc.cam[1] + int(floor(w))) >> L;
+	}
+	return c;
 }
 
 uint top_child(uvec2 m) {
@@ -235,10 +247,11 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 		return h;  // behind the face: no grid here
 	}
 	int L = 0;
-	ivec3 cell = cell_at_p(0, p0);
+	ivec3 cell0 = cell_at_t(0, ray, t, -1);
+	ivec3 cell = cell0;
 	while (L < nrings && !in_window(L, cell, L + 1 < nrings ? jitter : 0)) {
 		L++;
-		cell = cell_at_p(L, p0);
+		cell = cell0 >> L;
 	}
 	if (L >= nrings) {
 		return h;
@@ -384,8 +397,15 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 			ka = A;
 			ca = plane_t(ray, 0, A);
 		}
-		if (ca > t && ca < t_exit) {
-			t_exit = ca;
+		// A side the ray moves towards, worked out a hair behind it (rounding where the ray passes along
+		// an edge of the box and two sides tie), is left now. Skipping it left the ray in the wrong
+		// cell: light dashes along voxel edges. Not further behind: a ray whose way along a slows to
+		// nothing before the next plane never meets it, and its "crossing" is behind the camera (a
+		// streak in the sky, along the camera's own plane). A side the ray moves away from is never
+		// tested.
+		float eps = 0.002 + 1e-4 * t;
+		if (ca > t - eps && max(ca, t) < t_exit) {
+			t_exit = max(ca, t);
 			axis = 0;
 			side = ray.sa;
 		}
@@ -394,8 +414,8 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 			kb = B;
 			cb = plane_t(ray, 2, B);
 		}
-		if (cb > t && cb < t_exit) {
-			t_exit = cb;
+		if (cb > t - eps && max(cb, t) < t_exit) {
+			t_exit = max(cb, t);
 			axis = 2;
 			side = ray.sb;
 		}
@@ -406,13 +426,17 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 		cy0 = so;
 		ky1 = Yi;
 		cy1 = si;
-		if (so.y > t && so.y < t_exit) {
-			t_exit = so.y;
+		// The same for the spheres, each only the way the ray goes at t: the outer sphere's far root while
+		// it goes up (o.d + t > 0), the inner sphere's near root while it goes down. Near the tangent
+		// both roots are ~t: allowed both ways, a grazing ray stepped down and up again to the step cap.
+		bool inward = ray.od + t < 0.0;
+		if ((so.y > t || (!inward && so.y > t - eps)) && max(so.y, t) < t_exit) {
+			t_exit = max(so.y, t);
 			axis = 1;
 			side = 1;
 		}
-		if (si.x > t && si.x < t_exit) {
-			t_exit = si.x;
+		if ((si.x > t || (inward && si.x > t - eps)) && max(si.x, t) < t_exit) {
+			t_exit = max(si.x, t);
 			axis = 1;
 			side = -1;
 		}
@@ -427,8 +451,20 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 		if (all(equal(bhi - blo, ivec3(1)))) {
 			nc = cell;  // a single cell: only the exit axis changes
 		} else {
-			nc = cell_at_p_but(L, ray.o + ray.d * t, axis);
+			nc = cell_at_t(L, ray, t, axis);
 			nc = clamp(nc, blo, bhi - 1);
+			// Never back along an axis: a and b only go one way along a ray, y the way it goes at t.
+			// Worked out a hair behind (it and the crossings are separate sums), the cell went back,
+			// that side was again a hair behind and left at once: back and forth to the step cap.
+			if (axis != 0) {
+				nc.x = ray.sa > 0 ? max(nc.x, cell.x) : min(nc.x, cell.x);
+			}
+			if (axis != 2) {
+				nc.z = ray.sb > 0 ? max(nc.z, cell.z) : min(nc.z, cell.z);
+			}
+			if (axis != 1) {
+				nc.y = ray.od + t < 0.0 ? min(nc.y, cell.y) : max(nc.y, cell.y);
+			}
 		}
 		nc[axis] = side > 0 ? bhi[axis] : blo[axis] - 1;
 		cell = nc;
@@ -495,8 +531,13 @@ void main() {
 		ray.od = dot(cam_now, rd);
 		ray.r_cam = PL_R0_M + cam_g(1) * PL_VOXEL_M;
 		float oU = dot(cam_now, PL_U[g_face]), oV = dot(cam_now, PL_V[g_face]);
-		ray.sa = ray.dU * ray.oN - oU * ray.dN >= 0.0 ? 1 : -1;
-		ray.sb = ray.dV * ray.oN - oV * ray.dN >= 0.0 ? 1 : -1;
+		// x = (oU + t dU) / (oN + t dN): dx/dt = oN k / (oN + t dN)^2, so k's sign is a's way.
+		ray.xa_cam = oU / ray.oN;
+		ray.xb_cam = oV / ray.oN;
+		ray.ka = ray.dU - ray.xa_cam * ray.dN;
+		ray.kb = ray.dV - ray.xb_cam * ray.dN;
+		ray.sa = ray.ka >= 0.0 ? 1 : -1;
+		ray.sb = ray.kb >= 0.0 ? 1 : -1;
 		ray.cos_ta = cos(PL_THETA * cam_g(0) / PL_FACE_HALF);
 		ray.cos_tb = cos(PL_THETA * cam_g(2) / PL_FACE_HALF);
 		float t_near = length(vn);
@@ -587,6 +628,18 @@ void main() {
 				color = vec4(albedo, 1.0);
 			} else if (debug_view == DEBUG_MOTION) {
 				color = vec4(clamp(abs(motion * vec2(pc.size)) / 8.0, 0.0, 1.0), 0.0, 1.0);
+			} else if (debug_view == DEBUG_SEAMS) {
+				// The hit cell's level-0 extent against the face's edge at +-FACE_HALF.
+				int L = h.level;
+				ivec2 lo = h.cell.xz << L, hi = lo + (1 << L);
+				const int E = int(PL_FACE_HALF);
+				bool past = any(greaterThanEqual(lo, ivec2(E))) || any(lessThan(hi, ivec2(-E + 1)));
+				bool edge = any(equal(lo, ivec2(E))) || any(equal(hi, ivec2(-E)));
+				if (edge) {
+					color.rgb = vec3(1.0);
+				} else if (past) {
+					color.rgb = mix(color.rgb, vec3(1.0, 0.45, 0.1), 0.45);
+				}
 			} else if (debug_view == DEBUG_RINGS) {
 				color = vec4(heat(float(h.level) / float(max(pc.cam.w - 1, 1))) * (0.5 + 0.5 * ndl), 1.0);
 			}

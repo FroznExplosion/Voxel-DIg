@@ -3,6 +3,16 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: Planet march leaks fixed; G shows the seams
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 9.
+
+- Light dashes along voxel edges, lines through the view and a streak in the sky were rays leaving a
+  cell wrongly: the next cell is now worked out from the camera's grid position (not a float32 world
+  point 2 km out), edge ties are taken together, a cell never steps back. Same cost.
+- G tints voxels past the home face's edge (seams are otherwise invisible). `--planet-closeups` for
+  close views. `--planet-shots` 7/7.
+
 ## 2026-12-21: Planet seams without a gap; a cheaper march; T jumps to seams
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 8.

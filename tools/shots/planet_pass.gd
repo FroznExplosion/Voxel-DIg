@@ -95,6 +95,9 @@ func _run() -> void:
 	var cg := maxf(scene.planet.surface_radius(coast), r)
 	var ce := coast.cross(Vector3.UP if absf(coast.y) < 0.9 else Vector3.RIGHT).normalized()
 	await _shot("coast", coast * (cg + 30.0), coast * (r - 30.0) + ce * 400.0)
+	if "--shots-only" in OS.get_cmdline_user_args():
+		get_tree().quit(0)
+		return
 	var flat := _find(15.0, 120.0, true)
 	await _walk(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized())
 	scene.set_walking(false)
