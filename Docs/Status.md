@@ -3,6 +3,18 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: A round planet you can leave for space
+
+Details: [PlanetPlan.md](PlanetPlan.md). Scene `scenes/planet.tscn`.
+
+- A 2 km cubed-sphere planet of 5 cm voxels: from orbit its height map is traced with the sea and an
+  atmosphere; near the ground the LOD rings sit on the grid of the cube face under you, drawn by a
+  march through curved cells. Fly from the ground to orbit; V walks (gravity toward the core); the
+  mouse digs and builds; edits survive the rings being rebuilt on the next face.
+- Frames 1.3-2.0 ms (3070 Ti): the march 1.3 ms on the ground (twice the flat world's), the planet
+  pass 0.03 ms there and 0.17 ms from orbit. `--planet-shots` 4/4.
+- Not yet: caves, water simulation, falling pieces on the planet.
+
 ## 2026-12-20: A sea channel cut off from the sea is a pond
 
 Details: [WaterPlan.md](WaterPlan.md) section 22.

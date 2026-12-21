@@ -13,11 +13,11 @@ prior art: `E:\Game Projects\sta\Docs\23_CUBED_SPHERE_BLOCKY.md` (designed and m
 2. **The planet from afar** (done, section 4): a height map of the six faces, traced by the
    renderer's planet pass; the sea; the atmosphere (sky shader and haze); the planet scene with a fly
    camera from the ground to orbit.
-3. **Voxels near the ground**: the LOD rings on the grid of the face under the camera, generated from
+3. **Voxels near the ground** (done, section 5): the LOD rings on the grid of the face under the camera, generated from
    `planet_height` (CPU and GPU), drawn by a march through the curved cells (section 5).
-4. **Walking and digging**: the player in grid coordinates (gravity toward the core is -y there),
+4. **Walking and digging** (done, section 6): the player in grid coordinates (gravity toward the core is -y there),
    colliding with ring 0 as on the flat world; edits in grid coordinates.
-5. **Crossing a face's edge**: the rings rebuilt on the next face's grid past a margin, the edits
+5. **Crossing a face's edge** (done, section 6): the rings rebuilt on the next face's grid past a margin, the edits
    carried over (section 5).
 6. Later: caves (3D noise from world positions), water (columns point at the core: the grid's y),
    bodies, the far pass faster (tile maxima), the sea's waves.
@@ -65,9 +65,9 @@ to the next.
 - Cost (`--planet-shots`, NOT quiet: another chat's Godot and the editor were running; frames capped
   at 60 Hz): the planet pass 0.18 ms from orbit, 0.37 at the terminator, 0.2 from 1.5 km, 0.87 from
   150 m, **3.1 ms on the ground** (grazing rays take many steps). To do: tile maxima, and starting the
-  trace where the voxel rings end once they draw the near ground.
+  trace where the voxel rings end once they draw the near ground (done in step 3).
 
-## 5. Voxels near the ground (step 3, design)
+## 5. Voxels near the ground (step 3)
 
 - One RingSet on the grid of the face under the camera (its **home face**), running past the face's
   edge (|t| <= 1.3; air beyond). The rings, packer, uploads and GPU generation are the flat world's;
@@ -81,3 +81,53 @@ to the next.
 - Past a margin beyond the home face's edge (~100 m), the rings are rebuilt on the next face's grid
   (the far pass shows the land meanwhile) and the edit log is carried over by mapping each op through
   the world.
+- As built: `shaders/voxel_planet_march.glsl` (face in push flags bits 8-10). A face coordinate along a
+  straight ray only ever grows or only shrinks (x = (oU + t dU) / (oN + t dN)), so a box is left
+  through one a side, one b side, or a sphere: two plane tests and two sphere tests a step. Plane
+  crossings are worked out from the camera's own grid position (tan u - tan v = sin(u - v) /
+  (cos u cos v)) and spheres in the stable quadratic form, so float error stays a small fraction of a
+  voxel 2 km from the centre. A one-voxel box needs no inverse map (only the exit axis changes).
+  Misses write depth -t (where the ray left the rings); the planet pass traces the map from there.
+- The generator: `TerrainGen::set_planet_face` (CPU) and the passes compiled with `TG_PLANET_FACE`
+  (GPU, one variant a face, made on first use); air past |t| = 1.3; no caves. The heights' noise
+  points are quarter voxels (whole voxels stepped neighbouring columns by 2: cliff speckles), and the
+  two finest octaves are calmer than the flat world's (3D noise along a row is steeper than 2D).
+- Sectors over the planet's highest possible ground (y 14,000) are air without computing heights.
+- A jump of more than 300 m in a frame builds the rings anew (they move a sector a step: following a
+  2 km jump took 15 s; anew 0.14-0.33 s).
+
+## 6. Walking, digging, crossing faces (steps 4-5)
+
+- **PlanetWalker**: a box 0.6 x 1.8 m in ring 0's grid (`VoxelRings.move_box`: y, then x, then z,
+  stopped at solid voxels, ledges up to 0.55 m climbed, voxels outside ring 0 count as solid). Each
+  frame's move is worked out in metres and turned into grid units through the face's grid, so the
+  cells' 3.6..5.4 cm widths are accounted for. The overlap test ignores 3% of a voxel: positions are
+  float32 world metres (~0.005 voxel at 2 km) and a body resting on a voxel came back a hair inside
+  it, blocked by the ground it stood on (65 of 300 frames blocked; now 15, walking 18-20 m in 5 s).
+- **PlanetTool**: left button digs a sphere where the view meets the ground (10 m), right fills one
+  with dirt; `VoxelRings.raycast` and the edits map through the face's grid.
+- **Faces**: past 4% beyond the home face's edge (~60 m) the rings are built on the next face. Edits
+  are kept by the scene in world metres and played into every new set of rings.
+- V switches walking and flying. `--planet-shots` checks: standing, a 5 s walk on gentle ground, a
+  dig, the hole after the rings are built anew (4/4).
+
+## 7. Measured (2026-12-21, quiet by tasklist, RTX 3070 Ti, uncapped, `--planet-shots`)
+
+| view | march | planet pass | frame |
+|---|---|---|---|
+| orbit (5 km) | 0.47 ms | 0.17 ms | 1.26 ms |
+| terminator | 0.46 | 0.20 | 1.28 |
+| 1.5 km up | 0.75 | 0.02 | 1.40 |
+| 150 m up | 0.85 | 0.03 | 1.55 |
+| on the ground | 1.31 | 0.03 | 1.98 |
+| coast, 30 m | 1.00 | 0.04 | 1.68 |
+
+The curved march is about twice the flat world's (`--fly` the same hour: 0.36-0.66 ms, unchanged by
+this work). Flat-world probes after the shared changes: gen 18, ring 16, edit 14, far 10, island 6,
+gpu_gen 8, gpu_ring 49, all passing.
+
+**Left:** caves; water (the sea is drawn, not simulated; no swimming); bodies (pieces cut loose are
+not detected on the planet); crossing a face rebuilds every ring (the map shows meanwhile, ~0.2 s);
+box edits mapped to a new face's grid are approximate (spheres are exact); the far pass's tile
+maxima unused; the march's cost near the ground.
+
