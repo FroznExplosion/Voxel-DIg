@@ -70,6 +70,20 @@ func _run() -> void:
 				await get_tree().process_frame
 			await _frames(20)
 			get_viewport().get_texture().get_image().save_png("res://shots/view_%s%s.png" % [nm, tag])
+	if "--beacons" in OS.get_cmdline_user_args():
+		# M's corner beacons: from orbit over a corner, and from the ground 300 m from one.
+		scene.toggle_corner_beacons()
+		var k := Vector3(1, 1, 1).normalized()
+		var side := k.cross(Vector3.UP).normalized()
+		var nd := (k + side * 0.15).normalized()
+		var views := {"orbit": [k.rotated(side, 0.5) * 4500.0, k * 2000.0], "near": [nd * (maxf(scene.planet.surface_radius(nd), scene.planet.get_radius()) + 10.0), k * 2050.0]}
+		for nm in views:
+			cam.look_from(views[nm][0], views[nm][1])
+			await _frames(5)
+			while not scene.is_settled():
+				await get_tree().process_frame
+			await _frames(20)
+			get_viewport().get_texture().get_image().save_png("res://shots/beacons_%s.png" % nm)
 	if "--topdown" in OS.get_cmdline_user_args():
 		# Straight down from 6 m and 40 m: at seam 0 (an edge) and a face's middle.
 		var spots := {"edge": scene.seams[0][0]}

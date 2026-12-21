@@ -239,3 +239,16 @@ differs (height, material or patch), because the column's point on the sphere is
 and double on the CPU and rounds the other way. The GPU makes only rings 1+ and the CPU ring 0, so
 nothing draws the same spot twice; the check allows 0.1% (a real port error differs in a quarter to
 half of all voxels). Exact agreement would need a shared table of the warp and integer normalising.
+
+## 11. The corners under the sea; M shows them (2026-12-21)
+
+On seed 7 all 8 cube corners are under the sea (39-94 m) and 18% of the edges are land (32% of the
+planet). Over seeds 1-20: corners 30% land, edges 40%, the planet 45%. Not chance: the largest octave
+and the mountain mask have cells of 2^16 quarter voxels (~820 m), aligned with the cube's axes and the
+same in every seed, so every corner sits at the same place in its cell (all three fractions ~0.41),
+every edge at the same place along two axes (~0.73): near a cell's middle, where trilinear value noise
+varies least; the sea is over the mean height, so less variation is less land. A seed-dependent offset
+per octave would end it but moves every coast; kept as it is (the corners, where the grid is most
+skewed, are mostly hidden under the sea). **M** puts beacons at the 8 corners: a pillar from the sea
+floor to 150 m over the sea, a label seen through the ground (on the camera's half of the planet) with
+the corner's name, the sea's depth and the distance. `--planet-closeups --beacons` takes pictures.
