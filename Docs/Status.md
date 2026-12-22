@@ -3,6 +3,20 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: The planet is saved
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 20.
+
+- By itself (20 s after a change at the soonest, F8, and at the end), and loaded at the start: edits, water, pieces still
+  falling, the player. The save before is kept; a damaged one falls back to it. Shift + F9 twice: a new planet.
+- New `planet_save_probe` 8/8; `--planet-shots --part=save` 3/3 then `--part=load` 8/8, and 3/3, 6/6 when killed after a save.
+- Fixed, the flat world too: after a jump, water and pieces waited for the ground of a fresh dig until the whole
+  simulation region was built (9,151 ms, now 16-23: `sim_probe` 12). Poured water stood as a tower meanwhile.
+- Fixed: a switch of area lost ~3% of a small pond. The renderer leaked a shader and a pipeline.
+- Still busy-machine checks, in main as here: `edit_probe` 3 (one of two runs in each), `sim_probe` 10 (6.0-8.0 ms side by
+  side in both, limit 6). `water_ring_probe` 2 failed once (its pour fell into a running tick), then passed 3 of 3.
+- Other programs were running: the times are for scale.
+
 ## 2026-12-22: Sun shadows, step 1: the sun's part apart
 
 Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). No shadows yet, and nothing looks different.

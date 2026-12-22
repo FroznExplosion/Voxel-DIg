@@ -485,8 +485,38 @@ falls pieces could be missing in the next area.
 - **Cost** (other programs running, so rough): with 100,000 edits over the planet 1-2 ms on the main thread, 15 ms on
   the thread; the old way 45-60 ms on the main thread. 24 big pieces: 1.4-2 s on the thread, once.
 
-**Known limits.** Edits are not saved to disk. Two checks depend on how busy the machine is, with and
-without this change: a plank in a stream sometimes sticks (`water_ring_probe` 17), and the pond of
-`--part=water` can read 2.29 m deep before a switch and 1.07 after (check 7).
+**Known limits.** A plank in a stream sometimes sticks, with and without this change (`water_ring_probe` 17).
+(The pond of `--part=water` that read 2.29 m before a switch and 1.07 after: found, section 20.)
 
-**Left:** pieces set down on the far map; saving a planet.
+**Left:** see the end of section 20.
+
+## 20. A planet is saved (2026-12-22)
+
+- **By itself** (`PlanetSaver`): 20 s after a change at the soonest, on F8, and when the scene ends; it is there the
+  next time. Killed (the editor's Stop), what was done since the last save is lost. Shift + F9 twice: a new planet; the
+  old one's file stays beside it with the time in its name (rename it back to `planet_7.save` to return to it).
+- **In it** (`core/planet_save`, `VoxelPlanetSave`): every edit in the order made, the water of every area, the pieces
+  still falling with their speed, where the player is and looks, the brush and the bucket. Not the ground, only its seed:
+  **a change to the terrain generator moves the ground under old saves**.
+- **The file**, `user://planet_7.save`: tagged parts (unknown ones are passed over), zstd, a checksum. Written beside the
+  old one, which then becomes `.bak`: at every moment there is a whole save. A damaged one is kept as `.bad` and the
+  `.bak` loaded; a newer version's or another planet's is left alone and nothing is saved.
+- **Without a hitch**: the edits stay where they are and are read on a thread, the water is copied by its own worker
+  between two ticks, the main thread takes the pieces' poses.
+- **Tests never touch the player's save**: test windows, headless runs and runs with flags do not save, unless given a file
+  of their own (`--save=FILE`).
+- The scene built its rings twice at the start (its first frame took the start for a jump): once now.
+- **Fixed on the way: water and pieces waited ~9 s for the ground after a jump.** A dig sends its sectors to the
+  simulation's region to be worked out again; they went behind the whole region (3,600 columns) when that was
+  still being built. Poured water stood there as a tower. They go first now: 16-23 ms, was 9,151 (`sim_probe` 12).
+- **Fixed: every area switch lost some water.** What a column holds past its whole voxels was dropped (3% of a small
+  pond); it is carried now, and saved. The pond of `--part=water` keeps 9.60 of 10 m3 over a switch, was 9.27.
+- **Checked.** `planet_save_probe` (8): the same voxels, the same bytes when saved again, damaged and half-written files,
+  refusals. `--planet-shots --part=save --save=FILE`, then `--part=load` (also with `--die`: killed after a save): edits,
+  far map, the player, a pillar in mid-fall, a pond (10.00 of 10.00 m3), a spring; a new planet.
+- **Cost** (other programs running): 100,000 edits and 24 big pieces: 90 MB, 2.3 MB in the file; 0.1 ms on the
+  main thread, 117 ms on the other; loaded in 0.2 s. A small planet: a few kB, 1-3 ms.
+
+**Known limits.** One planet at a time, no list of saves. Two games open at once write the same file: the last wins.
+
+**Left:** pieces set down on the far map.

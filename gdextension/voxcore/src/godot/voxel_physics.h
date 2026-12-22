@@ -5,6 +5,7 @@
 #include "core/bodies.h"
 #include "core/far_terrain.h"
 #include "core/physics_world.h"
+#include "core/planet_save.h"
 #include "godot/voxel_rings.h"
 #include "godot/voxel_water.h"
 
@@ -72,6 +73,11 @@ public:
 	// write_bodies: every body into the voxels where it is (before a jump). Return how many.
 	int take_bodies_from(const Ref<VoxelPhysics> &old);
 	int write_bodies();
+	// C++ (VoxelPlanetSave): the bodies as they are, left falling; specks still waiting for the ground under
+	// them as edits, where they were cut. And a save's bodies, falling on here (the
+	// scene starts on the grid they were on).
+	void copy_bodies(std::vector<vox::SavedBody> &out, std::vector<vox::PlanetEdit> &specks) const;
+	int add_saved(const std::vector<vox::SavedBody> &saved);
 	// PROBES: the solid voxels of [lo, hi) as a piece, turned by `degrees` about `axis` at its corner: what taking it
 	// out of the world and writing it back cost (uints of the log's room, ms here), and how many voxels are written.
 	// The world is not changed.

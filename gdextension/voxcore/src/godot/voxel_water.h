@@ -139,6 +139,15 @@ public:
 	// this one's grid, on this one's worker (is_busy until it is done). Water over a kilometre from the
 	// grid's centre is kept as it was, for when its area comes back. False: one of them is ticking.
 	bool begin_import(const Ref<VoxelWater> &old);
+	// A save (VoxelPlanetSave): begin_save asks for a copy of all the water, made on the worker between two
+	// ticks from the next frame() on; is_save_ready says when. finish_save waits for it (the program ends).
+	void begin_save() { save_ = SAVE_ASKED; }
+	bool is_save_ready() const { return save_ == SAVE_COPYING && !busy_.load(); }
+	void finish_save();
+	// C++: the copy, once. False when none is ready.
+	bool take_saved(std::vector<vox::WaterCarry> &out);
+	// C++: the water of a save laid on this one's grid, as begin_import.
+	bool begin_load(const std::vector<vox::WaterCarry> &saved);
 	// Paused: no ticks start (a switch is under way); changed tiles still go to the renderer.
 	void set_paused(bool on) { paused_ = on; }
 	bool get_paused() const { return paused_; }
@@ -194,6 +203,10 @@ private:
 	vox::PlanetFace chart_ = {};
 	bool paused_ = false, packed_ = false;
 	std::atomic<bool> camera_in_sea_{ false };
+	enum Save : uint8_t { SAVE_NONE, SAVE_ASKED, SAVE_COPYING } save_ = SAVE_NONE;  // main thread
+	std::vector<vox::WaterCarry> saved_;  // the worker's while busy_
+	void copy_for_save();
+	void lay(std::shared_ptr<std::vector<vox::WaterCarry>> carries);
 	std::vector<vox::WaterCarry> stash_;  // water too far from this grid's centre to lie on it
 	// A world position in the grid's metres (the flat world: as it is).
 	void to_metres(const Vector3 &p, double out[3]) const;

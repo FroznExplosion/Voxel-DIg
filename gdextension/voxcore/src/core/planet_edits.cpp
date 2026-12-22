@@ -65,7 +65,7 @@ void PlanetEdits::add_sphere(const double centre[3], double radius_m, EditMode m
 	add(std::move(e));
 }
 
-void PlanetEdits::add_mask(const EditOp &op, const float chart[4]) {
+PlanetEdit planet_piece_edit(const EditOp &op, const float chart[4]) {
 	PlanetEdit e;
 	e.op = op;
 	std::copy(chart, chart + 4, e.chart);
@@ -78,7 +78,28 @@ void PlanetEdits::add_mask(const EditOp &op, const float chart[4]) {
 		planet_to_world(F, g, w);
 		e.reach_m = std::max(e.reach_m, std::sqrt((w[0] - e.centre[0]) * (w[0] - e.centre[0]) + (w[1] - e.centre[1]) * (w[1] - e.centre[1]) + (w[2] - e.centre[2]) * (w[2] - e.centre[2])));
 	}
+	return e;
+}
+
+void PlanetEdits::add_mask(const EditOp &op, const float chart[4]) {
+	add(planet_piece_edit(op, chart));
+}
+
+void PlanetEdits::add_saved(PlanetEdit &&e) {
+	if (e.op.is_piece()) {
+		add_mask(e.op, e.chart);
+		return;
+	}
+	e.reach_m = e.radius_m;
 	add(std::move(e));
+}
+
+void PlanetEdits::all(std::vector<const PlanetEdit *> &out) const {
+	out.clear();
+	out.reserve(edits_.size());
+	for (const PlanetEdit &e : edits_) {
+		out.push_back(&e);
+	}
 }
 
 void PlanetEdits::add(PlanetEdit &&e) {
