@@ -460,6 +460,19 @@ bool planet_raycast(const RingSet &set, const EditList *ops, const PlanetFace &c
 		std::copy(v, v + 3, hit);
 		std::copy(have_prev ? prev : v, (have_prev ? prev : v) + 3, before);
 	};
+	// Past ring 0, voxels a brick at a time (the last one kept): a ray stays in one for many steps, and
+	// one voxel costs its whole brick's heights and caves.
+	std::vector<Value> dense;
+	int32_t brick[3] = { INT32_MIN, 0, 0 };
+	auto solid = [&](const int32_t v[3]) {
+		const int32_t b[3] = { v[0] >> 4, v[1] >> 4, v[2] >> 4 };
+		if (dense.empty() || b[0] != brick[0] || b[1] != brick[1] || b[2] != brick[2]) {
+			dense.resize(BRICK_VOXELS);
+			generate_brick_values(gen, ops, b[0], b[1], b[2], dense.data());
+			std::copy(b, b + 3, brick);
+		}
+		return dense[dense_index(v[0] & 15, v[1] & 15, v[2] & 15)] != 0;
+	};
 	double ga[3], gb[3];
 	if (!grid_at(0.0, ga)) {
 		return false;  // the camera is never on the far side of its own area's grid
@@ -584,7 +597,7 @@ bool planet_raycast(const RingSet &set, const EditList *ops, const PlanetFace &c
 		const double above_b = above_at(gb);
 		if (above < NEAR || above_b < NEAR || near_fill(t, tb)) {
 			const bool hit_it = walk_line(ga, gb, [&](const int32_t v[3]) {
-				if (world_voxel(gen, ops, v[0], v[1], v[2]) != 0) {
+				if (solid(v)) {
 					found(v);
 					return true;
 				}

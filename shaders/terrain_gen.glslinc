@@ -168,6 +168,20 @@ int tg_cave_depth_max(int level) {
 #define TG_CHAMBER_LOG2_A 8
 #define TG_CHAMBER_LOG2_B 6
 #define TG_CHAMBER_THRESHOLD 50000
+#ifdef TG_PLANET
+// The planet (Docs/PlanetPlan.md section 16): the cave noises are sampled at the world's points, in
+// quarter voxels (planet.h planet_cave_point), so their cells are 4x. tg_cave_point: grid point g (level-0
+// cells, continuous). tg_cave_box: the box, in that space, of the grid cube at g0 of side w (its corners'
+// and `margin`), its centre c and how far the box reaches from it.
+#define TG_CAVE_SHIFT 2
+ivec3 tg_cave_point(vec3 g);
+void tg_cave_box(vec3 g0, float w, int margin, out ivec3 lo, out ivec3 hi, out ivec3 c, out ivec3 ext);
+// The noise at a voxel's centre as ring 0 has it (TerrainGen::planet_cave_hits): blended between points
+// every 4 voxels.
+int tg_cave_lattice(uint seed, ivec3 p, int cl, uint salt);
+#else
+#define TG_CAVE_SHIFT 0
+#endif
 
 uint tg_hash5(uint seed, int x, int y, int z, uint salt) {
 	uint h = seed * 0x9E3779B1u ^ uint(x) * 0x85EBCA77u ^ uint(y) * 0x165667B1u ^ uint(z) * 0xC2B2AE3Du ^ salt * 0x27D4EB2Fu;
@@ -208,7 +222,7 @@ int tg_noise3(uint seed, int x, int y, int z, int cell_log2, uint salt) {
 
 // The range of a cave noise over a brick (as NoiseBlock::init + range): the centre voxel's value
 // plus the most the noise can change within `ext` voxels, clipped to the corners' range.
-ivec2 tg_noise3_range(uint seed, ivec3 lo, ivec3 hi, ivec3 c, int ext, int cl, uint salt) {
+ivec2 tg_noise3_range(uint seed, ivec3 lo, ivec3 hi, ivec3 c, ivec3 ext, int cl, uint salt) {
 	const ivec3 base = lo >> cl;
 	const ivec3 n = min(ivec3(4), (hi >> cl) + ivec3(2) - base);
 	int v[64];
@@ -241,9 +255,8 @@ ivec2 tg_noise3_range(uint seed, ivec3 lo, ivec3 hi, ivec3 c, int ext, int cl, u
 		}
 	}
 	const int64_t cell2 = int64_t(2) << cl;
-	const int64_t ex = int64_t(ext);
-	const int64_t b = int64_t(32) + (int64_t(3) * e0 * ex + cell2 - int64_t(1)) / cell2 + (int64_t(3) * e1 * ex + cell2 - int64_t(1)) / cell2 +
-			(int64_t(3) * e2 * ex + cell2 - int64_t(1)) / cell2;
+	const int64_t b = int64_t(32) + (int64_t(3) * e0 * int64_t(ext.x) + cell2 - int64_t(1)) / cell2 + (int64_t(3) * e1 * int64_t(ext.y) + cell2 - int64_t(1)) / cell2 +
+			(int64_t(3) * e2 * int64_t(ext.z) + cell2 - int64_t(1)) / cell2;
 	const int64_t vc = int64_t(tg_noise3(seed, c.x, c.y, c.z, cl, salt));
 	return ivec2(int(max(int64_t(mn), vc - b)), int(min(int64_t(mx), vc + b)));
 }
@@ -256,25 +269,28 @@ uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int h
 		return 0u;
 	}
 	const int s = 1 << level, hs = s >> 1;
-	const ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
-	const ivec3 hi = lo + ivec3(15 * s);
+	ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
+	ivec3 hi = lo + ivec3(15 * s);
 	const int dmin = hmin - hi.y, dmax = hmax - lo.y;
 	if (dmax < 0 || dmin > tg_cave_depth_max(level)) {
 		return 0u;
 	}
-	const ivec3 c = lo + ivec3(7 * s);
-	const int ext = 8 * s;
+	ivec3 c = lo + ivec3(7 * s);
+	ivec3 ext = ivec3(8 * s);
+#ifdef TG_PLANET
+	tg_cave_box(vec3(ivec3(bx, by, bz) * (16 * s)), float(16 * s), 4, lo, hi, c, ext);
+#endif
 	uint flags = 0u;
-	ivec2 r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2, 210u);
+	ivec2 r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2 + TG_CAVE_SHIFT, 210u);
 	if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
-		r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2, 211u);
+		r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2 + TG_CAVE_SHIFT, 211u);
 		if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
 			flags |= 1u;
 		}
 	}
 	if (level == 0 && dmax >= TG_CHAMBER_DEPTH_MIN) {
-		const ivec2 a = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_A, 200u);
-		const ivec2 b = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_B, 201u);
+		const ivec2 a = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_A + TG_CAVE_SHIFT, 200u);
+		const ivec2 b = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_B + TG_CAVE_SHIFT, 201u);
 		if ((2 * a.y + b.y) / 3 > TG_CHAMBER_THRESHOLD) {
 			flags |= 2u;
 		}
@@ -282,15 +298,29 @@ uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int h
 	return flags != 0u && level > 0 ? flags | 4u : flags;  // bit 2: the shallow limit (rings 1+)
 }
 
+// A cave noise at voxel centre p (a cell of `cl`); `lattice`: ring 0 on the planet.
+int tg_cave_noise(uint seed, ivec3 p, bool lattice, int cl, uint salt) {
+#ifdef TG_PLANET
+	if (lattice) {
+		return tg_cave_lattice(seed, p, cl, salt);
+	}
+	const ivec3 q = tg_cave_point(vec3(p));
+	return tg_noise3(seed, q.x, q.y, q.z, cl + TG_CAVE_SHIFT, salt);
+#else
+	return tg_noise3(seed, p.x, p.y, p.z, cl, salt);
+#endif
+}
+
 // Is the voxel centre p, `depth` under its column's surface, a cave (given the brick's flags)?
 bool tg_cave_at(uint seed, uint flags, ivec3 p, int depth) {
 	if (tg_sea_sealed(p.y, depth) || (flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
 		return false;
 	}
+	const bool ring0 = (flags & 4u) == 0u;
 	if ((flags & 1u) != 0u) {
-		const int a = tg_noise3(seed, p.x, p.y, p.z, TG_TUNNEL_LOG2, 210u) - 32768;
+		const int a = tg_cave_noise(seed, p, ring0, TG_TUNNEL_LOG2, 210u) - 32768;
 		if (a > -TG_TUNNEL_WIDTH && a < TG_TUNNEL_WIDTH) {
-			const int b = tg_noise3(seed, p.x, p.y, p.z, TG_TUNNEL_LOG2, 211u) - 32768;
+			const int b = tg_cave_noise(seed, p, ring0, TG_TUNNEL_LOG2, 211u) - 32768;
 			if (b > -TG_TUNNEL_WIDTH && b < TG_TUNNEL_WIDTH) {
 				return true;
 			}
@@ -299,7 +329,7 @@ bool tg_cave_at(uint seed, uint flags, ivec3 p, int depth) {
 	if ((flags & 2u) == 0u || depth < TG_CHAMBER_DEPTH_MIN) {
 		return false;
 	}
-	const int n = (2 * tg_noise3(seed, p.x, p.y, p.z, TG_CHAMBER_LOG2_A, 200u) + tg_noise3(seed, p.x, p.y, p.z, TG_CHAMBER_LOG2_B, 201u)) / 3;
+	const int n = (2 * tg_cave_noise(seed, p, ring0, TG_CHAMBER_LOG2_A, 200u) + tg_cave_noise(seed, p, ring0, TG_CHAMBER_LOG2_B, 201u)) / 3;
 	return n > TG_CHAMBER_THRESHOLD;
 }
 
@@ -356,8 +386,8 @@ uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, i
 
 #ifdef TG_PLANET
 // The planet (Docs/PlanetPlan.md section 3; TerrainGen::planet_height): the octaves as 3D noise at the
-// column's direction on the sea's sphere. The generation passes are compiled with TG_PLANET and no
-// caves; the rings' chart (the grid they use, section 12) comes in the push constant, set by
+// column's direction on the sea's sphere. The generation passes are compiled with TG_PLANET;
+// the rings' chart (the grid they use, section 12) comes in the push constant, set by
 // tg_set_chart at the start of each pass.
 #include "planet.glslinc"
 
@@ -365,6 +395,41 @@ vec3 tg_chart_n, tg_chart_u, tg_chart_v;
 
 void tg_set_chart(vec4 q) {
 	pl_chart(q, tg_chart_n, tg_chart_u, tg_chart_v);
+}
+
+ivec3 tg_cave_point(vec3 g) {
+	const vec3 d = pl_dir_chart(tg_chart_n, tg_chart_u, tg_chart_v, g.x / PL_FACE_HALF, g.z / PL_FACE_HALF);
+	return ivec3(floor(d * ((36400.0 + g.y) * 4.0) + 0.5));  // PL_R0_M / PL_VOXEL_M
+}
+
+void tg_cave_box(vec3 g0, float w, int margin, out ivec3 lo, out ivec3 hi, out ivec3 c, out ivec3 ext) {
+	c = tg_cave_point(g0 + vec3(0.5 * w));
+	lo = c;
+	hi = c;
+	for (int i = 0; i < 8; ++i) {
+		const ivec3 p = tg_cave_point(g0 + w * vec3(float(i & 1), float((i >> 1) & 1), float(i >> 2)));
+		lo = min(lo, p - ivec3(margin));
+		hi = max(hi, p + ivec3(margin));
+	}
+	ext = max(hi - c, c - lo);
+}
+
+int tg_cave_lattice(uint seed, ivec3 p, int cl, uint salt) {
+	const ivec3 b = (p >> 2) * 4, w = 2 * (p & 3) + 1;
+	int f[2];
+	for (int dx = 0; dx < 2; ++dx) {
+		int e[2];
+		for (int dy = 0; dy < 2; ++dy) {
+			int v[2];
+			for (int dz = 0; dz < 2; ++dz) {
+				const ivec3 q = tg_cave_point(vec3(b + 4 * ivec3(dx, dy, dz)));
+				v[dz] = tg_noise3(seed, q.x, q.y, q.z, cl + TG_CAVE_SHIFT, salt);
+			}
+			e[dy] = v[0] + (((v[1] - v[0]) * w.z) >> 3);
+		}
+		f[dx] = e[0] + (((e[1] - e[0]) * w.y) >> 3);
+	}
+	return f[0] + (((f[1] - f[0]) * w.x) >> 3);
 }
 
 const int TG_PLANET_OCT_AMP[6] = int[6](2400, 1100, 320, 90, 14, 2);  // terrain_gen.cpp PLANET_OCTAVES

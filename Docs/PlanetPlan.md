@@ -370,6 +370,42 @@ area switches).
 
 **Limits.** A texel is ~3 m: digs under a couple of metres seldom show. The map colours by height and
 slope, so a crater's floor and a ball of dirt look like grass from orbit. `surface_radius` (the camera's
-altitude, where V puts the walker) is still the ground without edits.
+altitude) is still the ground without edits; V uses the ground as it is (section 16).
 
-**Left:** caves; bodies on the planet; water; edits kept per area.
+**Left:** see the end of section 16.
+
+## 16. Caves (2026-12-21)
+
+The flat world's caves (tunnels where two noises are both near their middle, chambers 4-40 m down where
+a third is high; Docs/CavePlan.md) with the noises sampled at the voxel's point **in the world**
+(`planet_cave_point`: the column's direction times the radius, in quarter voxels), not in the grid: a cave
+has one shape whichever area's grid it is seen in.
+
+- **Ring 0 (CPU)** samples the noises every 4 voxels, at grid points neighbouring bricks share, and
+  blends between them (`TerrainGen::planet_cave_hits`). **Ring 1 (GPU)**, only tunnels in the top 5 m,
+  samples every voxel. The bound that rules a brick out uses the box around its corners in the
+  noise's space (the brick is turned there).
+- **The sea is only where the generated ground is under its level** (`sea_at`, voxel_planet.glsl), as in
+  the flat world. It was a sphere drawn over everything, so caves, and pits dug, under its level inland
+  looked flooded. The far map's texels carry a land bit (heights are 15 bits now); at a shore the
+  shader works the exact height out. Near the sea caves stay sealed (`sea_sealed`).
+- **Ring 0's voxel pool was too small** for the caves on the planet's rougher ground: bricks that miss it
+  are drawn solid magenta (seen inside a cave). 24 -> 35 MB a renderer on the planet (the buffer stays
+  under 128 MiB); at seven places on the ground and in the cave band none misses and it is at most 73%
+  full. The flat world's peaks at 77% of its own.
+- **V** stands on the ground as it is: on a fill, in a hole, on a cave's floor when flying inside one.
+- **Far rays** read whole bricks past ring 0, not voxel by voxel: 2.2 -> 0.3 ms mean.
+- **Old rings are freed on a worker** after an area switch: on the main thread it cost a slow frame.
+- **Checked.** `planet_cave_probe` (4: 99% of voxels the same on two areas' grids, the rest at the walls;
+  none open under the sea; ring 1 as ring 0; entrances), `planet_pool_probe` (1), `gpu_gen_probe` (24 of
+  3.9 M voxels of deep bricks differ between GPU and CPU; flat still exact), `--planet-shots --part=caves`
+  (6). All 21 checks of `--planet-shots`, run in parts, pass.
+- **Cost** (other programs running): a brick 113 us without a cave, 118 with one; ring 1's caves change
+  neither the march nor the time to build the rings measurably; the planet pass 0.02-0.2 ms as before.
+
+**Open.** At the second area switch of `--part=cross` about one run in three still had a frame of ~35 ms
+(22-64 ms in every run before the change above; 8-15 ms in the others). Measured with a game running:
+to be looked at on a quiet machine. Caves have no darkness of their own: they are lit by the ambient light,
+as in the flat world.
+
+**Left:** bodies on the planet; water; edits kept per area.

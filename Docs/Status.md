@@ -3,6 +3,19 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: Caves on the planet
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 16.
+
+- The flat world's tunnels and chambers, sampled at points in the world: the same caves whichever area
+  they are seen from. Inland caves and pits under the sea's level are dry; the sea is only over
+  generated sea floor.
+- Ring 0's voxel pool is 11 MB larger a renderer on the planet: caves overflowed it (magenta blocks).
+- V stands on the ground as it is (fills, holes, cave floors). Old rings are freed on a worker.
+- `planet_cave_probe` 4/4, `planet_pool_probe` 1/1, `gpu_gen_probe` 12/12, `--planet-shots` (in parts)
+  21/21, flat-world probes pass.
+- Open: a ~35 ms frame at some area switches (one run in three, with other programs running).
+
 ## 2026-12-21: Edits show on the planet's far map
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 15.

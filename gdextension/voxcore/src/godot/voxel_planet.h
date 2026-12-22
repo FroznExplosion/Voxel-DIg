@@ -60,7 +60,9 @@ public:
 	Vector3 chart_to_grid(Quaternion q, Vector3 p) const;
 	Vector3 chart_to_world(Quaternion q, Vector3 g) const;
 
-	// For the renderer: heights (int16 y, level-0 voxels) packed two to a uint: face f, texel (i, j) at
+	// For the renderer: heights (y, level-0 voxels: 15 bits, signed) and in bit 15 whether the generated
+	// ground there is over the sea, edits or not (the sea is only where it is not: section 16), two to a
+	// uint: face f, texel (i, j) at
 	// f * S * S + j * S + i; then the max of each 16 x 16 tile, (S / 16)^2 a face, same order.
 	// `version` is the one the renderer's copy has (0: none); it is brought up to date. `full`: the
 	// copy must be made anew from out[0]; else `out` holds the stretches changed since. Render thread.
@@ -86,8 +88,11 @@ private:
 	// Edited texels' ground: solid runs (bottom, top) in level-0 voxels, ascending.
 	std::unordered_map<uint32_t, std::vector<std::pair<float, float>>> columns_;
 
-	int16_t get16(size_t k) const { return int16_t(uint16_t(map_[k >> 1] >> (16 * (k & 1)))); }
-	void set16(size_t k, int16_t v);
+	static constexpr int32_t H_MAX = 16383;
+	static uint16_t encode(int32_t y, bool land) { return uint16_t((uint32_t(y) & 0x7FFFu) | (land ? 0x8000u : 0u)); }
+	uint16_t raw16(size_t k) const { return uint16_t(map_[k >> 1] >> (16 * (k & 1))); }
+	int16_t get16(size_t k) const { return int16_t(int16_t(raw16(k) << 1) >> 1); }
+	void set16(size_t k, int16_t v);  // keeps bit 15
 };
 
 } // namespace godot

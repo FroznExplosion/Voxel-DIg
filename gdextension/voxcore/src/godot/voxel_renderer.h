@@ -109,7 +109,7 @@ public:
 	void on_samples(const PackedByteArray &data);
 
 private:
-	void make_gen_planet(int face);  // render thread
+	void make_gen_planet(int caves);  // render thread
 	double gen_planet_ms_ = 0.0;     // under stats_mutex_: time spent making them
 	int gen_planet_count_ = 0;       // under stats_mutex_: faces made
 	Ref<VoxelWorld> world_;

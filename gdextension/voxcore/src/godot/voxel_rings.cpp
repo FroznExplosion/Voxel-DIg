@@ -95,7 +95,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	set_->set_region_fetch([region](const vox::IVec3s &sct, size_t need, vox::SectorOccupancy &o) {
 		return region != nullptr && region->get_current(sct, need, o);
 	});
-	set_->set_cave_max_level(ring1_caves_ && !planet_ ? 1 : 0);
+	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
 	if (planet_) {
 		set_->set_planet_chart(chart_q_);
 	}
@@ -129,7 +129,9 @@ void VoxelRings::create(int rings, int seed, int threads) {
 		g.refs_base = (1u << 19) * cpu_rings;
 		g.bricks_base = 40000u * cpu_rings;
 		g.leaves_base = (3u << 19) * cpu_rings;
-		g.payload_base = (6u << 20) * cpu_rings;
+		// The planet's rougher ground and its caves need more voxel data (planet_pool_probe); with the
+		// GPU rings' pages the buffer stays under 128 MiB, what every Vulkan device must allow.
+		g.payload_base = (planet_ ? (35u << 18) : (6u << 20)) * cpu_rings;
 		cap_.refs = g.refs_base + g.slots * 64u;
 		cap_.bricks = g.bricks_base + g.brick_pages * vox::GEN_BRICK_PAGE;
 		cap_.leaves = g.leaves_base + g.leaf_pages * vox::GEN_LEAF_PAGE;
@@ -770,6 +772,9 @@ Dictionary VoxelRings::get_stats() const {
 	const vox::GpuPacker::Stats p = packer_->stats();
 	d["gpu_bytes_reserved"] = int64_t(p.gpu_bytes_reserved);
 	d["gpu_overflows"] = int64_t(p.overflows);
+	double full[4];
+	packer_->fullness(full);
+	d["gpu_pool_fullness"] = Vector4(float(full[0]), float(full[1]), float(full[2]), float(full[3]));
 	d["gpu_pool_bytes"] = int64_t(cap_.total_bytes());
 	d["gpu_bricks_live"] = int64_t(p.bricks_live);
 	d["gpu_from_ring"] = int64_t(cap_.gen.first_ring);

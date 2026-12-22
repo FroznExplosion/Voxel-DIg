@@ -6,7 +6,8 @@ extends Node
 ## floating, and a dig in front of it lowers the ground there. Then the seams (section 8): flown and
 ## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
-## `--part=shots|walk|cross|seams|build|far|map` runs one part (they do not depend on each other: several can
+## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
+## `--part=shots|walk|cross|seams|build|far|map|caves` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -94,6 +95,8 @@ func _run() -> void:
 		var flat := _find(15.0, 120.0, true)
 		await _walk(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized())
 		scene.set_walking(false)
+	if "--no-ring1-caves" in OS.get_cmdline_user_args():
+		scene.ring1_caves = false
 	if part == "" or part == "cross":
 		await _cross()
 		await _walk_across()
@@ -105,6 +108,8 @@ func _run() -> void:
 		await _far_edits()
 	if part == "" or part == "map":
 		await _map_edits()
+	if part == "" or part == "caves":
+		await _caves()
 	print("[planet] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -130,6 +135,7 @@ func _pictures() -> void:
 
 var _checks := 0
 var _failed := 0
+var _missed := 0  ## bricks that did not fit their GPU pool, seen in _caves
 
 
 func check(what: String, ok: bool, detail: String) -> void:
@@ -231,6 +237,11 @@ func _cross() -> void:
 		if frames > 3:
 			worst_ms = maxf(worst_ms, dt * 1000.0)
 			slow += 1 if dt > 0.025 else 0
+			if dt > 0.015:
+				var st: Dictionary = scene.renderer.get_stats()
+				print("[planet]    %.1f ms at %.0f m: next area %s, %d switches; march %.1f, planet pass %.1f, generation %.1f ms GPU, render callback %.1f ms, rings update %s" % [
+						dt * 1000.0, travelled, "building" if scene.pending != null else "-", scene.recentres - switches, float(st.get("march_gpu_ms", 0.0)),
+						float(st.get("planet_gpu_ms", 0.0)), float(st.get("gen_gpu_ms", 0.0)), float(st.get("callback_cpu_ms", 0.0)), scene.world.get_frame_stats().get("update_ms", "?")])
 		travelled += speed * dt
 		var p := cam.global_position
 		var up := p.normalized()
@@ -482,6 +493,142 @@ func _far_edits() -> void:
 			var d1 := eye.distance_to(h1.position) if not h1.is_empty() else -1.0
 			check("a 20 m fill %.0f m away stands in the view" % arc, built and d1 > 0.0 and absf(d0 - d1 - 20.0) < 3.0,
 					"the view met the ground %.1f m away, the fill %.1f m" % [d0, d1])
+
+
+## Caves (section 16): the walker put in one (V) stands on its floor; V over a fill and over a hole; what is
+## dug under the sea's level inland is dry, the sea is not; frame costs with and without ring 1's caves.
+func _caves() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var r := scene.planet.get_radius()
+	var land := _find(15.0, 60.0, true)
+	var at := land * (scene.planet.surface_radius(land) + 2.0)
+	cam.look_from(at, at + land.cross(Vector3.RIGHT) * 10.0)
+	await _settled()
+	# A roomy spot under the sea's level (the ground over it is well over it) and one over it.
+	for low in [true, false]:
+		var best := Vector3.ZERO
+		var room := 1.2
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 11
+		var t_end := Time.get_ticks_msec() + 12000
+		while Time.get_ticks_msec() < t_end and room < 3.0:
+			var t1 := land.cross(Vector3.RIGHT).normalized()
+			var d := (land + (t1 * rng.randf_range(-1, 1) + land.cross(t1) * rng.randf_range(-1, 1)) * 0.1).normalized()
+			var ground := scene.planet.surface_radius(d)
+			var depth := rng.randf_range(ground - r + 1.5, 38.0) if low else rng.randf_range(4.0, minf(38.0, ground - r - 1.0))
+			if ground < r + 6.0 or depth > 38.0 or depth < 4.0:
+				continue
+			var p := d * (ground - depth)
+			if not _open(p):
+				continue
+			var free := INF
+			for k in 6:
+				var dir: Vector3 = [t1, -t1, d.cross(t1), -d.cross(t1), d, -d][k]
+				var h: Dictionary = scene.world.raycast(p, dir, 6.0)
+				free = minf(free, 6.0 if h.is_empty() else p.distance_to(h.position))
+			if free > room:
+				room = free
+				best = p
+		var where := "under the sea's level" if low else "over it"
+		if best == Vector3.ZERO:
+			check("a cave %s inland" % where, false, "none found")
+			continue
+		var up := best.normalized()
+		# Look the longest way.
+		var look := Vector3.ZERO
+		var longest := 0.0
+		for k in 16:
+			var dir := up.cross(Vector3.RIGHT).normalized().rotated(up, k * TAU / 16.0)
+			var h: Dictionary = scene.world.raycast(best, dir, 60.0)
+			var l := 60.0 if h.is_empty() else best.distance_to(h.position)
+			if l > longest:
+				longest = l
+				look = dir
+		cam.look_from(best, best + look * 10.0 - up)
+		await _settled()
+		await _shot_here("cave_%s" % ("low" if low else "high"))
+		_missed += int(scene.world.get_stats().get("gpu_overflows", 0)) + int(scene.renderer.get_stats().get("gen_overflow_bricks", 0))
+		var floor_r := scene.ground_under(best)
+		scene.set_walking(true)
+		await get_tree().create_timer(1.5).timeout
+		var w := scene.walker
+		var stood := w.feet.length() - floor_r
+		var under := scene.planet.surface_radius(up) - w.feet.length()
+		scene.set_walking(false)
+		check("V in a cave %s inland stands on its floor" % where, w.grounded and absf(stood) < 0.6 and under > 3.0,
+				"%.1f m under the ground, %.1f m over the sea's level, %.1f m of room, %.0f m long; feet %.2f m off its floor" % [
+					under, w.feet.length() - r, room, longest, stood])
+	# V over a fill, then over a hole.
+	var ground := scene.planet.surface_radius(land)
+	for dig in [false, true]:
+		scene.edit_sphere(land * ground, 12.0, 0 if dig else 1, VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2))
+		cam.look_from(land * (ground + 40.0), land * ground + land.cross(Vector3.RIGHT))
+		await _settled()
+		scene.set_walking(true)
+		await get_tree().create_timer(1.0).timeout
+		var off := scene.walker.feet.length() - ground
+		var state := "grounded %s, waiting %s" % [scene.walker.grounded, scene.walker.waiting]
+		scene.set_walking(false)
+		check("V over a 12 m %s stands %s it" % ["hole" if dig else "fill", "in" if dig else "on"], scene.walker.grounded and absf(off - (-12.0 if dig else 12.0)) < 0.7,
+				"%.2f m over the old ground, %s" % [off, state])
+	# A pit under the sea's level inland, and the sea.
+	var low_land := _find(4.0, 7.0)
+	var lg := scene.planet.surface_radius(low_land)
+	# From beside it, slantwise: the pit's floor in the middle, its rim and the land around in view.
+	var beside := low_land.cross(Vector3.RIGHT).normalized()
+	cam.look_from(low_land * (lg + 22.0) + beside * 9.0, low_land * (lg - 9.0))
+	await _settled()
+	scene.edit_sphere(low_land * lg, 10.0, 0, 0)
+	await _settled()
+	await _shot_here("pit")
+	var pit := _middle_color()
+	var sea := _find(-60.0, -20.0)
+	cam.look_from(sea * (r + 22.0) + sea.cross(Vector3.RIGHT).normalized() * 9.0, sea * (r - 9.0))
+	await _settled()
+	await _shot_here("sea_down")
+	var wet := _middle_color()
+	check("a pit %.0f m under the sea's level inland is dry, the sea is not" % (r - lg + 10.0), lg > r + 3.5 and pit.r > pit.b * 0.95 and wet.b > wet.r * 1.3,
+			"looking down: the pit %s, the sea %s" % [pit, wet])
+	# Costs: the same views, rings built with and without ring 1's caves, twice each.
+	for on in [true, false, true, false]:
+		scene.ring1_caves = on
+		cam.look_from(at, at + land.cross(Vector3.RIGHT) * 10.0)
+		var t0 := Time.get_ticks_usec()
+		scene._build_rings(at)
+		await _settled()
+		var settle := float(Time.get_ticks_usec() - t0) / 1000.0
+		await _frames(30)
+		var march := 0.0
+		for i in 60:
+			await get_tree().process_frame
+			march += float(scene.renderer.get_stats().get("march_gpu_ms", 0.0)) / 60.0
+		print("[planet]    ring 1 caves %s: rings built in %.0f ms, march %.3f ms on the ground" % ["on " if on else "off", settle, march])
+	scene.ring1_caves = true
+	var missed := int(scene.world.get_stats().get("gpu_overflows", 0)) + int(scene.renderer.get_stats().get("gen_overflow_bricks", 0))
+	check("no brick missed its GPU pool", missed == 0 and _missed == 0, "%d now, %d in the caves" % [missed, _missed])
+
+
+func _settled() -> void:
+	await _frames(5)
+	var t0 := Time.get_ticks_msec()
+	while not scene.is_settled() and Time.get_ticks_msec() - t0 < 20000:
+		await get_tree().process_frame
+
+
+func _open(p: Vector3) -> bool:
+	var g: Vector3 = scene.world.world_to_grid(p)
+	return scene.world.expected_voxel(0, Vector3i(floori(g.x), floori(g.y), floori(g.z))) == 0
+
+
+## The mean colour of the picture's middle.
+func _middle_color() -> Color:
+	var im := get_viewport().get_texture().get_image()
+	var c := Color(0, 0, 0)
+	for y in 40:
+		for x in 40:
+			c += im.get_pixel(im.get_width() / 2 - 20 + x, im.get_height() / 2 - 20 + y) / 1600.0
+	return c
 
 
 ## Edits on the far map (section 15): a 30 m crater and a 30 m ball beside it, seen from 4 km up, where

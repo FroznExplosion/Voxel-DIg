@@ -1,5 +1,8 @@
 #[compute]
 #version 450
+#extension GL_ARB_gpu_shader_int64 : require
+#define TG_PLANET
+#define TG_CAVE_MAX_LEVEL 0
 
 // The planet pass (Docs/PlanetPlan.md section 4): after the voxel march, every pixel the voxels did
 // not draw is traced against the planet's height map (six faces of heights, VoxelPlanet), and the sea
@@ -10,7 +13,7 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #include "scene_data.glslinc"
-#include "planet.glslinc"
+#include "terrain_gen.glslinc"  // and planet.glslinc: the exact ground at a shore
 
 layout(set = 0, binding = 0, std140) uniform SceneDataBlock {
 	SceneData data;
@@ -21,7 +24,7 @@ layout(rgba16f, set = 0, binding = 1) uniform restrict image2D out_color;
 layout(r32f, set = 0, binding = 2) uniform restrict image2D out_depth;
 layout(rgba8, set = 0, binding = 3) uniform restrict writeonly image2D out_normal;
 layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_velocity;
-// Heights (int16 y, level-0 voxels), two a uint: face f, texel (i, j) at f S S + j S + i; then the max of
+// Heights (15 bits, signed: y, level-0 voxels; bit 15: generated land, whatever was dug), two a uint: face f, texel (i, j) at f S S + j S + i; then the max of
 // each 16 x 16 tile (VoxelPlanet::map_data).
 layout(set = 0, binding = 5, std430) restrict readonly buffer Map { uint map[]; };
 
@@ -31,7 +34,7 @@ layout(push_constant, std430) uniform Params {
 	vec4 sky_color;     // ambient from above; w: map size S
 	vec4 ground_color;  // ambient from below; w: the highest ground's radius (m)
 	ivec2 size;
-	uint frame;
+	uint seed;
 	uint debug;
 } pc;
 
@@ -41,11 +44,34 @@ layout(push_constant, std430) uniform Params {
 const vec3 ATM_BETA = vec3(1.1e-4, 2.6e-4, 6.2e-4);  // per metre at the sea (Rayleigh-like ratios)
 #define ATM_SUN 35.0  // the sun's strength in the scattering
 
-int map_h(int f, int i, int j) {
+uint map_raw(int f, int i, int j) {
 	int S = int(pc.sky_color.w);
 	uint k = uint(f * S * S + j * S + i);
-	int v = int((map[k >> 1u] >> (16u * (k & 1u))) & 0xFFFFu);
-	return v >= 32768 ? v - 65536 : v;
+	return (map[k >> 1u] >> (16u * (k & 1u))) & 0xFFFFu;
+}
+
+int map_h(int f, int i, int j) {
+	return bitfieldExtract(int(map_raw(f, i, j)), 0, 15);
+}
+
+// Is there sea at unit direction d: is the generated ground there under the sea's level (Docs/
+// PlanetPlan.md section 16; terrain_gen.h)? What was dug, and a cave, under the level inland is dry. From
+// the map's land bits; at a shore, where they differ or are nearly level with the sea, the exact height.
+bool sea_at(vec3 d) {
+	int S = int(pc.sky_color.w);
+	int f = pl_face_of(d);
+	ivec2 i0 = ivec2(floor(clamp((pl_ts(f, d) * 0.5 + 0.5) * float(S) - 0.5, vec2(0.0), vec2(float(S) - 1.001))));
+	uint land = 0u;
+	bool near = false;
+	for (int k = 0; k < 4; k++) {
+		uint r = map_raw(f, i0.x + (k & 1), i0.y + (k >> 1));
+		land += r >> 15u;
+		near = near || abs(bitfieldExtract(int(r), 0, 15) - PL_SEA_Y) < 30;
+	}
+	if (!near && (land == 0u || land == 4u)) {
+		return land == 0u;
+	}
+	return tg_planet_height(pc.seed, ivec3(floor(d * 160000.0 + 0.5)), 0) < PL_SEA_Y;  // planet.h PLANET_NOISE_RADIUS
 }
 
 // The ground's y (level-0 voxels) under unit direction d, bilinear within its face.
@@ -229,7 +255,7 @@ void main() {
 	float t_sea = -1.0;
 	if (length(o) > PL_RADIUS_M) {
 		vec2 s = sphere(o, rd, PL_RADIUS_M);
-		if (s.x > 0.0 && s.x < t_solid) {
+		if (s.x > 0.0 && s.x < t_solid && sea_at(normalize(o + rd * s.x))) {
 			t_sea = s.x;
 		}
 	}

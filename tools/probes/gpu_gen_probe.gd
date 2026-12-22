@@ -15,11 +15,12 @@ extends "res://tools/probes/probe.gd"
 ## (Docs/WaterPlan.md step 4): at levels 0-1, the surface brick and the cave band of columns under the
 ## sea level + SEA_SEAL (sand, caves sealed under the sea).
 ##
-## The planet (Docs/PlanetPlan.md sections 3, 10, 12): gen_dense.glsl compiled for it (TG_PLANET, no
-## caves) against the CPU generator, on charts (the grid turned to any orientation, passed as a
+## The planet (Docs/PlanetPlan.md sections 3, 10, 12, 16): gen_dense.glsl compiled for it (TG_PLANET)
+## against the CPU generator, on charts (the grid turned to any orientation, passed as a
 ## quaternion: three cube faces and three charts at random orientations), surface bricks and their
 ## neighbours at levels 0-3 over the chart and past its edges: the heights from the column's point on
-## the sphere, the surface patches (grass shades, sand, dirt) from it too.
+## the sphere, the surface patches (grass shades, sand, dirt) from it too; and bricks in the cave band at
+## levels 0-1.
 
 const SEEDS := [7, 1234567]
 const PER_LEVEL := 24
@@ -30,6 +31,7 @@ const SEA_TOP := 3660     ## terrain_gen.h SEA_LEVEL + SEA_SEAL
 const PLANET_FACES := [0, 2, 5]
 const PLANET_RANDOM_CHARTS := 3
 const PLANET_COLUMNS := 32  ## per chart and level
+const PLANET_CAVE_BRICKS := 160  ## per chart and cave level
 
 var rd: RenderingDevice
 
@@ -102,7 +104,10 @@ func _planet() -> void:
 	var mixed := 0
 	var mats := {}
 	var kinds_bad := {}
-	var shader := _shader("res://shaders/gen_dense.glsl", "#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET\n")
+	var deep := 0  # ring 0 bricks 4-40 m down: air there is a cave
+	var deep_caves := 0
+	var deep_bad := 0
+	var shader := _shader("res://shaders/gen_dense.glsl", "#define TG_PLANET\n")
 	if not check("gen_dense.glsl compiles for the planet", shader.is_valid()):
 		return
 	var pipe := rd.compute_pipeline_create(shader)
@@ -124,6 +129,16 @@ func _planet() -> void:
 				var by := floori(float(h) / (16 * s))
 				for dy in [0, 1, -1]:
 					bricks.append_array([bx, by + dy, bz, level])
+		var plain := bricks.size() / 4
+		for level in CAVE_LEVELS:
+			var s := 1 << level
+			for k in PLANET_CAVE_BRICKS:
+				var lim := int(1.0 * 32768) / (16 * s)
+				var bx := rng.randi_range(-lim, lim - 1)
+				var bz := rng.randi_range(-lim, lim - 1)
+				var h := VoxCore.gen_height(seed, bx * 16 * s + 8 * s, bz * 16 * s + 8 * s, level, chart)
+				var by := floori(float(h) / (16 * s)) - rng.randi_range(5 if level == 0 else 0, 50 if level == 0 else 3)
+				bricks.append_array([bx, by, bz, level])
 		var gpu := _generate(shader, pipe, seed, bricks, chart)
 		for i in bricks.size() / 4:
 			var b := [bricks[4 * i], bricks[4 * i + 1], bricks[4 * i + 2], bricks[4 * i + 3]]
@@ -141,6 +156,10 @@ func _planet() -> void:
 					if first == "":
 						first = "chart %s level %d brick (%d, %d, %d) voxel %d: gpu %x cpu %x" % [chart, b[3], b[0], b[1], b[2], v, gpu[i * 4096 + v], cpu[v]]
 			mixed += 1 if distinct.size() > 1 else 0
+			if i >= plain and b[3] == 0:
+				deep += 1
+				deep_caves += 1 if distinct.has(0) and distinct.size() > 1 else 0
+				deep_bad += n
 			total += 1
 			bad += n
 			bad_bricks += 1 if n > 0 else 0
@@ -158,6 +177,8 @@ func _planet() -> void:
 	var limit := total * 4096 / 500
 	check("planet: within 0.2% of the CPU generator's voxels (rounding of the sphere point)", bad <= limit,
 			"%d voxels in %d bricks differ, limit %d" % [bad, bad_bricks, limit])
+	check("planet: caves are generated, and within 0.1%", deep_caves >= 15 and deep_bad <= deep * 4096 / 1000,
+			"%d of %d deep bricks hold one; %d voxels differ" % [deep_caves, deep, deep_bad])
 	check("planet: the bricks include mixed ones", mixed >= 100, "%d mixed" % mixed)
 
 

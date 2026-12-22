@@ -454,20 +454,21 @@ RID VoxelRenderer::compile(const String &path, const String &name, const String 
 	return rd_->shader_create_from_spirv(spirv, name);
 }
 
-// The generation passes compiled for the planet (no caves; the chart comes as a push constant), timed.
-void VoxelRenderer::make_gen_planet(int face) {
+// The generation passes compiled for the planet (the chart comes as a push constant), by cave level (0: none in
+// ring 1), timed.
+void VoxelRenderer::make_gen_planet(int caves) {
 	const auto tc = std::chrono::steady_clock::now();
-	const String def = "#define TG_CAVE_MAX_LEVEL 0\n#define TG_PLANET\n";
+	const String def = vformat("#define TG_CAVE_MAX_LEVEL %d\n#define TG_PLANET\n", caves);
 	GenVariant v;
-	v.passes_shader = compile("res://shaders/gen_passes.glsl", vformat("VoxelGenPassesP%d", face), def);
-	v.sectors_shader = compile("res://shaders/gen_sectors.glsl", vformat("VoxelGenSectorsP%d", face), def);
-	v.bricks_shader = compile("res://shaders/gen_bricks.glsl", vformat("VoxelGenBricksP%d", face), def);
+	v.passes_shader = compile("res://shaders/gen_passes.glsl", vformat("VoxelGenPassesP%d", caves), def);
+	v.sectors_shader = compile("res://shaders/gen_sectors.glsl", vformat("VoxelGenSectorsP%d", caves), def);
+	v.bricks_shader = compile("res://shaders/gen_bricks.glsl", vformat("VoxelGenBricksP%d", caves), def);
 	if (v.passes_shader.is_valid() && v.sectors_shader.is_valid() && v.bricks_shader.is_valid()) {
 		v.passes_pipeline = rd_->compute_pipeline_create(v.passes_shader);
 		v.sectors_pipeline = rd_->compute_pipeline_create(v.sectors_shader);
 		v.bricks_pipeline = rd_->compute_pipeline_create(v.bricks_shader);
 	}
-	gen_planet_.emplace(face, v);
+	gen_planet_.emplace(caves, v);
 	std::lock_guard<std::mutex> lock(stats_mutex_);
 	gen_planet_count_ = int(gen_planet_.size());
 	gen_planet_ms_ += ms_since(tc);
@@ -799,13 +800,14 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 	}
 	RID pas_shader = gen_passes_shader_, pas_pipeline = gen_passes_pipeline_;
 	if (gen_is_planet_) {
-		// The planet (Docs/PlanetPlan.md sections 5, 12): the passes compiled for it, no caves; the
+		// The planet (Docs/PlanetPlan.md sections 5, 12): the passes compiled for it; the
 		// rings' chart in the push constant.
 		std::memcpy(p.chart, gen_chart_, sizeof(p.chart));
-		auto it = gen_planet_.find(0);
+		const int caves = gen_cave_level_ == 0 ? 0 : 1;
+		auto it = gen_planet_.find(caves);
 		if (it == gen_planet_.end()) {
-			make_gen_planet(0);
-			it = gen_planet_.find(0);
+			make_gen_planet(caves);
+			it = gen_planet_.find(caves);
 		}
 		const GenVariant &v = it->second;
 		if (!v.passes_pipeline.is_valid() || !v.sectors_pipeline.is_valid() || !v.bricks_pipeline.is_valid()) {
@@ -1061,7 +1063,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 			on_planet = planet_.is_valid();
 		}
 		if (on_planet && gen_planet_.empty()) {
-			make_gen_planet(0);
+			make_gen_planet(1);
 		}
 	}
 	sync_world();
@@ -1366,7 +1368,7 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	struct PlanetPush {
 		float sun_dir[4], sun_color[4], sky_color[4], ground_color[4];
 		int32_t size[2];
-		uint32_t frame, debug;
+		uint32_t seed, debug;
 	} pp{};
 	static_assert(sizeof(PlanetPush) == 80, "push constant layout");
 	std::memcpy(pp.sun_dir, sun_dir, 16);
@@ -1379,7 +1381,7 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	pp.ground_color[3] = planet->get_radius() + planet->get_max_height();
 	pp.size[0] = size.x;
 	pp.size[1] = size.y;
-	pp.frame = frame_;
+	pp.seed = uint32_t(planet->get_seed());
 	pp.debug = uint32_t(int(debug_view_));
 	PackedByteArray push;
 	push.resize(sizeof(PlanetPush));
