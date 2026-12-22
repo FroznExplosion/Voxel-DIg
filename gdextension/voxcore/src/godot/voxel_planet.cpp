@@ -21,6 +21,11 @@ void VoxelPlanet::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_voxel_size"), &VoxelPlanet::get_voxel_size);
 	ClassDB::bind_method(D_METHOD("get_max_height"), &VoxelPlanet::get_max_height);
 	ClassDB::bind_method(D_METHOD("get_bake_ms"), &VoxelPlanet::get_bake_ms);
+	ClassDB::bind_method(D_METHOD("edit_sphere", "centre", "radius", "mode"), &VoxelPlanet::edit_sphere);
+	ClassDB::bind_method(D_METHOD("get_edited_texels"), &VoxelPlanet::get_edited_texels);
+	ClassDB::bind_method(D_METHOD("map_height", "dir"), &VoxelPlanet::map_height);
+	ClassDB::bind_method(D_METHOD("map_texel", "face", "i", "j"), &VoxelPlanet::map_texel);
+	ClassDB::bind_method(D_METHOD("map_tile_max", "face", "ti", "tj"), &VoxelPlanet::map_tile_max);
 	ClassDB::bind_method(D_METHOD("surface_radius", "dir"), &VoxelPlanet::surface_radius);
 	ClassDB::bind_method(D_METHOD("face_of", "p"), &VoxelPlanet::face_of);
 	ClassDB::bind_method(D_METHOD("chart_centred", "centre", "u_hint"), &VoxelPlanet::chart_centred);
@@ -33,6 +38,8 @@ void VoxelPlanet::_bind_methods() {
 
 float VoxelPlanet::create(int seed, int map_size) {
 	const auto t0 = std::chrono::steady_clock::now();
+	std::lock_guard<std::mutex> lock(map_mutex_);
+	columns_.clear();
 	seed_ = seed;
 	gen_ = vox::TerrainGen(uint32_t(seed));
 	map_size_ = std::clamp(map_size, 64, 4096) & ~15;
@@ -102,9 +109,186 @@ float VoxelPlanet::create(int seed, int map_size) {
 	for (size_t k = 0; k < tiles; ++k) {
 		put(texels + k, tmax[k]);
 	}
-	version_++;
+	full_version_ = ++version_;
+	chunk_version_.assign((map_.size() + CHUNK_UINTS - 1) / CHUNK_UINTS, version_);
 	bake_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return float(bake_ms_);
+}
+
+void VoxelPlanet::set16(size_t k, int16_t v) {
+	uint32_t &w = map_[k >> 1];
+	const uint32_t shift = 16 * (k & 1);
+	w = (w & ~(0xFFFFu << shift)) | (uint32_t(uint16_t(v)) << shift);
+	chunk_version_[(k >> 1) / CHUNK_UINTS] = version_;
+}
+
+int VoxelPlanet::edit_sphere(Vector3 centre, float radius, int mode) {
+	if (map_size_ <= 0 || radius <= 0.0f || (mode != 0 && mode != 1)) {
+		return 0;
+	}
+	const double c[3] = { double(centre.x), double(centre.y), double(centre.z) };
+	const double r = radius;
+	const double c2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+	const double dist = std::sqrt(c2);
+	if (dist <= r) {
+		return 0;  // around the planet's centre
+	}
+	const int S = map_size_, T = S / 16;
+	// The voxels' ball is round in cells, and an area's cells are wider than they are tall (5.4 cm at the
+	// sea by 5): the same shape here, sideways by angle (cells to a radian near an area's centre).
+	const double cells_rad = vox::PLANET_FACE_HALF * std::tan(vox::PLANET_THETA) / vox::PLANET_THETA;
+	const double rc = r / vox::PLANET_VOXEL_M;
+	const double yc = (dist - vox::PLANET_R0_M) / vox::PLANET_VOXEL_M;
+	const double n[3] = { c[0] / dist, c[1] / dist, c[2] / dist };
+	// Texels the ball may cover: its angle over the narrowest texel's (0.59 of a face's mean).
+	const int reach = int(std::ceil(rc / cells_rad / (0.5 * 1.5707963 / S))) + 1;
+	// A remnant thinner than this is no ground: the voxels' ball is rounded to whole cells, so a skin
+	// could be left over a hole.
+	constexpr float SKIN = 3.0f;
+	std::lock_guard<std::mutex> lock(map_mutex_);
+	version_++;
+	int changed = 0;
+	for (int f = 0; f < 6; ++f) {
+		double g[3];
+		if (!vox::planet_to_grid(f, c, g)) {
+			continue;
+		}
+		const int ci = int(std::floor((g[0] / vox::PLANET_FACE_HALF * 0.5 + 0.5) * S));
+		const int cj = int(std::floor((g[2] / vox::PLANET_FACE_HALF * 0.5 + 0.5) * S));
+		const int i0 = std::max(0, ci - reach), i1 = std::min(S - 1, ci + reach);
+		const int j0 = std::max(0, cj - reach), j1 = std::min(S - 1, cj + reach);
+		int ti0 = T, ti1 = -1, tj0 = T, tj1 = -1;  // tiles with a changed texel
+		for (int j = j0; j <= j1; ++j) {
+			for (int i = i0; i <= i1; ++i) {
+				double d[3];
+				vox::planet_dir(f, ((i + 0.5) / S * 2.0 - 1.0) * vox::PLANET_FACE_HALF, ((j + 0.5) / S * 2.0 - 1.0) * vox::PLANET_FACE_HALF, d);
+				const double e[3] = { d[0] - n[0], d[1] - n[1], d[2] - n[2] };
+				const double half2 = rc * rc - (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) * cells_rad * cells_rad;
+				if (half2 <= 0.0) {
+					continue;
+				}
+				const double half = std::sqrt(half2);
+				const float lo = float(yc - half), hi = float(yc + half);
+				const size_t k = size_t(f) * S * S + size_t(j) * S + i;
+				const auto [it, fresh] = columns_.try_emplace(uint32_t(k));
+				std::vector<std::pair<float, float>> &runs = it->second;
+				if (fresh) {
+					int32_t p[3];
+					vox::planet_noise_point(d, p);
+					runs.push_back({ -1.0e9f, float(gen_.planet_height(p, 0)) });
+				}
+				std::vector<std::pair<float, float>> out;
+				if (mode == 0) {
+					for (const auto &run : runs) {
+						if (run.second <= lo || run.first >= hi) {
+							out.push_back(run);
+							continue;
+						}
+						if (lo - run.first >= SKIN) {
+							out.push_back({ run.first, lo });
+						}
+						if (run.second - hi >= SKIN) {
+							out.push_back({ hi, run.second });
+						}
+					}
+				} else {
+					std::pair<float, float> add{ lo, hi };
+					for (const auto &run : runs) {
+						if (run.second < add.first || run.first > add.second) {
+							out.push_back(run);
+						} else {
+							add.first = std::min(add.first, run.first);
+							add.second = std::max(add.second, run.second);
+						}
+					}
+					out.insert(std::lower_bound(out.begin(), out.end(), add), add);
+				}
+				runs = std::move(out);
+				const float top = runs.empty() ? -32768.0f : runs.back().second;
+				const int16_t y = int16_t(std::clamp(std::lround(top), -32768L, 32767L));
+				if (y == get16(k)) {
+					continue;
+				}
+				set16(k, y);
+				changed++;
+				if (int32_t(y) > max_y_) {
+					max_y_ = y;
+				}
+				ti0 = std::min(ti0, i / 16);
+				ti1 = std::max(ti1, i / 16);
+				tj0 = std::min(tj0, j / 16);
+				tj1 = std::max(tj1, j / 16);
+			}
+		}
+		for (int tj = tj0; tj <= tj1; ++tj) {
+			for (int ti = ti0; ti <= ti1; ++ti) {
+				int16_t m = INT16_MIN;
+				for (int j = tj * 16; j < tj * 16 + 16; ++j) {
+					for (int i = ti * 16; i < ti * 16 + 16; ++i) {
+						m = std::max(m, get16(size_t(f) * S * S + size_t(j) * S + i));
+					}
+				}
+				const size_t k = size_t(6) * S * S + size_t(f) * T * T + size_t(tj) * T + ti;
+				if (m != get16(k)) {
+					set16(k, m);
+				}
+			}
+		}
+	}
+	return changed;
+}
+
+void VoxelPlanet::take_map(uint64_t &version, bool &full, std::vector<MapUpload> &out) const {
+	out.clear();
+	std::lock_guard<std::mutex> lock(map_mutex_);
+	full = version < full_version_;
+	if (full) {
+		out.push_back({ 0u, map_ });
+	} else if (version != version_) {
+		bool joined = false;
+		for (size_t n = 0; n < chunk_version_.size(); ++n) {
+			if (chunk_version_[n] <= version) {
+				joined = false;
+				continue;
+			}
+			const size_t a = n * CHUNK_UINTS, b = std::min(map_.size(), a + CHUNK_UINTS);
+			if (!joined) {
+				out.push_back({ uint32_t(a), {} });
+			}
+			out.back().data.insert(out.back().data.end(), map_.begin() + a, map_.begin() + b);
+			joined = true;
+		}
+	}
+	version = version_;
+}
+
+int VoxelPlanet::map_texel(int f, int i, int j) const {
+	const int S = map_size_;
+	if (f < 0 || f > 5 || i < 0 || j < 0 || i >= S || j >= S) {
+		return INT16_MIN;
+	}
+	return get16(size_t(f) * S * S + size_t(j) * S + i);
+}
+
+int VoxelPlanet::map_tile_max(int f, int ti, int tj) const {
+	const int S = map_size_, T = S / 16;
+	if (f < 0 || f > 5 || ti < 0 || tj < 0 || ti >= T || tj >= T) {
+		return INT16_MIN;
+	}
+	return get16(size_t(6) * S * S + size_t(f) * T * T + size_t(tj) * T + ti);
+}
+
+int VoxelPlanet::map_height(Vector3 dir) const {
+	const double d[3] = { double(dir.x), double(dir.y), double(dir.z) };
+	const int f = vox::planet_face_of(d);
+	double g[3];
+	if (map_size_ <= 0 || !vox::planet_to_grid(f, d, g)) {
+		return INT16_MIN;
+	}
+	const int S = map_size_;
+	const int i = std::clamp(int(std::floor((g[0] / vox::PLANET_FACE_HALF * 0.5 + 0.5) * S)), 0, S - 1);
+	const int j = std::clamp(int(std::floor((g[2] / vox::PLANET_FACE_HALF * 0.5 + 0.5) * S)), 0, S - 1);
+	return map_texel(f, i, j);
 }
 
 float VoxelPlanet::get_radius() const {

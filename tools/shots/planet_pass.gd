@@ -6,7 +6,7 @@ extends Node
 ## floating, and a dig in front of it lowers the ground there. Then the seams (section 8): flown and
 ## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
-## `--part=shots|walk|cross|seams|build|far` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -103,6 +103,8 @@ func _run() -> void:
 		await _exact_build()
 	if part == "" or part == "far":
 		await _far_edits()
+	if part == "" or part == "map":
+		await _map_edits()
 	print("[planet] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -480,6 +482,82 @@ func _far_edits() -> void:
 			var d1 := eye.distance_to(h1.position) if not h1.is_empty() else -1.0
 			check("a 20 m fill %.0f m away stands in the view" % arc, built and d1 > 0.0 and absf(d0 - d1 - 20.0) < 3.0,
 					"the view met the ground %.1f m away, the fill %.1f m" % [d0, d1])
+
+
+## Edits on the far map (section 15): a 30 m crater and a 30 m ball beside it, seen from 4 km up, where
+## only the map is drawn, before and after: the middle of the picture changes, the rest does not.
+func _map_edits() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var land := _find(60.0, 120.0)
+	var side := land.cross(Vector3.UP if absf(land.y) < 0.9 else Vector3.RIGHT).normalized()
+	var ground := scene.planet.surface_radius(land)
+	var fov := cam.fov
+	cam.fov = 6.0  # from orbit, through a long lens: ~420 m across the picture's height
+	cam.look_from(land * (ground + 4000.0) + side * 1500.0, land * ground)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	# The other renderer draws once now (its copy of the map is made before the edits), then hides.
+	await _show_other()
+	await _show_other()
+	await _shot_here("map_before")
+	var a := get_viewport().get_texture().get_image()
+	await _frames(20)
+	var still := get_viewport().get_texture().get_image()  # what changes by itself
+	var h0 := scene.planet.map_height(land)
+	var drawn: Dictionary = scene.renderer.get_stats()
+	var ball := land.rotated(side, 80.0 / 2000.0)
+	var b0 := scene.planet.map_height(ball)
+	var t0 := Time.get_ticks_usec()
+	scene.edit_sphere(land * ground, 30.0, 0, 0)
+	scene.edit_sphere(ball * scene.planet.surface_radius(ball), 30.0, 1, VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2))
+	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+	await _shot_here("map_after")
+	var b := get_viewport().get_texture().get_image()
+	await _show_other()
+	await _frames(20)
+	var other := get_viewport().get_texture().get_image()
+	await _show_other()
+	cam.fov = fov
+	var dug := float(h0 - scene.planet.map_height(land)) * 0.05
+	var up := float(scene.planet.map_height(ball) - b0) * 0.05
+	check("a 30 m crater and a 30 m ball are in the far map", absf(dug - 30.0) < 2.5 and absf(up - 30.0) < 2.5,
+			"%.1f m lower, %.1f m higher; %.2f ms for both edits (rings and map)" % [dug, up, ms])
+	# Averaged over 8 x 8 pixels: the grass's speckle flickers from frame to frame.
+	for im: Image in [a, still, b, other]:
+		for k in 3:
+			im.shrink_x2()
+	var sz := a.get_size()
+	var mid := Rect2i(sz.x / 2 - sz.y / 5, sz.y / 2 - sz.y / 5, sz.y * 2 / 5, sz.y * 2 / 5)
+	var corner := Rect2i(0, 0, sz.y / 4, sz.y / 4)
+	var in_mid := _differing(a, b, mid)
+	var noise := _differing(a, still, mid)
+	var in_corner := _differing(a, b, corner)
+	check("they are seen from orbit", in_mid > 0.05 and noise < 0.01 and in_corner < 0.01,
+			"%.1f%% of the picture's middle changed (%.1f%% by itself), %.1f%% of a corner; voxel march %.2f ms" % [
+				in_mid * 100.0, noise * 100.0, in_corner * 100.0, float(drawn.get("march_gpu_ms", 0.0))])
+	var apart := _differing(b, other, mid)
+	check("the other renderer's copy of the map catches up", apart < 0.01, "%.1f%% of the middle differs between the two" % (apart * 100.0))
+
+
+## Hides the renderer that draws and shows the other (only the map is in view: rings do not matter).
+func _show_other() -> void:
+	for k in 2:
+		scene.renderers[k].set_hidden(not scene.renderers[k].get_hidden())
+	await _frames(5)
+
+
+## The part of `r`'s pixels that differ between two pictures by more than 0.04 in a channel.
+func _differing(a: Image, b: Image, r: Rect2i) -> float:
+	var n := 0
+	for y in range(r.position.y, r.end.y):
+		for x in range(r.position.x, r.end.x):
+			var p := a.get_pixel(x, y)
+			var q := b.get_pixel(x, y)
+			if maxf(absf(p.r - q.r), maxf(absf(p.g - q.g), absf(p.b - q.b))) > 0.04:
+				n += 1
+	return float(n) / float(r.get_area())
 
 
 ## Metres from the centre to the ground under direction `n` (voxels and edits, from 200 m over it).

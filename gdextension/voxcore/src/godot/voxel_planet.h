@@ -7,7 +7,11 @@
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace godot {
@@ -29,7 +33,19 @@ public:
 	float get_max_height() const;      // the highest ground in the map, metres over the sea
 	float get_bake_ms() const { return float(bake_ms_); }
 
-	// The ground's radius (metres) under a direction, from the generator at full detail.
+	// A sphere edit shown in the map (Docs/PlanetPlan.md section 15): centre in world metres, mode as
+	// VoxelRings.edit_sphere (0 carve, 1 fill; 2, paint, changes no height). Texels whose centre column
+	// crosses the ball take the top of the ground after every edit so far; so do their tiles' maxima.
+	// Main thread. Returns how many texels changed. Edits are kept until create().
+	int edit_sphere(Vector3 centre, float radius, int mode);
+	int get_edited_texels() const { return int(columns_.size()); }
+	// The map's height (level-0 voxels) at the texel under a direction, and as stored: face f's texel
+	// (i, j) and tile (ti, tj)'s maximum.
+	int map_height(Vector3 dir) const;
+	int map_texel(int f, int i, int j) const;
+	int map_tile_max(int f, int ti, int tj) const;
+
+	// The ground's radius (metres) under a direction, without edits, from the generator at full detail.
 	float surface_radius(Vector3 dir) const;
 	// The face a position or direction belongs to (0..5: +X, -X, +Y, -Y, +Z, -Z).
 	int face_of(Vector3 p) const;
@@ -46,17 +62,32 @@ public:
 
 	// For the renderer: heights (int16 y, level-0 voxels) packed two to a uint: face f, texel (i, j) at
 	// f * S * S + j * S + i; then the max of each 16 x 16 tile, (S / 16)^2 a face, same order.
-	const std::vector<uint32_t> &map_data() const { return map_; }
-	uint64_t map_version() const { return version_; }
+	// `version` is the one the renderer's copy has (0: none); it is brought up to date. `full`: the
+	// copy must be made anew from out[0]; else `out` holds the stretches changed since. Render thread.
+	struct MapUpload {
+		uint32_t offset = 0;  // uints
+		std::vector<uint32_t> data;
+	};
+	void take_map(uint64_t &version, bool &full, std::vector<MapUpload> &out) const;
 
 private:
 	int seed_ = 0;
 	int map_size_ = 0;
 	vox::TerrainGen gen_{ 1 };
 	std::vector<uint32_t> map_;
-	int32_t max_y_ = 0;
+	std::atomic<int32_t> max_y_{ 0 };
 	double bake_ms_ = 0.0;
+	// The map is written by the main thread's edits and read by the render thread.
+	mutable std::mutex map_mutex_;
 	uint64_t version_ = 0;
+	uint64_t full_version_ = 0;  // the bake's: a copy older than it is made anew
+	static constexpr uint32_t CHUNK_UINTS = 1024;
+	std::vector<uint64_t> chunk_version_;  // per CHUNK_UINTS of map_: the last version that changed it
+	// Edited texels' ground: solid runs (bottom, top) in level-0 voxels, ascending.
+	std::unordered_map<uint32_t, std::vector<std::pair<float, float>>> columns_;
+
+	int16_t get16(size_t k) const { return int16_t(uint16_t(map_[k >> 1] >> (16 * (k & 1)))); }
+	void set16(size_t k, int16_t v);
 };
 
 } // namespace godot
