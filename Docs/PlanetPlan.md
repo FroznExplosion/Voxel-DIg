@@ -450,11 +450,12 @@ With the sea nearly flat and the eyes 2 cm over it, a few pixels at the horizon 
 - **It goes with the piece it stands on**: the point under its feet is followed from step to step (it
   walks at 60 steps a second, whatever the frame rate). A piece that comes into it pushes it the shortest
   free way out; if there is none, pieces do not count for that step, so it is never trapped.
-- **To the pieces it is a kinematic box**, so one that falls on it stops on its head. The box is a little
-  inside the walker's own at the sides: a kinematic body pushes with endless force. Pushing is an impulse
-  instead (600 N, up to 1.5 m/s): 50 kg moves, 7 t does not.
+- **To the pieces it is a kinematic box**, so one that falls on it stops on its head. The box is 6 cm
+  inside the walker's own at the sides and is moved without a speed: a kinematic body pushes with endless
+  force (at first it sent 7 t off at 2 m/s). Pushing is an impulse instead (600 N, up to 1.5 m/s): a ball
+  of 100 kg rolls, 7 t stays. It shoves one under 75 kg before it climbs it.
 - A piece touching its head or sides does not settle, and is woken when it leaves.
-- **Checked.** `--planet-shots --part=bodies` (6). What it costs was not measured.
+- **Checked.** `--planet-shots --part=bodies` (6), 12 times over, three at once. What it costs was not measured.
 - **The slow frame of section 16** did not come back in 12 runs of `--part=cross` one after another on a quiet
   machine (24 switches: none over 25 ms, worst 23.4, most runs 11-14), nor in 3 with a second copy of the
   game running (worst 21.9). Earlier ones (35-45 ms) were with more running at once.

@@ -406,7 +406,45 @@ Dictionary VoxelRings::walk_box(Vector3 pos, Vector3 half, Vector3 delta, float 
 	double q[3] = { p[0], p[1], p[2] };
 	sweep(c, q, h, 0, delta.x, hit_x);
 	sweep(c, q, h, 2, delta.z, hit_z);
-	if ((hit_x || hit_z) && grounded && step > 0.0f) {
+	// The body in the cells right beside (or under) the box at `at`, and the middle of where they touch.
+	auto find = [&](const double at[3], int axis, int side, uint32_t &id) -> const vox::BodySet::Near * {
+		int32_t lo[3], hi[3];
+		for (int k = 0; k < 3; ++k) {
+			lo[k] = int32_t(std::floor(at[k] - h[k] + 0.03));
+			hi[k] = int32_t(std::floor(at[k] + h[k] - 0.03));
+		}
+		lo[axis] = hi[axis] = side > 0 ? int32_t(std::floor(at[axis] + h[axis] + 0.03)) : int32_t(std::floor(at[axis] - h[axis] - 0.03));
+		double sum[3] = { 0, 0, 0 };
+		int n = 0;
+		const vox::BodySet::Near *found = nullptr;
+		for (int32_t z = lo[2]; z <= hi[2]; ++z) {
+			for (int32_t y = lo[1]; y <= hi[1]; ++y) {
+				for (int32_t x = lo[0]; x <= hi[0]; ++x) {
+					const vox::BodySet::Near *b = c.body_at(x, y, z);
+					if (b && (!found || b == found)) {
+						found = b;
+						sum[0] += x + 0.5, sum[1] += y + 0.5, sum[2] += z + 0.5;
+						n++;
+					}
+				}
+			}
+		}
+		for (int k = 0; k < 3 && n > 0; ++k) {
+			contact->at[k] = sum[k] / n * double(vox::VOXEL_SIZE_M);
+		}
+		id = found ? found->id : 0;
+		return found;
+	};
+	bool climb = true;
+	if (contact && c.bodies && (hit_x || hit_z)) {
+		const vox::BodySet::Near *b = hit_x ? find(q, 0, delta.x > 0 ? 1 : -1, contact->block_id) : nullptr;
+		if (!b && hit_z) {
+			b = find(q, 2, delta.z > 0 ? 1 : -1, contact->block_id);
+		}
+		contact->blocked = b != nullptr;
+		climb = !b || b->climb;
+	}
+	if ((hit_x || hit_z) && grounded && climb && step > 0.0f) {
 		// A ledge: up by as much as it takes (at most `step`), across, then back down onto it.
 		double r[3] = { p[0], p[1], p[2] };
 		bool up_hit = false, rx = false, rz = false, down_hit = false;
@@ -426,35 +464,9 @@ Dictionary VoxelRings::walk_box(Vector3 pos, Vector3 half, Vector3 delta, float 
 		}
 	}
 	if (contact && c.bodies) {
-		// What it stands on, and what is in its way: the bodies in the cells right under it, and beside it.
-		auto find = [&](int axis, int side, uint32_t &id) {
-			int32_t lo[3], hi[3];
-			for (int k = 0; k < 3; ++k) {
-				lo[k] = int32_t(std::floor(q[k] - h[k] + 0.03));
-				hi[k] = int32_t(std::floor(q[k] + h[k] - 0.03));
-			}
-			lo[axis] = hi[axis] = side > 0 ? int32_t(std::floor(q[axis] + h[axis] + 0.03)) : int32_t(std::floor(q[axis] - h[axis] - 0.03));
-			double sum[3] = { 0, 0, 0 };
-			int n = 0;
-			for (int32_t z = lo[2]; z <= hi[2]; ++z) {
-				for (int32_t y = lo[1]; y <= hi[1]; ++y) {
-					for (int32_t x = lo[0]; x <= hi[0]; ++x) {
-						const vox::BodySet::Near *b = c.body_at(x, y, z);
-						if (b && (n == 0 || b->id == id)) {
-							id = b->id;
-							sum[0] += x + 0.5, sum[1] += y + 0.5, sum[2] += z + 0.5;
-							n++;
-						}
-					}
-				}
-			}
-			for (int k = 0; k < 3 && n > 0; ++k) {
-				contact->at[k] = sum[k] / n * double(vox::VOXEL_SIZE_M);
-			}
-			return n > 0;
-		};
-		contact->standing = grounded && find(1, -1, contact->stand_id);
-		contact->blocked = (hit_x && find(0, delta.x > 0 ? 1 : -1, contact->block_id)) || (hit_z && find(2, delta.z > 0 ? 1 : -1, contact->block_id));
+		const double at[3] = { contact->at[0], contact->at[1], contact->at[2] };
+		contact->standing = grounded && find(q, 1, -1, contact->stand_id) != nullptr;
+		std::copy(at, at + 3, contact->at);  // where it is blocked
 	}
 	out["position"] = Vector3(float(q[0]), float(q[1]), float(q[2]));
 	out["hit"] = Vector3i(hit_x ? 1 : 0, hit_y ? 1 : 0, hit_z ? 1 : 0);
