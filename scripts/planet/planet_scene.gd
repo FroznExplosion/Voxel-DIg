@@ -14,7 +14,7 @@ extends Node3D
 ##
 ## The camera starts in orbit; fly down to the ground (no collision). V: walk on the ground under the
 ## camera (PlanetWalker) or fly again; with the mouse captured the left button digs and the right
-## builds (PlanetTool; Ctrl + wheel: size). T (Shift + T: back) jumps to the next place where the
+## builds, up to 2 km away (PlanetTool; Ctrl + wheel: size, to 20 m). T (Shift + T: back) jumps to the next place where the
 ## cube's faces meet (the 12 edges, then the 8 corners: where the cube's grid was most skewed). M shows
 ## beacons at the cube's 8 corners (pillars from the sea floor up, labels seen through the ground: the
 ## corner's name, the sea's depth there and the distance to it). Edits are kept here in world metres
@@ -443,8 +443,9 @@ func _process(delta: float) -> void:
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
 	var mode := "walking%s" % (" (waiting for the ground)" if walker.waiting else "") if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next cube seam, M cube corner beacons" % [
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next cube seam, M cube corner beacons" % [
 			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
-			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), PlanetTool.SIZES[tool.size_index],
+			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), tool.radius(),
+			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance,
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]

@@ -175,6 +175,8 @@ public:
 	// `max_dist` voxels), inside ring 0's render window. `hit` is that voxel, `before` the air voxel
 	// the ray came from. Main thread (reads ring 0's World).
 	bool raycast(const double origin[3], const double dir[3], double max_dist, int32_t hit[3], int32_t before[3]) const;
+	// Ring 0's voxel (level 0): 1 solid, 0 open, -1 outside ring 0's render window. Main thread.
+	int ring0_solid(const int32_t v[3]) const;
 
 	// Islands (Docs/IslandPlan.md): after an op that may cut terrain loose (a carve), find the pieces of
 	// ring 0 near it that no longer reach the ground, read their values, and remove them from the world

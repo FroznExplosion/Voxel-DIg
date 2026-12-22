@@ -6,6 +6,8 @@ extends Node
 ## floating, and a dig in front of it lowers the ground there. Then the seams (section 8): flown and
 ## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
+## `--part=shots|walk|cross|seams|build|far` runs one part (they do not depend on each other: several can
+## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
 
@@ -79,6 +81,33 @@ func _shot(name: String, pos: Vector3, target: Vector3) -> void:
 func _run() -> void:
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	var part := ""
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--part="):
+			part = a.trim_prefix("--part=")
+	if part == "" or part == "shots":
+		await _pictures()
+	if "--shots-only" in OS.get_cmdline_user_args():
+		get_tree().quit(0)
+		return
+	if part == "" or part == "walk":
+		var flat := _find(15.0, 120.0, true)
+		await _walk(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized())
+		scene.set_walking(false)
+	if part == "" or part == "cross":
+		await _cross()
+		await _walk_across()
+	if part == "" or part == "seams":
+		await _seam_jump()
+	if part == "" or part == "build":
+		await _exact_build()
+	if part == "" or part == "far":
+		await _far_edits()
+	print("[planet] %d checks, %d failed" % [_checks, _failed])
+	get_tree().quit(0 if _failed == 0 else 1)
+
+
+func _pictures() -> void:
 	var r := scene.planet.get_radius()
 	var sun := scene.SUN_DIR.normalized()
 	var land := _find(40.0, 120.0)
@@ -95,18 +124,6 @@ func _run() -> void:
 	var cg := maxf(scene.planet.surface_radius(coast), r)
 	var ce := coast.cross(Vector3.UP if absf(coast.y) < 0.9 else Vector3.RIGHT).normalized()
 	await _shot("coast", coast * (cg + 30.0), coast * (r - 30.0) + ce * 400.0)
-	if "--shots-only" in OS.get_cmdline_user_args():
-		get_tree().quit(0)
-		return
-	var flat := _find(15.0, 120.0, true)
-	await _walk(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized())
-	scene.set_walking(false)
-	await _cross()
-	await _walk_across()
-	await _seam_jump()
-	await _exact_build()
-	print("[planet] %d checks, %d failed" % [_checks, _failed])
-	get_tree().quit(0 if _failed == 0 else 1)
 
 
 var _checks := 0
@@ -388,6 +405,87 @@ func _exact_build() -> void:
 	check("a build comes back voxel for voxel after leaving its area and returning", area_away != area0 and scene.area == area0 and same == before.size() and hits > 150 and same_other < before.size() / 2,
 			"area %s, away in %s; %d of %d rays met the ground at the same point (%d hit it); on the neighbouring area %s's grid %d would have" % [
 				scene.areas[area0][2], scene.areas[area_away][2], same, before.size(), hits, scene.areas[other][2], same_other])
+
+
+## Far editing (section 14): from 250 m up, the tool digs a 20 m hole 200 m and 1 km away along the
+## ground; the ground there goes down, and is as low when flown to (another area's rings, the edits
+## played in). Then a 20 m ball put in the 1 km hole, from the same place.
+func _far_edits() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var land := _find(40.0, 120.0)
+	var axis := land.cross(Vector3.UP if absf(land.y) < 0.9 else Vector3.RIGHT).normalized()
+	var eye := land * (scene.planet.surface_radius(land) + 250.0)
+	scene.tool.size_index = PlanetTool.SIZES.size() - 1
+	for arc in [200.0, 1000.0]:
+		# The way round where the spot is seen from the eye (the ray to it ends there), with ground
+		# behind it: on a crest the view would go through the hole into the sky.
+		var spot := Vector3.ZERO
+		for k in 72:
+			var d := land.rotated(axis.rotated(land, k * TAU / 72.0), arc / 2000.0)
+			var to := d * scene.planet.surface_radius(d)
+			cam.look_from(eye, to)
+			var see: Dictionary = scene.world.raycast(eye, (to - eye).normalized(), 2000.0)
+			var past := to + (to - eye).normalized() * 45.0
+			var backed := scene.planet.surface_radius(past.normalized()) > past.length() + 3.0
+			if backed and to.length() > 2005.0 and not see.is_empty() and (see.position as Vector3).distance_to(to) < 8.0:
+				spot = see.position
+				break
+		if spot == Vector3.ZERO:
+			check("a spot %.0f m away is in view" % arc, false, "none of 72 ways round")
+			continue
+		cam.look_from(eye, spot)
+		await _frames(5)
+		while not scene.is_settled():
+			await get_tree().process_frame
+		await _shot_here("far_%.0f_before" % arc)
+		var n := spot.normalized()
+		var before := _ground_at(n)
+		var area0 := scene.area
+		var done := scene.tool.use(true)
+		var away := scene.tool.last_distance
+		await _frames(10)
+		while not scene.is_settled():
+			await get_tree().process_frame
+		await _shot_here("far_%.0f_dug" % arc)
+		var after := _ground_at(n)
+		# Flown to: ring 0 there, on that area's grid.
+		var side := n.cross(axis).normalized()
+		var stand := (n * before + side * 32.0).normalized()
+		cam.look_from(stand * (scene.planet.surface_radius(stand) + 12.0), n * (before - 12.0))
+		await _frames(5)
+		while not scene.is_settled():
+			await get_tree().process_frame
+		await _shot_here("far_%.0f_there" % arc)
+		var there := _ground_at(n)
+		check("a 20 m dig %.0f m away lowers the ground there, seen from afar and flown to" % arc,
+				done and before - after > 17.0 and before - after < 23.0 and absf(there - after) < 1.0,
+				"%.0f m away; %.2f m lower from afar, %.2f m there (area %s -> %s)" % [away, before - after, before - there,
+					scene.areas[area0][2], scene.areas[scene.area][2]])
+		cam.look_from(eye, spot)
+		await _frames(5)
+		while not scene.is_settled():
+			await get_tree().process_frame
+		if arc > 500.0:
+			# Along the view: into the hole before, the ball's near side (20 m nearer) after.
+			var dir := (spot - eye).normalized()
+			var h0: Dictionary = scene.world.raycast(eye, dir, 2000.0)
+			var built := scene.tool.use(false)
+			await _frames(10)
+			while not scene.is_settled():
+				await get_tree().process_frame
+			await _shot_here("far_%.0f_built" % arc)
+			var h1: Dictionary = scene.world.raycast(eye, dir, 2000.0)
+			var d0 := eye.distance_to(h0.position) if not h0.is_empty() else -1.0
+			var d1 := eye.distance_to(h1.position) if not h1.is_empty() else -1.0
+			check("a 20 m fill %.0f m away stands in the view" % arc, built and d1 > 0.0 and absf(d0 - d1 - 20.0) < 3.0,
+					"the view met the ground %.1f m away, the fill %.1f m" % [d0, d1])
+
+
+## Metres from the centre to the ground under direction `n` (voxels and edits, from 200 m over it).
+func _ground_at(n: Vector3) -> float:
+	var h: Dictionary = scene.world.raycast(n * (scene.planet.surface_radius(n) + 200.0), -n, 400.0)
+	return -1.0 if h.is_empty() else (h.position as Vector3).length()
 
 
 ## Where 15 x 15 rays from `eye` around the direction to `at` meet the voxels (Vector3.INF: no hit).

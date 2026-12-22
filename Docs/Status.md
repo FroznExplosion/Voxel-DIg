@@ -3,6 +3,18 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: Far editing on the planet
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 14.
+
+- Dig and build up to 2 km away on the planet, balls up to 20 m in radius (Ctrl + wheel). The ray now
+  follows the planet's curve; a far ray takes ~2 ms, 10 ms at worst (not a quiet run).
+- Fills are centred on the surface as in the flat world, and refused where they would bury the walker.
+- New `planet_far_probe` 8/8; `--planet-shots` (run in parts) 12/12; gen 18, ring 16, edit 14, far 10,
+  island 6, gpu_gen 11, gpu_ring 49 pass.
+- Known limits: an area's grid ends ~1.9 km from its centre, so some targets past ~1.5 km are out of
+  reach; edits do not show on the far map yet.
+
 ## 2026-12-21: Planet areas: every place has one grid
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 13.

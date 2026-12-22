@@ -311,5 +311,38 @@ out of sight and swapped in (sections 8, 12; at once past 900 m from the current
   Flying 900 m at 60 m/s: 2 area switches, no frame lacking rings (worst frame 24.2 ms, other programs
   running). Walking over a cube edge (an area boundary): the walker never waits for ground.
 
-**Left:** caves; water; bodies on the planet; far editing (a ray that follows the planet's curve,
-bigger brushes); edits in the far map; edits kept per area (a re-centre replays the whole list).
+**Left:** see the end of section 14.
+
+## 14. Far editing (2026-12-21)
+
+Digging and building up to 2 km away, balls up to 20 m in radius, as in the flat world
+(`PlanetTool`: REACH, SIZES; Ctrl + wheel).
+
+- **The ray.** Straight in the world, it is a curve in the rings' grid; taken as straight there it was
+  right for a few metres only. `planet_raycast` (core/far_terrain) follows it in pieces between points
+  mapped to the grid: 2 m pieces through ring 0's voxels, then, past ring 0's window, pieces of a
+  quarter of the height over the ground (0.2 to 3.2 m), walked voxel by voxel near the ground or a Fill
+  op. A compacted log (one Delta whose box can span the area) is looked up by its sectors, so it does
+  not turn the whole ray into a voxel walk.
+- **The tool.** A crosshair while the mouse is captured; the HUD shows the last target's distance; held,
+  the next edit waits until the last one is applied. A fill is centred on the open voxel in front of
+  the surface, as in the flat world (it was put wholly in front of it), and is refused if it would bury
+  the walker.
+- **Checked.** `tools/probes/planet_far_probe.gd` (headless, 8 checks): 40 rays of 100 m - 1.5 km and 40
+  near ones end in a solid voxel at most 4.2 cm off the straight ray, with nothing solid before it on
+  the ray (sampled every 2.5 cm from the generator and the ops); 20 m digs 200 m and 1 km away; a ball
+  in the air 1 km away; the edits replayed on new rings; the log compacted. `--planet-shots
+  --part=far` (3 checks): digs 355 m and 1.1 km from the camera lower the ground by 20 m, seen from
+  afar and after flying there (another area's rings), and a fill at 1.1 km stands in the view.
+- **Cost** (other programs running, so rough): a far ray 2.1-2.4 ms mean, 10 ms at most (grazing rays;
+  one per edit, every 0.12 s while held); near rays 0.01 ms. Replaying 10,000 edits into new rings:
+  5.5 ms on the main thread, so the edit list is not yet a reason to keep edits per area.
+- `--planet-shots --part=shots|walk|cross|seams|build|far` runs one part of the pass.
+
+**Limits.** An area's grid ends about 1.9 km from the area's centre, so from its edge (~450 m out) a
+target past about 1.5 km in that direction may not be reached; only seen from high up (the horizon is
+90 m away at eye height, 640 m from 100 m up). Compacting a log of 20 m balls is slow on its worker
+(6 s for three ops, 80,000 bricks); it starts at 2048 ops.
+
+**Left:** edits in the far map (from beyond the rings an edit does not show yet); caves; bodies on the
+planet; water; edits kept per area.

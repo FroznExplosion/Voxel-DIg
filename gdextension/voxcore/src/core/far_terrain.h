@@ -55,6 +55,14 @@ bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t ma
 bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin[3], const double dir[3], double max_dist,
 		int32_t hit[3], int32_t before[3]);
 
+// The planet's ray (Docs/PlanetPlan.md section 14): straight in the world, a curve in the rings' grid.
+// Followed in short pieces, each between two points of the ray mapped to `chart`'s grid (a 4 m piece
+// is under 0.03 voxel off the curve): through ring 0's voxels while inside its window, then through
+// the generator and the ops as far_raycast does. `origin` in world metres, `dir` of unit length,
+// `max_m` metres. `far`: the hit is past ring 0. Main thread (reads ring 0).
+bool planet_raycast(const RingSet &set, const EditList *ops, const PlanetFace &chart, const double origin[3], const double dir[3],
+		double max_m, int32_t hit[3], int32_t before[3], bool &far);
+
 class FarSectors {
 public:
 	FarSectors(const TerrainGen &gen, int threads = 1, size_t max_sectors = 256);

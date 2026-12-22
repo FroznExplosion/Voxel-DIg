@@ -661,6 +661,20 @@ bool RingSet::raycast(const double origin[3], const double dir[3], double max_di
 	return false;
 }
 
+int RingSet::ring0_solid(const int32_t v[3]) const {
+	if (rings_.empty()) {
+		return -1;
+	}
+	const Ring &r = *rings_[0];
+	for (int a = 0; a < 3; ++a) {
+		const int32_t s = v[a] >> 6;
+		if (s < r.render_lo[a] || s >= r.render_hi[a]) {
+			return -1;
+		}
+	}
+	return r.world->get(v[0] & 1023, v[1] & 1023, v[2] & 1023) != 0 ? 1 : 0;
+}
+
 bool RingSet::sector_occupancy(int r, const IVec3s &sector, SectorOccupancy &out) const {
 	if (r < 0 || r >= int(rings_.size())) {
 		return false;

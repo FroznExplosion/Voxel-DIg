@@ -411,6 +411,202 @@ bool far_raycast(const TerrainGen &gen, const EditList *ops, const double origin
 	return false;
 }
 
+namespace {
+
+// The voxels the line from a to b (grid points) crosses, in order, a's first: `visit(v)` returns true
+// to stop. Whether it stopped.
+template <class Visit>
+bool walk_line(const double a[3], const double b[3], Visit &&visit) {
+	int32_t v[3], step[3];
+	double t_max[3], t_delta[3];  // in parts of the line, 0..1
+	for (int k = 0; k < 3; ++k) {
+		const double d = b[k] - a[k];
+		v[k] = int32_t(std::floor(a[k]));
+		step[k] = d > 0 ? 1 : -1;
+		t_delta[k] = d != 0.0 ? std::abs(1.0 / d) : 1e30;
+		t_max[k] = d != 0.0 ? (d > 0 ? double(v[k] + 1) - a[k] : a[k] - double(v[k])) * t_delta[k] : 1e30;
+	}
+	while (true) {
+		if (visit(v)) {
+			return true;
+		}
+		const int k = t_max[0] < t_max[1] ? (t_max[0] < t_max[2] ? 0 : 2) : (t_max[1] < t_max[2] ? 1 : 2);
+		if (t_max[k] > 1.0) {
+			return false;
+		}
+		v[k] += step[k];
+		t_max[k] += t_delta[k];
+	}
+}
+
+} // namespace
+
+bool planet_raycast(const RingSet &set, const EditList *ops, const PlanetFace &chart, const double origin[3], const double dir[3],
+		double max_m, int32_t hit[3], int32_t before[3], bool &far) {
+	const TerrainGen &gen = set.generator();
+	far = false;
+	auto grid_at = [&](double t, double g[3]) {
+		const double p[3] = { origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t };
+		return planet_to_grid(chart, p, g);
+	};
+	// The last open voxel, kept from piece to piece (a hit may be a piece's first voxel).
+	int32_t prev[3];
+	bool have_prev = false;
+	auto open = [&](const int32_t v[3]) {
+		std::copy(v, v + 3, prev);
+		have_prev = true;
+	};
+	auto found = [&](const int32_t v[3]) {
+		std::copy(v, v + 3, hit);
+		std::copy(have_prev ? prev : v, (have_prev ? prev : v) + 3, before);
+	};
+	double ga[3], gb[3];
+	if (!grid_at(0.0, ga)) {
+		return false;  // the camera is never on the far side of its own area's grid
+	}
+
+	// 1. Ring 0's voxels, until the ray leaves its window.
+	constexpr double PIECE_M = 2.0;
+	double t = 0.0;
+	while (t < max_m) {
+		const double tb = std::min(max_m, t + PIECE_M);
+		if (!grid_at(tb, gb)) {
+			break;
+		}
+		int state = 0;
+		walk_line(ga, gb, [&](const int32_t v[3]) {
+			state = set.ring0_solid(v);
+			if (state > 0) {
+				found(v);
+			} else if (state == 0) {
+				open(v);
+			}
+			return state != 0;
+		});
+		if (state > 0) {
+			return true;
+		}
+		if (state < 0) {
+			break;  // this piece again from its start, from the generator
+		}
+		std::copy(gb, gb + 3, ga);
+		t = tb;
+	}
+	if (t >= max_m) {
+		return false;
+	}
+
+	// 2. Past it: the generator and the ops. The Fill ops the ray passes near (placed terrain the
+	// heights do not know): spheres and boxes by the stretch of ray inside a ball around them, a Delta
+	// (the log's head compacted: its box may span the whole area) by its sectors.
+	struct FillOp {
+		const EditOp *op;
+		double t0, t1;
+	};
+	std::vector<FillOp> fills;
+	for (size_t oi = 0; ops && oi < ops->size(); ++oi) {
+		const EditOp &op = (*ops)[oi];
+		if (op.mode != EditMode::Fill) {
+			continue;
+		}
+		if (op.shape == EditShape::Delta) {
+			if (op.delta && int32_t(op.delta->gpu[1]) <= int32_t(op.delta->gpu[4])) {
+				fills.push_back({ &op, 0.0, max_m });
+			}
+			continue;
+		}
+		int32_t lo[3], hi[3];
+		op.bounds(lo, hi);
+		if (lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2]) {
+			continue;  // an empty op compaction left
+		}
+		const double gc[3] = { (lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5 };
+		double c[3], r = 0.0;
+		planet_to_world(chart, gc, c);
+		for (int i = 0; i < 8; ++i) {
+			const double g[3] = { double(i & 1 ? hi[0] : lo[0]), double(i & 2 ? hi[1] : lo[1]), double(i & 4 ? hi[2] : lo[2]) };
+			double w[3];
+			planet_to_world(chart, g, w);
+			r = std::max(r, std::sqrt((w[0] - c[0]) * (w[0] - c[0]) + (w[1] - c[1]) * (w[1] - c[1]) + (w[2] - c[2]) * (w[2] - c[2])));
+		}
+		r += 0.2;
+		double along = 0.0, d2 = 0.0;
+		for (int k = 0; k < 3; ++k) {
+			along += (c[k] - origin[k]) * dir[k];
+			d2 += (c[k] - origin[k]) * (c[k] - origin[k]);
+		}
+		const double half2 = r * r - (d2 - along * along);
+		if (half2 > 0.0) {
+			const double h = std::sqrt(half2);
+			if (along + h >= t && along - h <= max_m) {
+				fills.push_back({ &op, along - h, along + h });
+			}
+		}
+	}
+	// Might a Fill op have put something in the piece from ga (at ta) to gb (at tb)?
+	auto near_fill = [&](double ta, double tb) {
+		int32_t lo[3], hi[3];
+		for (int k = 0; k < 3; ++k) {
+			lo[k] = int32_t(std::floor(std::min(ga[k], gb[k]))) - 1;
+			hi[k] = int32_t(std::floor(std::max(ga[k], gb[k]))) + 2;
+		}
+		for (const FillOp &f : fills) {
+			if (f.t0 > tb || f.t1 < ta) {
+				continue;
+			}
+			if (f.op->shape != EditShape::Delta) {
+				return true;
+			}
+			for (int32_t z = lo[2] >> 6; z <= (hi[2] - 1) >> 6; ++z) {
+				for (int32_t y = lo[1] >> 6; y <= (hi[1] - 1) >> 6; ++y) {
+					for (int32_t x = lo[0] >> 6; x <= (hi[0] - 1) >> 6; ++x) {
+						if (f.op->delta->touches_sector(0, x, y, z)) {
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
+	};
+	auto above_at = [&](const double g[3]) {
+		return g[1] - double(gen.height(int32_t(std::floor(g[0])), int32_t(std::floor(g[2])), 0));
+	};
+	// Pieces of a quarter of the height above the ground (4 to 64 voxels), as far_raycast's; one that
+	// starts or ends near the ground, or passes a Fill op's voxels, is walked voxel by voxel.
+	constexpr double NEAR = 4.0;
+	double above = above_at(ga);
+	while (t < max_m) {
+		const double tb = std::min(max_m, t + std::clamp(above * 0.25, 4.0, 64.0) * PLANET_VOXEL_M);
+		if (!grid_at(tb, gb)) {
+			return false;  // past the grid's reach (its far side)
+		}
+		const double above_b = above_at(gb);
+		if (above < NEAR || above_b < NEAR || near_fill(t, tb)) {
+			const bool hit_it = walk_line(ga, gb, [&](const int32_t v[3]) {
+				if (world_voxel(gen, ops, v[0], v[1], v[2]) != 0) {
+					found(v);
+					return true;
+				}
+				open(v);
+				return false;
+			});
+			if (hit_it) {
+				far = true;
+				return true;
+			}
+		} else {
+			// Skipped: its end is open, and the next piece starts there.
+			const int32_t v[3] = { int32_t(std::floor(gb[0])), int32_t(std::floor(gb[1])), int32_t(std::floor(gb[2])) };
+			open(v);
+		}
+		std::copy(gb, gb + 3, ga);
+		above = above_b;
+		t = tb;
+	}
+	return false;
+}
+
 FarSectors::FarSectors(const TerrainGen &gen, int threads, size_t max_sectors) :
 		gen_(gen), max_sectors_(max_sectors) {
 	pool_ = std::make_unique<JobPool>(std::max(1, threads));
