@@ -10,7 +10,7 @@ extends "res://tools/probes/probe.gd"
 ##     follow the camera and the content still matches;
 ##   - no page ran out (no magenta bricks), and how many pages the terrain takes;
 ##   - GPU ms of the generation passes per frame (indicative: a probe, not a timing run);
-##   - edit ops (carve, fill, paint, and an island's Mask carve: IslandPlan step 2): GPU rings regenerate the sectors an op
+##   - edit ops (carve, fill, paint, and loose pieces' own ops: Docs/Handoff-BigPieces.md step 2): GPU rings regenerate the sectors an op
 ##     touches and apply it, so every ring, around every op, holds the generator plus the ops;
 ##   - the terrain_gen setting switched while running (RingScene._switch_generation): a new ring set
 ##     given to the same renderer, all-CPU and then GPU again. The renderer reallocates its pools
@@ -110,7 +110,7 @@ func _edits(p: Vector3) -> void:
 	rings.edit_sphere(c4, 6.0, 1, rock)
 	rings.edit_box(c1 - Vector3(4, 3, 1), c1 + Vector3(4, 0.5, 1), 2, red)
 	ops.append([c1, 4.5])
-	# Islands: a tower cut 3 m up; its top leaves every ring as a Mask carve op (BUF_GEN_MASKS).
+	# Islands: a tower cut 3 m up; its top leaves every ring as one Delta carve op (BUF_GEN_DELTAS).
 	var t := c1 + Vector3(-10.0, 0.0, -8.0)
 	t.y = rings.terrain_height(t.x, t.z)
 	rings.islands_enabled = true
@@ -127,6 +127,11 @@ func _edits(p: Vector3) -> void:
 	check("edits: the cut tower's top comes loose (one island of 99,000 voxels)", det.size() == 1 and det[0].voxels == 99000,
 			"%d islands%s" % [det.size(), (", %d voxels" % det[0].voxels) if det.size() > 0 else ""])
 	ops.append([t + Vector3(0.0, 3.5, 0.0), 6.0])
+	# Pieces' ops of every kind of brick: one value, up to 16, more.
+	_piece(ops, c1 + Vector3(9.0, 0.0, 6.0), Vector3i(50, 50, 50), 1, red, 1)
+	_piece(ops, c1 + Vector3(9.0, 1.0, 8.0), Vector3i(37, 41, 60), 1, rock, 8)
+	_piece(ops, c1 + Vector3(12.0, 0.5, 6.0), Vector3i(40, 33, 35), 1, rock, 40)
+	_piece(ops, c1 + Vector3(9.5, 0.5, 7.0), Vector3i(20, 60, 20), 0, 0, 1)
 	if not check("edits: rings settle", await _settle(p, "edits")):
 		return
 	await _edit_samples(p, ops, "edits")
@@ -148,10 +153,47 @@ func _edits(p: Vector3) -> void:
 	rings.edit_sphere(c5, 1.5, 0, 0)
 	rings.edit_sphere(c5 + Vector3(0.0, 2.0, 0.0), 1.0, 1, red)
 	ops.append([c5, 2.5])
+	_piece(ops, c5 + Vector3(-3.0, 0.0, -4.0), Vector3i(45, 45, 45), 1, red, 8)
+	# And one of 6 MB, more than a frame sends, past ring 0 (whose brick pool so many mixed voxels would fill). Then
+	# a carve in it: it must come after.
+	var far := c1 + Vector3(60.0, 4.0, 14.0)
+	_piece(ops, far, Vector3i(320, 96, 256), 1, rock, 8)
+	rings.edit_sphere(far + Vector3(8.0, 2.4, 6.4), 3.0, 0, 0)
+	note("pieces: %d uints" % rings.get_compaction_stats().piece_uints)
+	# So much starts a compaction by itself; until it lands the coarse voxels at a ball's edge are still to change.
+	before = int(rings.get_compaction_stats().done)
+	for i in 1200:
+		await _frames(p, 1)
+		if int(rings.get_compaction_stats().done) > before:
+			break
+	check("that many uints of pieces start a compaction, and it lands", int(rings.get_compaction_stats().done) == before + 1 and
+			int(rings.get_compaction_stats().piece_uints) == 0, str(rings.get_compaction_stats()))
 	if not check("after compaction + new ops: rings settle", await _settle(p, "after")):
 		return
 	await _edit_samples(p, ops, "compacted + new ops")
 	_pages(renderer.get_stats())
+	check("the CPU part of the pools did not overflow with the pieces in it", int(rings.get_stats().gpu_overflows) == 0, str(rings.get_stats().gpu_overflows))
+	_piece(ops, c5 + Vector3(-3.0, 2.0, 3.0), Vector3i(30, 30, 30), 1, rock, 8)
+	# The same log saved and loaded into new rings: it starts with a compacted head, then pieces.
+	var saved := rings.save_edits()
+	rings = VoxelRings.new()
+	rings.gpu_from_ring = 1
+	rings.ring1_caves = not ("--no-ring1-caves" in OS.get_cmdline_user_args())
+	rings.gpu_sectors_per_frame = 2048
+	rings.create(RINGS, SEED, 0)
+	check("loaded: the log is taken", rings.load_edits(saved))
+	renderer.set_rings(rings)
+	if check("loaded: rings settle", await _settle(p, "loaded")):
+		await _edit_samples(p, ops, "loaded")
+
+
+## A box as a loose piece's op, `size` voxels from `at` on; noted in `ops` for the samples.
+func _piece(ops: Array, at: Vector3, size: Vector3i, mode: int, value: int, values: int) -> void:
+	var vs := rings.get_voxel_size()
+	var lo := Vector3i((at / vs).floor())
+	rings.play_mask_edits(VoxelMaskEdits.debug_box(Quaternion(), lo, size, mode, value, values))
+	ops.append([(Vector3(lo) + Vector3(size) * 0.5) * vs, maxi(size.x, maxi(size.y, size.z)) * 0.5 * vs])
+
 
 ## Samples in and around each op, in every ring whose window holds them: the GPU's voxels (read
 ## back, a probe) against generator + ops.

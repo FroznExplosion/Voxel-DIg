@@ -18,10 +18,10 @@
 namespace vox {
 
 struct PlanetEdit {
-	double centre[3] = { 0, 0, 0 };  // world metres (a mask: the middle of its box)
+	double centre[3] = { 0, 0, 0 };  // world metres (a piece: the middle of its box)
 	double reach_m = 0.0;            // no part of it is farther than this from `centre`
 	double radius_m = 0.0;           // a sphere's
-	EditOp op;                       // mode and value; a Mask op whole, on chart `chart`
+	EditOp op;                       // mode and value; a piece's op whole, on chart `chart`
 	float chart[4] = { 0, 0, 0, 1 };
 };
 
@@ -57,10 +57,10 @@ private:
 	std::deque<PlanetEdit> edits_;
 };
 
-// More live ops or mask words than these and a log is compacted before rings use it: the GPU could not
+// More live ops or uints of pieces than these and a log is compacted before rings use it: the GPU could not
 // take them all (gpu_layout.h).
 constexpr size_t PLANET_LOG_OPS = GEN_MAX_OPS / 2;
-constexpr uint64_t PLANET_LOG_MASK_WORDS = GEN_MASK_UINTS / 4;
+constexpr uint64_t PLANET_LOG_PIECE_UINTS = GEN_PIECE_UINTS / 2;
 
 // Append `edits` to `log` on chart `chart`, compacting whenever it holds too much. `gen` is on that
 // chart. Any thread (no other may use `log`). `cancel`: stop early. False when some did not fit

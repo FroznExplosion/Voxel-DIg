@@ -1,6 +1,8 @@
 // Engine-agnostic. NO Godot headers here.
 #include "core/planet_carry.h"
 
+#include "core/world.h"
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -18,8 +20,8 @@ bool planet_regrid(const PlanetFace &from, const PlanetFace &to, double a, doubl
 	return std::fabs(a2) < PLANET_T_MAX * PLANET_FACE_HALF && std::fabs(b2) < PLANET_T_MAX * PLANET_FACE_HALF;
 }
 
-bool planet_remap_mask(const EditOp &op, const PlanetFace &from, const PlanetFace &to, EditOp &out) {
-	if (op.shape != EditShape::Mask || !op.mask) {
+bool planet_remap_piece(const EditOp &op, const PlanetFace &from, const PlanetFace &to, EditOp &out) {
+	if (!op.is_piece() || !op.delta) {
 		return false;
 	}
 	const int32_t nx = op.b[0] - op.a[0], ny = op.b[1] - op.a[1], nz = op.b[2] - op.a[2];
@@ -28,23 +30,28 @@ bool planet_remap_mask(const EditOp &op, const PlanetFace &from, const PlanetFac
 	}
 	const bool carve = op.mode == EditMode::Carve;
 	const int grow = carve ? 1 : 0;
-	// The mask by column: bits along y (a voxel of room each end for the growth).
+	// Its voxels by column: bits along y (a voxel of room each end for the growth).
 	const int32_t my = ny + 2 * grow;
 	const size_t yw = size_t((my + 63) / 64);
 	std::vector<uint64_t> cols(size_t(nx) * size_t(nz) * yw, 0);
-	const uint32_t wpr = op.mask_words_per_row();
-	for (int32_t z = 0; z < nz; ++z) {
-		for (int32_t y = 0; y < ny; ++y) {
-			const uint64_t *row = &(*op.mask)[(size_t(z) * size_t(ny) + size_t(y)) * wpr];
-			for (uint32_t k = 0; k < wpr; ++k) {
-				uint64_t m = row[k];
-				while (m) {
-					const int32_t x = int32_t(k * 64) + std::countr_zero(m);
-					m &= m - 1;
-					uint64_t *c = &cols[(size_t(z) * size_t(nx) + size_t(x)) * yw];
-					for (int32_t yy = y; yy <= y + 2 * grow; ++yy) {
-						c[yy >> 6] |= uint64_t(1) << (yy & 63);
-					}
+	const EditDelta &src = *op.delta;
+	uint32_t words[BRICK_VOXELS / 32];
+	for (uint32_t i = 0; i < src.bricks(); ++i) {
+		int32_t b[3];
+		src.brick_at(i, b);
+		src.brick_bits(i, words);
+		for (int32_t w = 0; w < BRICK_VOXELS / 32; ++w) {
+			uint32_t m = words[w];
+			while (m) {
+				const int32_t v = w * 32 + std::countr_zero(m);
+				m &= m - 1;
+				const int32_t x = b[0] * 16 + (v & 15) - op.a[0], y = b[1] * 16 + ((v >> 4) & 15) - op.a[1], z = b[2] * 16 + (v >> 8) - op.a[2];
+				if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) {
+					continue;  // (its box holds them all)
+				}
+				uint64_t *c = &cols[(size_t(z) * size_t(nx) + size_t(x)) * yw];
+				for (int32_t yy = y; yy <= y + 2 * grow; ++yy) {
+					c[yy >> 6] |= uint64_t(1) << (yy & 63);
 				}
 			}
 		}
@@ -63,50 +70,72 @@ bool planet_remap_mask(const EditOp &op, const PlanetFace &from, const PlanetFac
 			hi[1] = std::max(hi[1], b);
 		}
 	}
-	out = op;
-	out.a[0] = int32_t(std::floor(lo[0])) - 1;
-	out.b[0] = int32_t(std::ceil(hi[0])) + 1;
-	out.a[2] = int32_t(std::floor(lo[1])) - 1;
-	out.b[2] = int32_t(std::ceil(hi[1])) + 1;
-	out.a[1] = op.a[1] - grow;
-	out.b[1] = op.b[1] + grow;
-	const uint32_t owpr = out.mask_words_per_row();
-	auto mask = std::make_shared<EditMask>(size_t(my) * size_t(out.b[2] - out.a[2]) * owpr, 0);
-	std::vector<uint64_t> col(yw);
-	bool any = false;
-	for (int32_t z = out.a[2]; z < out.b[2]; ++z) {
-		for (int32_t x = out.a[0]; x < out.b[0]; ++x) {
+	const int32_t to_lo[3] = { int32_t(std::floor(lo[0])) - 1, op.a[1] - grow, int32_t(std::floor(lo[1])) - 1 };
+	const int32_t to_hi[3] = { int32_t(std::ceil(hi[0])) + 1, op.b[1] + grow, int32_t(std::ceil(hi[1])) + 1 };
+	const int32_t mx = to_hi[0] - to_lo[0], mz = to_hi[2] - to_lo[2];
+	// The same on the new one, and which column of the old grid each comes from.
+	struct From {
+		int32_t x, z;
+	};
+	std::vector<uint64_t> to_cols(size_t(mx) * size_t(mz) * yw, 0);
+	std::vector<From> from_col(size_t(mx) * size_t(mz), From{ 0, 0 });
+	for (int32_t z = 0; z < mz; ++z) {
+		for (int32_t x = 0; x < mx; ++x) {
 			double a, b;
-			if (!planet_regrid(to, from, x + 0.5, z + 0.5, a, b)) {
+			if (!planet_regrid(to, from, to_lo[0] + x + 0.5, to_lo[2] + z + 0.5, a, b)) {
 				continue;
 			}
-			const int32_t ox = int32_t(std::floor(a)) - op.a[0], oz = int32_t(std::floor(b)) - op.a[2];
-			std::fill(col.begin(), col.end(), 0);
-			for (int32_t j = oz - grow; j <= oz + grow; ++j) {
-				for (int32_t i = ox - grow; i <= ox + grow; ++i) {
-					if (i < 0 || j < 0 || i >= nx || j >= nz) {
-						continue;
-					}
+			const size_t at = size_t(z) * size_t(mx) + size_t(x);
+			from_col[at] = { int32_t(std::floor(a)), int32_t(std::floor(b)) };
+			const int32_t ox = from_col[at].x - op.a[0], oz = from_col[at].z - op.a[2];
+			uint64_t *col = &to_cols[at * yw];
+			for (int32_t j = std::max(oz - grow, 0); j <= std::min(oz + grow, nz - 1); ++j) {
+				for (int32_t i = std::max(ox - grow, 0); i <= std::min(ox + grow, nx - 1); ++i) {
 					const uint64_t *c = &cols[(size_t(j) * size_t(nx) + size_t(i)) * yw];
 					for (size_t k = 0; k < yw; ++k) {
 						col[k] |= c[k];
 					}
 				}
 			}
-			const int32_t lx = x - out.a[0];
-			for (size_t k = 0; k < yw; ++k) {
-				uint64_t m = col[k];
-				while (m) {
-					const int32_t y = int32_t(k * 64) + std::countr_zero(m);
-					m &= m - 1;
-					(*mask)[(size_t(z - out.a[2]) * size_t(my) + size_t(y)) * owpr + size_t(lx >> 6)] |= uint64_t(1) << (lx & 63);
-					any = true;
+		}
+	}
+	DeltaWriter w;
+	std::vector<Value> dense(BRICK_VOXELS, 0);
+	for (int32_t bx = to_lo[0] >> 4; bx <= (to_hi[0] - 1) >> 4; ++bx) {
+		for (int32_t by = to_lo[1] >> 4; by <= (to_hi[1] - 1) >> 4; ++by) {
+			for (int32_t bz = to_lo[2] >> 4; bz <= (to_hi[2] - 1) >> 4; ++bz) {
+				std::fill(words, words + BRICK_VOXELS / 32, 0u);
+				for (int32_t z = std::max(to_lo[2], bz * 16); z < std::min(to_hi[2], bz * 16 + 16); ++z) {
+					int32_t at_x = INT32_MIN, at_z = INT32_MIN;  // the old brick `old` is (y is the same in both grids)
+					EditDelta::Brick old;
+					for (int32_t x = std::max(to_lo[0], bx * 16); x < std::min(to_hi[0], bx * 16 + 16); ++x) {
+						const size_t at = size_t(z - to_lo[2]) * size_t(mx) + size_t(x - to_lo[0]);
+						uint32_t m = row_bits16(&to_cols[at * yw], my, by * 16 - to_lo[1]);
+						if (m == 0) {
+							continue;
+						}
+						const From f = from_col[at];
+						if (!carve && ((f.x >> 4) != at_x || (f.z >> 4) != at_z)) {
+							at_x = f.x >> 4;
+							at_z = f.z >> 4;
+							old = src.brick(at_x, by, at_z);
+						}
+						while (m) {
+							const int y = std::countr_zero(m);
+							m &= m - 1;
+							const int v = dense_index(x & 15, y, z & 15);
+							if (carve || old.get(uint32_t(dense_index(f.x & 15, y, f.z & 15)), dense[v])) {
+								words[v >> 5] |= 1u << (v & 31);
+							}
+						}
+					}
 				}
+				w.add(bx, by, bz, words, dense.data());
 			}
 		}
 	}
-	out.mask = mask;
-	return any;
+	out = w.finish(op.mode);
+	return w.bricks() > 0;
 }
 
 namespace {

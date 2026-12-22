@@ -13,8 +13,8 @@
 //
 //   - A body asleep for SETTLE_FRAMES is written back into the world (IslandPlan step 5): a worker
 //     voxelizes it at its pose (every level-0 voxel whose centre falls in one of its voxels, so no
-//     holes when rotated) into Fill Mask ops, one per distinct value; the main thread hands them to
-//     `write` and removes the body once they are applied. If it woke meanwhile, the result is dropped.
+//     holes when rotated) into one Fill op with all its values; the main thread hands it to
+//     `write` and removes the body once it is applied. If it woke meanwhile, the result is dropped.
 //
 // Units: metres, Y up. A body's pose is the transform of its grid's corner (the island's lo corner,
 // voxel (0, 0, 0)), in world space.
@@ -86,14 +86,14 @@ public:
 	// Every body, out of this set (its Jolt bodies removed).
 	void take_all(std::vector<Carried> &out);
 	void add(Carried &&c);
-	// Every body voxelized where it is now, as Fill Mask ops, and out of this set.
+	// Every body voxelized where it is now, as Fill ops, and out of this set.
 	void write_all(std::vector<EditOp> &ops);
 	// One body so, out of any set.
 	static void write_carried(const Carried &c, std::vector<EditOp> &ops);
 
 	// Specks (B7): pieces under SPECK_VOXELS (voxels left touching only at an edge or a corner, crumbs)
 	// are not bodies. They drop straight down until a voxel would meet the ground and are written there
-	// at once (Fill Mask ops, one per value). `known` false: a sector below is not available yet
+	// at once (one Fill op). `known` false: a sector below is not available yet
 	// (try again next frame). At most MAX_DROP voxels down; past that they stay where they were cut.
 	// `src` null: written where it was cut (no drop).
 	static constexpr uint32_t SPECK_VOXELS = 64;
@@ -103,7 +103,7 @@ public:
 	void add_focus(TerrainCollision &tc) const;
 	// Main thread, once a frame after TerrainCollision::update: add bodies that are ready, step the
 	// world by `dt`, read the poses, drop bodies that fell out of the world or are over the cap.
-	// `write` (may be empty: no write-back) applies a settled body's Fill Mask ops to the world and
+	// `write` (may be empty: no write-back) applies a settled body's Fill op to the world and
 	// returns false when it cannot (the body then stays).
 	using WriteBack = std::function<bool(const std::vector<EditOp> &ops)>;
 	void update(const TerrainCollision &tc, float dt, const WriteBack &write = WriteBack());

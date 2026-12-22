@@ -169,7 +169,7 @@ enum GpuBuffer : uint8_t {
 	BUF_GEN_OPS = 11,     // ivec4 x 2 per edit op: the edit log, appended in order (EditPlan step 2)
 	BUF_GEN_OPLIST = 12,  // uint: one chunk's op index lists (rewritten per chunk)
 	BUF_GEN_RECS = 13,    // uint: one chunk's per-brick records (shaders/gen_bricks.glsl)
-	BUF_GEN_MASKS = 14,   // uint: Mask ops' bits (islands, Docs/IslandPlan.md step 2)
+	BUF_GEN_DELTAS = 14,  // uint: Delta ops' data (loose pieces, the log's compacted head)
 	BUF_ALL = 15,
 };
 
@@ -224,13 +224,13 @@ constexpr uint32_t GEN_OPLIST_MAX = 1u << 16;  // sector jobs per chunk (column 
 //   {kind (0 uniform, 1 sparse, 2 dense, 3 not stored), value, leaves, palette size, payload words,
 //    leaf base, payload base, brick slot}. The measure pass writes [0, 5), the alloc pass [5, 8).
 constexpr uint32_t GEN_REC_UINTS = 8;
-// BUF_GEN_MASKS (uint): GEN_MAX_OPS heads, op i's at [i]: 1 + where its words start in the words that
-// follow (0: none; a Mask op without words contains nothing), then the words: the op's EditMask as
-// uint pairs (low half first). Mask ops past GEN_MASK_UINTS are not sent (the CPU stops making them).
-constexpr uint32_t GEN_MASK_UINTS = 1u << 21;
-// After the mask words, two halves of GEN_DELTA_UINTS each for the log's Delta op (B4, edit_ops.h
-// EditDelta: its `gpu` uints as is). A new Delta is uploaded into the half not in use, then the ops
-// switch to it. A Delta op's head is 1 + GEN_MASK_UINTS + half * GEN_DELTA_UINTS.
+// BUF_GEN_DELTAS (uint): GEN_MAX_OPS heads, op i's at [i]: 1 + where its data starts in what follows (0: none; a
+// Delta op without data changes nothing), then the data, edit_ops.h EditDelta's `gpu` uints as they are:
+//   first loose pieces' (cut out, written back), one after another as they join the log. Those past
+//   GEN_PIECE_UINTS are not sent (the CPU stops making them before);
+constexpr uint32_t GEN_PIECE_UINTS = 1u << 22;  // 16 MB
+//   then two halves of GEN_DELTA_UINTS each for the log's compacted head (B4). A new one is uploaded into the
+//   half not in use, then the ops switch to it. Its op's head is 1 + GEN_PIECE_UINTS + half * GEN_DELTA_UINTS.
 constexpr uint32_t GEN_DELTA_UINTS = 1u << 23;  // 32 MB a half
 // The objects pass's pool of loose pieces' grids (BodyGrid::gpu_uints each).
 constexpr uint32_t OBJECT_POOL_UINTS = 4u << 20;  // 16 MB
