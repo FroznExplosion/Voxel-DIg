@@ -1,15 +1,15 @@
 extends Node
 
-## The sun's part apart (Docs/Handoff-SunShadows.md), in the flat world and on the planet. The scene is
-## held still (its _process off: no physics, no water tick, no ring move) and drawn with
+## The sun's part apart (Docs/Handoff-SunShadows.md) on the planet, where the sun pass adds it back
+## everywhere until step 3 gives it rays (the flat world has them: shadow_pass.gd). The scene is held still (its _process off: no physics, no water tick, no ring move) and drawn with
 ## VoxelRenderer.sun_shadows 0, 1, and 0 again (the control: what the picture changes by itself).
 ##   - Pictures with the bilinear upscaler (no jitter) and the sea's clock held: two pictures of the same
 ##     thing are the same to the byte. The split one is compared pixel by pixel.
 ##   - The same with FSR2, compared as march_sweep.gd does (its noise alone is 0.5-1.8%).
 ##   - GPU ms of the march, the objects and the sun pass, the two modes in turn (medians).
 ## A piece cut loose is held in mid air for one of the views, so the objects pass is compared too.
-## Settings defaults, never saved. Pictures in shots/sun_<world>_<view>_<mode>.png.
-##     godot --path . res://scenes/rings.tscn -- --sun --no-vsync     (or res://scenes/planet.tscn)
+## Settings defaults, never saved. Pictures in shots/sun_planet_<view>_<mode>.png.
+##     godot --path . res://scenes/planet.tscn -- --sun --no-vsync
 ## `--no-timing`: the pictures only. `--view=<name>`: one view. (worktree with override.cfg)
 
 const BLOCKS := 6    ## of each mode, in turn
@@ -17,7 +17,6 @@ const FRAMES := 50   ## a block
 const SKIP := 8      ## frames before a block counts (timestamps are a few frames old)
 
 var scene: Node
-var _flat := false
 var _can_split := false
 var _checks := 0
 var _failed := 0
@@ -47,7 +46,7 @@ func _mode(m: int) -> void:
 func _settle() -> void:
 	await _frames(5)
 	var t0 := Time.get_ticks_msec()
-	while not (scene.world.is_settled() if _flat else scene.is_settled()) and Time.get_ticks_msec() - t0 < 30000:
+	while not scene.is_settled() and Time.get_ticks_msec() - t0 < 30000:
 		await get_tree().process_frame
 	await _frames(20)
 
@@ -104,7 +103,7 @@ func _median(a: Array) -> float:
 func _view(name: String, timing: bool) -> void:
 	scene.set_process(false)
 	VoxelWater.hold_clock(100.0)
-	var tag := "%s_%s" % ["flat" if _flat else "planet", name]
+	var tag := "planet_%s" % name
 	var vp := get_viewport()
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 	await _frames(10)
@@ -147,7 +146,6 @@ func _view(name: String, timing: bool) -> void:
 
 
 func _run() -> void:
-	_flat = scene is RingScene
 	_can_split = scene.renderer.has_method(&"set_sun_shadows")
 	scene.camera.scripted = true
 	if "--no-vsync" in OS.get_cmdline_user_args():
@@ -156,14 +154,8 @@ func _run() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--view="):
 			_only = a.trim_prefix("--view=")
-	print("[sun] %s, split %s" % ["flat world" if _flat else "planet", "available" if _can_split else "not in this build"])
-	if _flat:
-		scene.measuring = true
-		while scene.loading:
-			await get_tree().process_frame
-		await _flat_views(timing)
-	else:
-		await _planet_views(timing)
+	print("[sun] %s, split %s" % ["planet", "available" if _can_split else "not in this build"])
+	await _planet_views(timing)
 	print("[sun] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -175,48 +167,6 @@ func _look(pos: Vector3, at: Vector3) -> void:
 
 func _wanted(name: String) -> bool:
 	return _only == "" or _only == name
-
-
-func _flat_views(timing: bool) -> void:
-	var w: VoxelRings = scene.world
-	var g := w.terrain_height(0.0, 0.0)
-	if _wanted("spawn"):
-		await _look(Vector3(0, g + 1.65, 0), Vector3(200, g, 300))
-		await _view("spawn", timing)
-	if _wanted("near"):
-		await _look(Vector3(0, g + 25.0, 0), Vector3(200, g, 300))
-		await _view("near", timing)
-	if _wanted("horizon"):
-		await _look(Vector3(0, g + 60.0, 0), Vector3(3000, g + 40.0, 0))
-		await _view("horizon", timing)
-	if not _wanted("piece"):
-		return
-	# A piece in mid air, as fall_pass.gd cuts it, seen from its sunny side, stepped by hand so that it
-	# hangs in the same place in every run: 1 m down.
-	var t := Vector3(14.0, w.terrain_height(14.0, 0.0), 0.0)
-	var to_sun: Vector3 = (scene.sun.global_basis.z * Vector3(1, 0, 1)).normalized()
-	var eye := t + to_sun * 14.0 + to_sun.cross(Vector3.UP) * 4.0
-	eye.y = maxf(t.y + 5.0, w.terrain_height(eye.x, eye.z) + 3.0)
-	await _look(eye, t + Vector3(0, 4.0, 0))
-	w.islands_enabled = true
-	w.edit_box(t + Vector3(-0.75, -2.0, -0.75), t + Vector3(0.75, 9.0, 0.75), 1, VoxelRings.make_value(Color(0.85, 0.1, 0.08), 3))
-	w.edit_box(t + Vector3(-1.0, 0.3, -1.0), t + Vector3(1.0, 3.0, 1.0), 0, 0)
-	scene.set_process(false)
-	var y0 := INF
-	for i in 1200:
-		w.update(scene.camera.global_position, 4.0, 1 << 20)
-		scene.physics.update(scene.camera.global_position, false, 4.0)
-		var bodies: Array = scene.physics.get_bodies()
-		if bodies.size() > 0:
-			if y0 == INF:
-				y0 = bodies[0].position.y
-			if y0 - bodies[0].position.y > 1.0:
-				break
-		scene.physics.step_bodies(1.0 / 60.0)
-		await get_tree().process_frame
-	await _frames(6)
-	_check("flat: a loose piece is drawn", int(scene.renderer.get_stats().objects_drawn) == 1, "%d" % scene.renderer.get_stats().objects_drawn)
-	await _view("piece", timing)
 
 
 func _planet_views(timing: bool) -> void:

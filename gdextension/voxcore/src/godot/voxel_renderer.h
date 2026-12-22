@@ -12,6 +12,7 @@
 #include <godot_cpp/classes/render_data.hpp>
 #include <godot_cpp/classes/render_scene_buffers_rd.hpp>
 #include <godot_cpp/classes/render_scene_data_rd.hpp>
+#include <godot_cpp/classes/rd_uniform.hpp>
 #include <godot_cpp/classes/rendering_device.hpp>
 #include <godot_cpp/variant/color.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
@@ -78,8 +79,8 @@ public:
 	int get_march_flags() const { return march_flags_; }
 	// Sun shadows (Docs/Handoff-SunShadows.md), rings only: 0 off, the march and the objects pass light
 	// everything themselves; 1 they keep the sun's part apart (img_sun_) and the sun pass
-	// (shaders/voxel_shadow.glsl) adds it. No rays yet (step 1): both give the same picture, so no
-	// setting leads here.
+	// (shaders/voxel_shadow.glsl) adds it where a ray towards the sun meets nothing. On the planet it is
+	// added everywhere for now (step 3).
 	void set_sun_shadows(int v) { sun_shadows_ = v; }
 	int get_sun_shadows() const { return sun_shadows_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
@@ -165,9 +166,11 @@ private:
 	uint64_t objects_unseen_total_ = 0;        // ... each counted once
 	// chart: the planet's (the bodies are in its grid's metres, drawn where that lies in the world), or null.
 	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart);
-	// The sun pass: adds img_sun_ to img_color_. False without its pipeline.
+	// The sun pass: adds img_sun_ to img_color_ where the sun is seen (add_: everywhere, no rays). rings_push
+	// is the march's, world_uniforms its buffers.
 	RID shadow_shader_, shadow_pipeline_;
-	bool run_shadow(Vector2i size);
+	RID shadow_add_shader_, shadow_add_pipeline_;
+	void run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, bool planet);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
 	Ref<VoxelWater> water_;
 	Ref<VoxelPlanet> planet_;

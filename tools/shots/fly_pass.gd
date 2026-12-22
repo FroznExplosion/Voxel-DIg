@@ -13,6 +13,7 @@ extends Node
 ## sizing the GPU part of the pools). Both ways report CPU worker ms of generation.
 ## `--gen-sectors` / `--gen-bricks`: the GPU sector pass for the run, one workgroup per sector (the
 ## default) or per brick (VoxelRenderer.gen_bricks; A/B).
+## `--no-shadows`: the sun_shadows setting Off for the run (A/B).
 ## `--mountains`: start over the highest ground found within 40 km and fly 60 s (3 km) instead.
 
 const SPEED := 50.0
@@ -37,7 +38,7 @@ func _shot(name: String, pos: Vector3, target: Vector3, view: int = 0) -> void:
 		await get_tree().process_frame
 	get_viewport().get_texture().get_image().save_png("res://shots/fly_%s.png" % name)
 	var r: Dictionary = scene.renderer.get_stats()
-	print("[fly] shot %-10s march %.2f ms  steps avg %.1f max %d  hits %.0f%%" % [name, r.march_gpu_ms, r.steps_avg, r.steps_max, 100.0 * r.hits / maxf(1, r.rays)])
+	print("[fly] shot %-10s march %.2f ms  sun shadows %.3f ms  steps avg %.1f max %d  hits %.0f%%" % [name, r.march_gpu_ms, r.shadow_gpu_ms, r.steps_avg, r.steps_max, 100.0 * r.hits / maxf(1, r.rays)])
 
 
 func _run() -> void:
@@ -49,6 +50,8 @@ func _run() -> void:
 	elif "--gen-bricks" in OS.get_cmdline_user_args():
 		scene.renderer.gen_bricks = true
 	print("[fly] GPU sector pass: %s" % ("gen_bricks" if scene.renderer.gen_bricks else "gen_sectors"))
+	if "--no-shadows" in OS.get_cmdline_user_args():
+		Settings.set_value(&"sun_shadows", 0)
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
@@ -87,6 +90,7 @@ func _run() -> void:
 	scene.camera.look_from(pos, pos + Vector3(100, -15, 20))
 	var dt := []
 	var march := []
+	var shadow := []
 	var gpu := []
 	var upd := []
 	var up_bytes := []
@@ -119,6 +123,7 @@ func _run() -> void:
 		dt.append(d * 1000.0)
 		var r: Dictionary = scene.renderer.get_stats()
 		march.append(r.march_gpu_ms)
+		shadow.append(r.shadow_gpu_ms)
 		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 		var s: Dictionary = w.get_frame_stats()
 		upd.append(s.last_update_ms)
@@ -169,8 +174,8 @@ func _run() -> void:
 		print("[fly] vsync: %d frames in %d vblanks: %d dropped (%.1f fps)" % [dt.size(), vblanks, maxi(0, vblanks - dt.size()), dt.size() / elapsed])
 	print("[fly] flight %.0f m in %.1f s, %d frames: frame mean %.2f ms, max %.2f, p99 %.2f; over 17.5 ms %d, over 20 ms %d, over 33 ms %d" % [
 			SPEED * flight_s, elapsed, dt.size(), _mean(dt), dt.max(), _pct(dt, 0.99), over[0], over[1], over[2]])
-	print("[fly] march mean %.2f ms max %.2f; GPU frame mean %.2f ms max %.2f; rings update mean %.2f ms max %.2f; most jobs pending %d; ring moves %d" % [
-			_mean(march), march.max(), _mean(gpu), gpu.max(), _mean(upd), upd.max(), jobs, st.moves])
+	print("[fly] march mean %.3f ms max %.2f; sun shadows mean %.3f ms p99 %.3f max %.3f; GPU frame mean %.2f ms max %.2f; rings update mean %.2f ms max %.2f; most jobs pending %d; ring moves %d" % [
+			_mean(march), march.max(), _mean(shadow), _pct(shadow, 0.99), shadow.max(), _mean(gpu), gpu.max(), _mean(upd), upd.max(), jobs, st.moves])
 	var gen_frames := 0
 	var gen_sum := 0.0
 	var secs := 0

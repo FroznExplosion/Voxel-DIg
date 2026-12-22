@@ -1,0 +1,235 @@
+// The walk over the LOD rings, shared by the primary march (voxel_rings_march.glsl) and the sun pass
+// (voxel_shadow.glsl, WALK_SUN defined before the include): one text, so the two cannot drift apart. The
+// includer has declared pc (cam, cam.w = ring count), the rings buffer, voxel_layout.glslinc,
+// SLOTS_PER_RING and HEIGHTS_PER_RING.
+// WALK_SUN: the ray starts in a given cell at a given ring level, known to be air, never in a finer
+// ring; a set bit is a hit, and no value is ever fetched.
+
+// Camera cell at ring level L: q = floor(cam / 2^L), r = cam - q * 2^L (0..2^L-1).
+ivec3 cam_q(int L) {
+	return pc.cam.xyz >> L;
+}
+
+ivec3 cam_r(int L) {
+	return pc.cam.xyz - ((pc.cam.xyz >> L) << L);
+}
+
+// The level-L cell holding camera-relative position p (level-0 voxels).
+ivec3 cell_at(int L, vec3 p) {
+	return cam_q(L) + ivec3(floor((p + vec3(cam_r(L))) / float(1 << L)));
+}
+
+bool in_window(int L, ivec3 cell, int shrink) {
+	ivec3 sc = cell >> 6;
+	return all(greaterThanEqual(sc, rings[L].lo.xyz + shrink)) && all(lessThan(sc, rings[L].hi.xyz - shrink));
+}
+
+// Max-height pyramid of ring L (gpu_layout.h buffer 6), absolute heights in ring-L voxels.
+int column_height(int L, int level, ivec2 xz) {
+	uint base = uint(L) * HEIGHTS_PER_RING;
+	if (level == 0) return int(heights[base + uint((xz.x >> 4) & 63) + 64u * uint((xz.y >> 4) & 63)]);
+	if (level == 1) return int(heights[base + 4096u + uint((xz.x >> 6) & 15) + 16u * uint((xz.y >> 6) & 15)]);
+	if (level == 2) return int(heights[base + 4352u + uint((xz.x >> 8) & 3) + 4u * uint((xz.y >> 8) & 3)]);
+	return int(heights[base + 4368u]);
+}
+
+uint top_child(uvec2 m) {
+	for (int y = 3; y >= 0; y--) {
+		uvec2 row = m & (uvec2(0x000F000Fu) << uint(4 * y));
+		if (row.x != 0u) {
+			return uint(findLSB(row.x));
+		}
+		if (row.y != 0u) {
+			return 32u + uint(findLSB(row.y));
+		}
+	}
+	return 0u;
+}
+
+struct Hit {
+	bool hit;
+	uint value;
+	ivec3 cell;
+	int level;
+	int axis;
+	float t;
+	uint steps;
+};
+
+#ifdef WALK_SUN
+Hit march(vec3 o, vec3 d, uint step_cap, int jitter, int L, ivec3 cell) {
+#else
+Hit march(vec3 o, vec3 d, uint step_cap, int jitter) {
+#endif
+	Hit h;
+	h.hit = false;
+	h.value = 0u;
+	h.steps = 0u;
+	h.axis = 1;
+	h.t = 0.0;
+	h.level = 0;
+	int nrings = pc.cam.w;
+	vec3 inv_d = 1.0 / max(abs(d), vec3(1e-9)) * sign(d + vec3(1e-30));
+#ifndef WALK_SUN
+	// The finest ring holding the ray origin (a jittered shrink of each window hides ring lines, R17).
+	int L = 0;
+	ivec3 cell = cell_at(0, o);
+	while (L < nrings && !in_window(L, cell, L + 1 < nrings ? jitter : 0)) {
+		L++;
+		cell = cell_at(L, o);
+	}
+	if (L >= nrings) {
+		return h;
+	}
+	h.level = L;
+	bool in_solid = true;  // until the first empty node: only faces between air and solid are hit
+#else
+	h.level = L;
+	bool in_solid = false;
+#endif
+	float t = 0.0;
+	ivec3 cur_sc = ivec3(0x7FFFFFFF);
+	uvec4 s = uvec4(0u);
+	ivec3 cur_bc = ivec3(0x7FFFFFFF);
+	uint r = 0u;
+	uvec4 b = uvec4(0u);
+	uvec4 f = uvec4(0u);
+	bool coarse = true;
+	for (uint i = 0u; i < step_cap; i++) {
+		h.steps = i + 1u;
+		// Left this ring's window: go to the next coarser ring that holds the cell.
+		if (!in_window(L, cell, L + 1 < nrings ? jitter : 0)) {
+			do {
+				L++;
+				cell = cell >> 1;
+			} while (L < nrings && !in_window(L, cell, L + 1 < nrings ? jitter : 0));
+			if (L >= nrings) {
+				break;
+			}
+			cur_sc = ivec3(0x7FFFFFFF);
+			cur_bc = ivec3(0x7FFFFFFF);
+			coarse = true;
+		}
+		int sz = 1 << L;
+		ivec3 q = cam_q(L);
+		ivec3 rr = cam_r(L);
+		ivec3 wlo = rings[L].lo.xyz * 64;  // window in ring-L cells
+		ivec3 whi = rings[L].hi.xyz * 64;
+		ivec3 blo;  // the box to leave, in ring-L cells [blo, bhi)
+		ivec3 bhi;
+		bool skip = false;
+		if (!in_solid && coarse) {
+			for (int lv = 3; lv >= 0; lv--) {
+				int ch = column_height(L, lv, cell.xz);
+				if (cell.y >= ch) {
+					int cs = 16 << (2 * lv);
+					ivec2 c0 = (cell.xz >> (4 + 2 * lv)) << (4 + 2 * lv);
+					blo = ivec3(c0.x, ch, c0.y);
+					bhi = ivec3(c0.x + cs, whi.y, c0.y + cs);
+					blo = max(blo, wlo);  // never skip past this ring's window: a coarser ring
+					bhi = min(bhi, whi);  // may hold ground there
+					skip = true;
+					break;
+				}
+			}
+		}
+		if (!skip) {
+			int size;
+			int solid_size = 1;
+			uint value = 0u;
+			ivec3 sc = cell >> 6;
+			if (sc != cur_sc) {
+				uint slot = uint(L) * SLOTS_PER_RING + uint(sc.x & 15) + 16u * (uint(sc.y & 15) + 16u * uint(sc.z & 15));
+				s = sectors[slot];
+				cur_sc = sc;
+				cur_bc = ivec3(0x7FFFFFFF);
+			}
+			if (s.w == 0u) {
+				size = 64;
+			} else if ((s.w & UNIFORM_FLAG) != 0u) {
+				value = s.w & VALUE_MASK;
+				size = 0;
+				solid_size = 64;
+			} else {
+				uint bi = child_index(uvec3((cell >> 4) & 3));
+				if (!mask_bit(s.xy, bi)) {
+					size = 16;
+				} else {
+					ivec3 bc = cell >> 4;
+					if (bc != cur_bc) {
+						r = refs[s.z + popc_below(s.xy, bi)];
+						if ((r & UNIFORM_FLAG) == 0u) {
+							b = bricks[2u * r];
+							f = bricks[2u * r + 1u];
+						}
+						cur_bc = bc;
+					}
+					if ((r & UNIFORM_FLAG) != 0u) {
+						value = r & VALUE_MASK;
+						size = 0;
+						solid_size = 16;
+					} else {
+						uint li = child_index(uvec3((cell >> 2) & 3));
+						if (!mask_bit(b.xy, li)) {
+							size = 4;
+						} else if (mask_bit(f.xy, li)) {
+							value = f.z;
+							size = 0;
+							solid_size = 4;
+						} else {
+							uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
+							uvec2 m = leaf_masks[lidx];
+							uint vi = child_index(uvec3(cell & 3));
+							if (!mask_bit(m, vi)) {
+								size = 1;
+							} else {
+#ifdef WALK_SUN
+								value = 1u;
+#else
+								value = fetch_voxel(b, lidx, m, vi);
+#endif
+								size = 0;
+								if (all(equal(m, uvec2(0xFFFFFFFFu)))) {
+									solid_size = 4;
+								}
+							}
+						}
+					}
+				}
+			}
+			if (size == 0) {
+				if (value == 0u) {
+					size = 1;
+					in_solid = false;
+				} else if (in_solid) {
+					size = solid_size;
+				} else {
+					h.hit = true;
+					h.value = value;
+					h.cell = cell;
+					h.level = L;
+					h.t = t;
+					return h;
+				}
+			} else {
+				in_solid = false;
+			}
+			coarse = size >= 16;
+			blo = cell & ~(size - 1);
+			bhi = blo + size;
+		}
+		// Leave the box through its far face. Box corners as camera-relative level-0 floats.
+		vec3 lo0 = vec3((blo - q) * sz - rr);
+		vec3 hi0 = vec3((bhi - q) * sz - rr);
+		vec3 tm = (mix(lo0, hi0, greaterThan(d, vec3(0.0))) - o) * inv_d;
+		int axis = (tm.x < tm.y) ? ((tm.x < tm.z) ? 0 : 2) : ((tm.y < tm.z) ? 1 : 2);
+		t = max(t, tm[axis]);
+		ivec3 nc = cell_at(L, o + d * t);
+		nc = clamp(nc, blo, bhi - 1);
+		nc[axis] = d[axis] > 0.0 ? bhi[axis] : blo[axis] - 1;
+		cell = nc;
+		h.axis = axis;
+	}
+	h.t = t;
+	return h;
+}
