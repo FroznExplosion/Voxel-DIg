@@ -33,6 +33,9 @@ What runs today: [Docs/Status.md](Docs/Status.md).
 | [Docs/HeavyMachinery.md](Docs/HeavyMachinery.md) | Dirt Town, Zirtola's Dirt Digger, the SDF question, earthmoving soil properties |
 | [Docs/Research.md](Docs/Research.md) | Full research: ranked approaches per system, games studied, code and papers |
 | [Docs/QuickVerdict.md](Docs/QuickVerdict.md) | Short answers and decisions |
+| [Docs/Handoff-SunShadows.md](Docs/Handoff-SunShadows.md) | The brief for sun shadows on terrain, pieces and the planet |
+| [Docs/Handoff-BigPieces.md](Docs/Handoff-BigPieces.md) | The brief for pieces up to 16 M voxels falling and landing |
+| [Docs/ShattergridNotes.md](Docs/ShattergridNotes.md) | What two other Godot destruction projects do, and what to take from them |
 | [Docs/VideoNotes.md](Docs/VideoNotes.md) | Techniques from "AI Wrote Its Own Voxel Engine in 2 Days" |
 | [Docs/plan.html](Docs/plan.html) | The illustrated plan (open in a browser) |
 
