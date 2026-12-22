@@ -272,13 +272,20 @@ Dictionary VoxCore::collision_box_test(int seed, int count) {
 		auto t0 = std::chrono::steady_clock::now();
 		w.sector_occupancy(0, *occ);
 		occ_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		// The occupancy must match the voxels.
+		// The occupancy must match the voxels: every one, each brick generated once (g.voxel() makes a whole
+		// brick for one voxel: minutes for this many).
 		bool same = true;
-		for (int z = 0; z < 64 && same; z += 3) {
-			for (int y = 0; y < 64 && same; y += 1) {
-				for (int x = 0; x < 64 && same; x += 1) {
-					const bool solid = g.voxel(0, sx * 64 + x, sy * 64 + y, sz * 64 + z) != 0;
-					same = solid == bool((occ->rows[vox::occ_row(y, z)] >> x) & 1u);
+		for (int bi = 0; bi < 64 && same; ++bi) {
+			const int lx = bi & 3, ly = (bi >> 2) & 3, lz = bi >> 4;
+			vox::TerrainGen::BrickColumn col;
+			g.brick_column(0, sx * 4 + lx, sz * 4 + lz, col);
+			g.fill_brick(col, sy * 4 + ly, dense.get());
+			for (int z = 0; z < 16; ++z) {
+				for (int y = 0; y < 16; ++y) {
+					for (int x = 0; x < 16; ++x) {
+						const bool solid = dense[vox::dense_index(x, y, z)] != 0;
+						same = same && solid == bool((occ->rows[vox::occ_row(ly * 16 + y, lz * 16 + z)] >> (lx * 16 + x)) & 1u);
+					}
 				}
 			}
 		}

@@ -12,8 +12,9 @@ extends "res://tools/probes/probe.gd"
 ##     floor (as after no-clip);
 ##   - on the generated ring world: the player waits until collision is built, then stands on the
 ##     ground (feet at the generator's height under it, within its footprint), walks 20 s in four
-##     directions without falling through (never under the lowest ground of its footprint) and
-##     without sticking (covers distance), and comes out on top when put inside a hill.
+##     directions without falling through (where its feet are under the ground's height, as in a cave,
+##     no solid voxel is in its body) and without sticking (covers distance), walks into a cave and
+##     stands on its floor, and comes out on top when put inside a hill.
 
 const SEED := 7
 
@@ -57,6 +58,12 @@ func _ground_range(p: Vector3, radius: float) -> Vector2:
 	return Vector2(lo, hi)
 
 
+## Solid voxels in the middle of a body with its feet at `p`: 20 cm wide, from 25 cm up to 1.6 m. 0 unless it is
+## in the ground; the ground's height alone cannot tell (caves).
+func _solid_in_body(rings: VoxelRings, p: Vector3) -> int:
+	return rings.debug_count_solid(Vector3i(((p + Vector3(-0.1, 0.25, -0.1)) / 0.05).floor()), Vector3i(((p + Vector3(0.1, 1.6, 0.1)) / 0.05).floor()))
+
+
 func _frame(rings: VoxelRings, phys: VoxelPhysics, cam: Vector3) -> void:
 	rings.update(cam, 8.0, 64 << 20)
 	phys.update(phys.get_player_position(), true, 2.0)
@@ -95,9 +102,11 @@ func _ring_world() -> void:
 	# the highest ground of its footprint (2 cm slack: Jolt's padding and the box rounding).
 	check("stands on the generated ground", phys.is_player_on_ground() and p.y > g.x - 0.02 and p.y < g.y + 0.04, "%.3f in %.3f..%.3f" % [p.y, g.x, g.y])
 
-	# Walk 5 s each way at 4.5 m/s: never below the lowest ground of the footprint, and gets somewhere.
+	# Walk 5 s each way at 4.5 m/s: never in the ground, and gets somewhere. The path shifts a little with every
+	# frame the player waits for collision, so some runs end in the cave below.
 	var dirs := [Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(-1, 0, 0), Vector3(0, 0, -1)]
-	var worst := INF
+	var under := 0
+	var in_solid := 0
 	var total := 0.0
 	var step_ms := 0.0
 	var step_max := 0.0
@@ -115,7 +124,9 @@ func _ring_world() -> void:
 			step_max = maxf(step_max, s.player_step_ms)
 			steps += 1
 			var q := phys.get_player_position()
-			worst = minf(worst, q.y - _ground_range(q, 0.3).x)
+			if q.y < _ground_range(q, 0.3).x - 0.05:
+				under += 1
+				in_solid += 1 if _solid_in_body(rings, q) > 0 else 0
 		var moved := Vector2(phys.get_player_position().x - from.x, phys.get_player_position().z - from.z).length()
 		note("walked %s: %.1f m, now at %s" % [d, moved, phys.get_player_position()])
 		total += moved
@@ -123,10 +134,31 @@ func _ring_world() -> void:
 	note("walk: %d steps %.3f ms mean %.3f max, %d waits; collision: %d sectors kept, %d bodies, %d boxes live, %d builds (%.0f boxes mean, %.2f ms mean on a worker)" % [
 		steps, step_ms / maxi(1, steps), step_max, waits, st.sectors, st.bodies, st.boxes_live, st.built_total,
 		float(st.boxes_total) / maxi(1, st.built_total), st.build_ms_total / maxi(1, st.built_total)])
-	# Feet never more than 5 cm under the lowest ground of the footprint: nothing fell through.
-	check("never falls through the ground", worst > -0.05, "lowest feet - ground %.3f" % worst)
+	var hill := start
+	hill.y = rings.terrain_height(start.x, start.z) - 2.0
+	check("never falls through the ground", in_solid == 0 and _solid_in_body(rings, hill) > 0,
+			"%d steps under the ground's height, %d of them in solid voxels; %d voxels in a body put in a hill" % [under, in_solid, _solid_in_body(rings, hill)])
 	# 4 x 5 s at 4.5 m/s is 90 m on flat ground; hills slow it, cliffs stop it. Over half is walking.
 	check("walks (covers over 45 m of 90)", total > 45.0, "%.1f m" % total)
+
+	# A line that leads into a cave 12 m deep.
+	phys.player_set_position(Vector3(14.24278, 645.1628, 15.85486))
+	under = 0
+	in_solid = 0
+	var tries := 0
+	steps = 0
+	while steps < 300 and tries < 1200:
+		tries += 1
+		await _frame(rings, phys, phys.get_player_position() + Vector3(0, 1.65, 0))
+		if not phys.player_step(1.0 / 60.0, Vector3(0, 0, -4.5), false):
+			continue
+		steps += 1
+		var q := phys.get_player_position()
+		under += 1 if q.y < _ground_range(q, 0.3).x - 1.0 else 0
+		if steps % 5 == 0:
+			in_solid += 1 if _solid_in_body(rings, q) > 0 else 0
+	check("walks into a cave and stands on its floor", under > 200 and in_solid == 0 and phys.is_player_on_ground(),
+			"%d of %d steps in it, %d of those looked at in solid voxels, on ground %s at %s" % [under, steps, in_solid, phys.is_player_on_ground(), phys.get_player_position()])
 
 	# Out of no-clip inside a hill: 2 m under the surface, unstick lands on top.
 	var inside := phys.get_player_position()
