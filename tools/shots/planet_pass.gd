@@ -827,6 +827,13 @@ func _shot_here(name: String) -> void:
 	print("[planet] shots/planet_%s.png" % name)
 
 
+func _banks(name: String) -> void:
+	for on: bool in [false, true]:
+		scene.water.set_banks(on)
+		await get_tree().create_timer(0.5).timeout
+		await _shot_here(name + ("" if on else "_off"))
+
+
 func _wait_settled() -> void:
 	await _frames(5)
 	var t0 := Time.get_ticks_msec()
@@ -1250,6 +1257,12 @@ func _water() -> void:
 	var filled: bool = await _wait(full, 20000)
 	await _frames(20)
 	await _shot_here("channel")
+	# Its banks from close by (WaterPlan section 23), without and with the voxels beside the columns drawn wet.
+	var side := out.cross(s).normalized()
+	for k in 2:
+		var at := (s * r - out * (1.0 - 5.0 * k) + side * 0.9).normalized() * r
+		cam.look_from(at + s * 1.3 - out * 1.0 - side * 0.6, at)
+		await _banks("channel_bank_%d" % k)
 	check("a channel dug in from the sea fills to its level", filled, "%.2f m of water at its end, dug 1.6 m under the level" % scene.water.water_over(inland * (r - 0.9), 1.5))
 	# A pit with water, near a boundary; a switch.
 	var site := _site(true)
@@ -1272,6 +1285,8 @@ func _water() -> void:
 	var m3 := _finite_m3()
 	var deep0: float = await _mean_depth(bed)
 	await _shot_here("pond")
+	cam.look_from(bed + d * (deep0 + 1.2) + east * 0.2, bed + d * deep0 + east * 1.4)
+	await _banks("pond_bank")
 	var want := poured * scene.water.get_unit_m3()
 	check("water poured into a pit lies in it", want > 9.0 and absf(m3 - want) < 0.05 * want and deep0 > 0.4,
 			"%.2f m3 poured, %.2f there, %.2f m deep" % [want, m3, deep0])

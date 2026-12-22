@@ -122,6 +122,7 @@ const uint64_t *WaterSim::masks(Tile &t, int32_t sy) {
 		if (g.sy == sy) {
 			t.mask_sy = sy;
 			t.mask_last = g.mask.data();
+			t.fine_last = g.fine.data();
 			return g.mask.data();
 		}
 	}
@@ -152,10 +153,33 @@ const uint64_t *WaterSim::masks(Tile &t, int32_t sy) {
 			}
 		}
 	}
+	g.fine.assign(64, 0);
+	for (int y = 0; y < OCC_N; ++y) {
+		uint64_t any = 0, all = ~0ull;
+		for (int z = 0; z < OCC_N; ++z) {
+			const uint64_t w = occ.rows[occ_row(y, z)];
+			any |= w;
+			all &= w;
+		}
+		if (any == 0) {
+			continue;
+		}
+		if (all == ~0ull) {
+			g.fine[size_t(y)] = 1;
+			continue;
+		}
+		g.fine[size_t(y)] = 2 + (g.fine.size() - 64) / 64;
+		for (int z = 0; z < OCC_N; ++z) {
+			g.fine.push_back(occ.rows[occ_row(y, z)]);
+		}
+	}
 	t.ground.push_back(std::move(g));
 	st_.ground_built++;
 	st_.ground_ms_total += ms_since(t0);
-	return t.ground.back().mask.data();
+	t.mask_sy = sy;
+	t.mask_last = t.ground.back().mask.data();
+	t.fine_last = t.ground.back().fine.data();
+	return t.mask_last;
 }
 
 bool WaterSim::blocked(const Col &c, int32_t y) {
@@ -286,6 +310,7 @@ void WaterSim::mark_changed(const Col &c) {
 		st_.changed_last++;
 	}
 	bump(c);
+	bank_touch(c);
 	wake_around(c);
 }
 
@@ -566,7 +591,9 @@ void WaterSim::ground_changed(const int32_t lo[3], const int32_t hi[3]) {
 	const int32_t cz0 = floor_div(lo[2], C_) - 1, cz1 = floor_div(hi[2] - 1, C_) + 1;
 	for (int32_t cz = cz0; cz <= cz1; ++cz) {
 		for (int32_t cx = cx0; cx <= cx1; ++cx) {
-			wake(col(cx, cz));
+			const Col c = col(cx, cz);
+			wake(c);
+			bank_touch(c);
 		}
 	}
 	// Fed water within reach looks again: a new hole or wall changes which way it flows (flow_dirs).
@@ -678,6 +705,7 @@ bool WaterSim::sea_fill(const Col &c) {
 	}
 	if (changed) {
 		c.t->version++;
+		bank_touch(c);
 		st_.sea_filled_last++;
 		st_.sea_filled++;
 	}
@@ -853,6 +881,9 @@ void WaterSim::tick() {
 		}
 	}
 	st_.level_ms_total += ms_since(t1);
+	t1 = Clock::now();
+	update_banks();
+	st_.bank_ms_total += ms_since(t1);
 	st_.ticks++;
 	st_.processed_last = uint32_t(cur_.size());
 	st_.processed_total += cur_.size();
@@ -2777,10 +2808,16 @@ uint64_t WaterSim::state_hash() const {
 	return h;
 }
 
-void WaterSim::for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz, uint32_t version)> &fn) const {
+void WaterSim::for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz, uint32_t version, bool wet)> &fn) const {
 	for (const uint64_t k : wet_tiles_) {
 		if (const Tile *t = tile_c(int32_t(uint32_t(k >> 32)), int32_t(uint32_t(k)))) {
-			fn(t->tx, t->tz, t->version);
+			fn(t->tx, t->tz, t->version, true);
+		}
+	}
+	for (const uint64_t k : bank_tiles_) {
+		const Tile *t = tile_c(int32_t(uint32_t(k >> 32)), int32_t(uint32_t(k)));
+		if (t && t->wet == 0) {
+			fn(t->tx, t->tz, t->version, false);
 		}
 	}
 }
@@ -2793,17 +2830,39 @@ void WaterSim::tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &we
 
 bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out) const {
 	const Tile *t = tile_c(tx, tz);
-	if (!t || t->wet == 0 || t->spans.empty()) {
+	if (!t || ((t->wet == 0 || t->spans.empty()) && t->banks == 0)) {
 		return false;
 	}
 	pack_epoch_++;
 	const size_t cols = size_t(n_) * size_t(n_);
 	const size_t n = cols * WATER_SPANS;
-	for (size_t k = 0; k < n; ++k) {
-		out[k] = water_pack_span(t->spans[k]);
-	}
+	std::fill(out, out + n + cols, 0u);
 	for (size_t i = 0; i < cols; ++i) {
-		out[n + i] = t->spans[i * WATER_SPANS].depth > 0 || t->spans[i * WATER_SPANS + 1].depth > 0 ? motion(*t, int(i)) : 0u;
+		const WaterSpan *s = t->spans.empty() ? nullptr : &t->spans[i * WATER_SPANS];
+		if (s && (s[0].depth > 0 || s[1].depth > 0)) {
+			for (size_t k = 0; k < WATER_SPANS; ++k) {
+				WaterSpan v = s[k];
+				if (v.depth > 0 && !t->low.empty()) {
+					const Low &l = t->low[i * WATER_SPANS + k];
+					if (l.bottom == v.bottom && v.depth + l.drop <= 1023) {  // down to its rough floor
+						v.bottom -= l.drop;
+						v.depth = uint16_t(v.depth + l.drop);
+					}
+				}
+				out[i * WATER_SPANS + k] = water_pack_span(v);
+			}
+			out[n + i] = motion(*t, int(i));
+		} else if (!t->bank.empty() && t->bank[i].open) {
+			const Bank &b = t->bank[i];
+			WaterSpan v;
+			v.bottom = b.bottom;
+			v.depth = uint16_t(b.top - b.bottom);
+			v.kind = b.kind;
+			out[i * WATER_SPANS] = water_pack_span(v);
+			out[i * WATER_SPANS + 1] = bank_cells(b.open);
+			// It foams and drifts as the water it comes from; nothing falls into it.
+			out[n + i] = motion_word(tx * n_ + int(i) % n_ + b.dx, tz * n_ + int(i) / n_ + b.dz) & 0xFFFF0000u;
+		}
 	}
 	return true;
 }

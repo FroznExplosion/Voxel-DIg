@@ -37,6 +37,21 @@ int pw_top(uint s) {
 	return pw_bottom(s) + int((s >> 20u) & 0x3FFu);
 }
 
+// A dry column with bank water (gpu_layout.h water cols): its second word is the mask of its cells.
+bool pw_bank(uint s0, uint s1) {
+	return s0 != 0u && s1 != 0u && (s1 >> 30u) == 0u;
+}
+
+// Is there water at voxel v of a column (0 .. C-1 each way): anywhere, but in a bank only in its cells.
+bool pw_in(uint s0, uint s1, ivec2 v, int C) {
+	if (!pw_bank(s0, s1)) {
+		return true;
+	}
+	int cs = max(C / 4, 1);
+	ivec2 q = clamp(v, ivec2(0), ivec2(C - 1)) / cs;
+	return ((s1 >> uint(q.y * (C / cs) + q.x)) & 1u) != 0u;
+}
+
 float pw_hash(vec3 p) {
 	p = fract(p * 0.1031);
 	p += dot(p, p.zyx + 31.32);

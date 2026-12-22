@@ -131,6 +131,21 @@ bool column_at(ivec2 col, int C, out uint base, out uint motion) {
 	return (cols[base] | cols[base + 1u]) != 0u;
 }
 
+// A dry column with bank water (gpu_layout.h water cols): its second word is the mask of its cells.
+bool is_bank(uint s0, uint s1) {
+	return s0 != 0u && s1 != 0u && (s1 >> 30u) == 0u;
+}
+
+// Is there water at voxel v of a column (0 .. C-1 each way): anywhere, but in a bank only in its cells.
+bool in_bank(uint s0, uint s1, ivec2 v, int C) {
+	if (!is_bank(s0, s1)) {
+		return true;
+	}
+	int cs = max(C / 4, 1);
+	ivec2 q = clamp(v, ivec2(0), ivec2(C - 1)) / cs;
+	return ((s1 >> uint(q.y * (C / cs) + q.x)) & 1u) != 0u;
+}
+
 float hash12(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
@@ -320,7 +335,7 @@ bool sim_sea(vec3 p) {
 	for (uint k = 0u; k < 2u; k++) {
 		uint s = cols[b + k];
 		if (s != 0u && ((s >> 30u) & 3u) == 2u && (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu) == pc.sea.x) {
-			return true;
+			return in_bank(cols[b], cols[b + 1u], pc.cam.xz + ivec2(floor(p.xz)) - col * C, C);
 		}
 	}
 	return false;
@@ -552,7 +567,7 @@ void main() {
 		float best = 1e30;
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = cols[base + k];
-			if (s == 0u) {
+			if ((s >> 30u) == 0u) {
 				continue;
 			}
 			if (sea_waves_on && ((s >> 30u) & 3u) == 2u && (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu) == pc.sea.x) {
@@ -561,6 +576,27 @@ void main() {
 			int ax;
 			float te;
 			float tn = span_hit(o, inv_d, col, C, s, ax, te);
+			if (te > 0.0 && tn < best && is_bank(s, cols[base + 1u])) {
+				// A bank: the nearest of its cells with water.
+				uint cells = cols[base + 1u];
+				int cs = max(C / 4, 1), e = C / cs;
+				tn = 1e30;
+				te = -1.0;
+				for (int j = 0; j < e * e; j++) {
+					if ((cells & (1u << uint(j))) == 0u) {
+						continue;
+					}
+					vec3 lo = vec3(ivec3(col.x * C + (j % e) * cs, int(s << 12) >> 12, col.y * C + (j / e) * cs) - pc.cam.xyz);
+					int cax;
+					float cte;
+					float ctn = box_hit(o, inv_d, lo, lo + vec3(float(cs), float((s >> 20u) & 0x3FFu), float(cs)), cax, cte);
+					if (cte > 0.0 && ctn < tn) {
+						tn = ctn;
+						te = cte;
+						ax = cax;
+					}
+				}
+			}
 			if (te > 0.0 && tn < best) {
 				best = tn;
 				axis = ax;
@@ -654,7 +690,32 @@ void main() {
 				// under the crests' height: where the sand is higher the march's depth hides the water).
 				bool here = sea_here(sp, sea_bed);
 				bool swash = !here && sea_bed < pc.sea.x + int(ceil(sea_amp / vs));
-				if (here || swash || sim_sea(sp)) {
+				if (swash && t_terrain < 1e29) {
+					// Where the ground seen there was dug away no beach is left: no surf, and only a ledge
+					// as high as the sea is washed over, not a hole.
+					vec3 gp = o + rd * t_terrain;
+					int gh = 0;
+					sea_here(gp, gh);
+					if (gp.y + float(pc.cam.y) < float(gh) - 2.5) {
+						swash = gp.y + float(pc.cam.y) > float(pc.sea.x) - 0.5;
+						sea_bed = pc.sea.x - 100;
+					}
+				}
+				bool sim = sim_sea(sp);
+				if (!sim && !here && !swash && ts < 1200.0) {
+					// A ledge as high as the sea beside a dug channel: the channel's waves wash over it.
+					float over = o.y + rd.y * t_terrain + float(pc.cam.y - pc.sea.x);
+					float cw = float(pc.cam.w);
+					if (over > -0.5 && over < sea_amp / vs && (sim_sea(sp + vec3(cw, 0.0, 0.0)) || sim_sea(sp - vec3(cw, 0.0, 0.0)) ||
+							sim_sea(sp + vec3(0.0, 0.0, cw)) || sim_sea(sp - vec3(0.0, 0.0, cw)))) {
+						swash = true;
+						sea_bed = pc.sea.x - 100;
+					}
+				}
+				if (sim && !here) {
+					sea_bed = pc.sea.x - 100;  // dug out of the land: no surf
+				}
+				if (here || swash || sim) {
 					t_surf = ts;
 					hit = true;
 					t_hit = ts;

@@ -65,8 +65,11 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_flow_threads"), &VoxelWater::get_flow_threads);
 	ClassDB::bind_method(D_METHOD("set_flow_keep_graph", "on"), &VoxelWater::set_flow_keep_graph);
 	ClassDB::bind_method(D_METHOD("get_flow_keep_graph"), &VoxelWater::get_flow_keep_graph);
+	ClassDB::bind_method(D_METHOD("set_banks", "on"), &VoxelWater::set_banks);
+	ClassDB::bind_method(D_METHOD("get_banks"), &VoxelWater::get_banks);
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
+	ClassDB::bind_method(D_METHOD("debug_drawn", "voxel"), &VoxelWater::debug_drawn);
 	ClassDB::bind_static_method("VoxelWater", D_METHOD("hold_clock", "seconds"), &VoxelWater::hold_clock);
 }
 
@@ -92,6 +95,7 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 	cfg.flow_substeps = flow_substeps_;
 	cfg.flow_threads = flow_threads_;
 	cfg.flow_keep_graph = flow_keep_graph_;
+	cfg.banks = banks_;
 	if (rings_.is_valid()) {
 		const vox::SimRegion *reg = rings_->sim_region();
 		std::shared_ptr<std::atomic<size_t>> need = ops_needed_;
@@ -187,6 +191,17 @@ void VoxelWater::set_flow_keep_graph(bool on) {
 	});
 }
 
+void VoxelWater::set_banks(bool on) {
+	run([this, on]() {
+		banks_ = on;
+		sim_->set_banks(on);
+	});
+}
+
+bool VoxelWater::get_banks() const {
+	return banks_;
+}
+
 bool VoxelWater::get_flow_keep_graph() const {
 	return flow_keep_graph_;
 }
@@ -213,6 +228,10 @@ PackedFloat32Array VoxelWater::debug_flow(Vector2i column, int slot) const {
 
 int64_t VoxelWater::debug_motion(Vector2i column) const {
 	return busy_.load() ? -1 : int64_t(sim_->motion_word(column.x, column.y));
+}
+
+bool VoxelWater::debug_drawn(Vector3i voxel) const {
+	return !busy_.load() && sim_->drawn_at(voxel.x, voxel.y, voxel.z);
 }
 
 int VoxelWater::get_flow_substeps() const {
@@ -522,11 +541,13 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 			dist_list_.push_back({ (uint32_t(ex) & 0xFFFFu) | (uint32_t(ez) << 16), tx, tz, version, d2 });
 		}
 	};
-	sim_->for_each_wet_tile([&](int32_t tx, int32_t tz, uint32_t version) {
+	sim_->for_each_wet_tile([&](int32_t tx, int32_t tz, uint32_t version, bool wet) {
 		const int32_t dx = tx - cam_tx, dz = tz - cam_tz;
 		const int64_t d2 = int64_t(dx) * dx + int64_t(dz) * dz;
 		if (dx >= -HALF && dx < HALF && dz >= -HALF && dz < HALF) {
-			want_.push_back({ d2, tx, tz, version });
+			want_.push_back({ d2, tx, tz, version, wet });
+		} else if (!wet) {
+			return;  // bank water alone is drawn near only
 		} else if (dx >= -FH && dx < FH && dz >= -FH && dz < FH) {
 			far_want.push_back({ d2, tx, tz, version });
 		} else {
@@ -537,7 +558,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	const size_t slots = vox::water_pool_slots(sim_->column_vox());
 	if (want_.size() > slots) {
 		// Past the pool's slots: the rest are drawn far (summaries).
-		far_want.insert(far_want.end(), want_.begin() + std::ptrdiff_t(slots), want_.end());
+		std::copy_if(want_.begin() + std::ptrdiff_t(slots), want_.end(), std::back_inserter(far_want), [](const Want &a) { return a.wet; });
 		want_.resize(slots);
 	}
 	stamp_++;
@@ -588,7 +609,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		t.yhi = INT32_MIN;
 		for (size_t k = 0; k < spans; ++k) {
 			const uint32_t sp = u.cols[k];
-			if (sp != 0) {
+			if ((sp >> 30) != 0) {  // 0: none, or a bank's mask
 				const int32_t b = int32_t(sp << 12) >> 12;  // water_pack_span: bits 0-19 signed
 				const int32_t top = b + int32_t((sp >> 20) & 0x3FFu);
 				t.ylo = std::min(t.ylo, b);
@@ -1250,6 +1271,7 @@ Dictionary VoxelWater::get_stats() const {
 	d["apply_ms_total"] = s.apply_ms_total;
 	d["dry_ms_total"] = s.dry_ms_total;
 	d["level_ms_total"] = s.level_ms_total;
+	d["bank_ms_total"] = s.bank_ms_total;
 	d["levelled_bodies"] = int64_t(s.levelled_bodies);
 	d["levelled_columns"] = int64_t(s.levelled_columns);
 	d["tiles"] = int64_t(s.tiles);
