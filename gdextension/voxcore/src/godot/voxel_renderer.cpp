@@ -1343,16 +1343,25 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	if (planet.is_null() || !planet_pipeline_.is_valid() || planet->get_map_size() <= 0) {
 		return false;
 	}
-	if (!planet_map_buf_.is_valid() || planet_map_version_ != planet->map_version()) {
-		if (planet_map_buf_.is_valid()) {
-			rd_->free_rid(planet_map_buf_);
-		}
-		const std::vector<uint32_t> &m = planet->map_data();
+	// The height map: whole the first time, then only the stretches edits changed (section 15).
+	bool full = false;
+	std::vector<VoxelPlanet::MapUpload> ups;
+	if (!planet_map_buf_.is_valid()) {
+		planet_map_version_ = 0;
+	}
+	planet->take_map(planet_map_version_, full, ups);
+	for (const VoxelPlanet::MapUpload &m : ups) {
 		PackedByteArray b;
-		b.resize(int64_t(m.size() * 4));
-		std::memcpy(b.ptrw(), m.data(), m.size() * 4);
-		planet_map_buf_ = rd_->storage_buffer_create(uint32_t(b.size()), b);
-		planet_map_version_ = planet->map_version();
+		b.resize(int64_t(m.data.size() * 4));
+		std::memcpy(b.ptrw(), m.data.data(), m.data.size() * 4);
+		if (full) {
+			if (planet_map_buf_.is_valid()) {
+				rd_->free_rid(planet_map_buf_);
+			}
+			planet_map_buf_ = rd_->storage_buffer_create(uint32_t(b.size()), b);
+		} else {
+			rd_->buffer_update(planet_map_buf_, m.offset * 4u, uint32_t(b.size()), b);
+		}
 	}
 	struct PlanetPush {
 		float sun_dir[4], sun_color[4], sky_color[4], ground_color[4];

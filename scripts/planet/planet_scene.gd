@@ -273,6 +273,7 @@ func _check_area() -> void:
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
 func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
 	edits.append([centre, radius, mode, value])
+	planet.edit_sphere(centre, radius, mode)  # the map drawn past the rings
 	world.edit_sphere(centre, radius, mode, value)
 	if pending != null:
 		pending.edit_sphere(centre, radius, mode, value)

@@ -344,5 +344,32 @@ target past about 1.5 km in that direction may not be reached; only seen from hi
 90 m away at eye height, 640 m from 100 m up). Compacting a log of 20 m balls is slow on its worker
 (6 s for three ops, 80,000 bricks); it starts at 2048 ops.
 
-**Left:** edits in the far map (from beyond the rings an edit does not show yet); caves; bodies on the
-planet; water; edits kept per area.
+**Left:** see the end of section 15.
+
+## 15. Edits on the far map (2026-12-21)
+
+Past the rings (from orbit) the planet is drawn from the baked height map; digs and fills now change it
+(`VoxelPlanet::edit_sphere`, called by the scene's `edit_sphere`, once per edit: the map outlives the
+area switches).
+
+- **An edited texel keeps its column**: the solid runs (bottom, top), starting as the full-detail
+  generated ground; each edit cuts or adds the stretch of the ball over the texel's centre, and the
+  map takes the topmost run's top. No replay of older edits, and digs into fills, fills in digs and
+  floating balls come out right. Runs under 3 voxels thick left by a dig are dropped (a skin over a
+  hole). Paint does not change the map.
+- **The ball is the voxels' ball**: round in cells, so ~9% wider than tall in metres. As a true sphere
+  12-16% of the changed texels were over 1.5 m off; now 3 of 2443.
+- **Uploads**: the map is 12.6 MB and each renderer has its own copy, so it is uploaded whole only the
+  first time; after that, the 4 KB stretches changed since that renderer's version (a mutex between
+  the main thread's edits and the render thread).
+- **Checked.** `tools/probes/planet_map_probe.gd` (headless, 5 checks): 29-30 edits each at mid-face, over
+  a cube edge and at a cube corner against the voxels under the same edits; the rest of the map and the
+  tile maxima; a shaft of 24 small digs. `--planet-shots --part=map` (3 checks): a 30 m crater and a
+  30 m ball seen from 4 km up; the other renderer's copy catches up.
+- **Cost** (not a quiet run): 0.07 ms for a 20 m ball on the main thread, 0.001 ms for 0.5 m.
+
+**Limits.** A texel is ~3 m: digs under a couple of metres seldom show. The map colours by height and
+slope, so a crater's floor and a ball of dirt look like grass from orbit. `surface_radius` (the camera's
+altitude, where V puts the walker) is still the ground without edits.
+
+**Left:** caves; bodies on the planet; water; edits kept per area.

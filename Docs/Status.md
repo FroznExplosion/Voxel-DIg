@@ -3,6 +3,17 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-21: Edits show on the planet's far map
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 15.
+
+- Digs and fills are seen from orbit: the height map's texels take the top of the edited ground, and only
+  the changed parts are uploaded. 0.07 ms for a 20 m ball (not a quiet run).
+- New `planet_map_probe` 5/5 (the map against the voxels at mid-face, a cube edge and a corner);
+  `--planet-shots` (in parts) 15/15; flat-world probes pass.
+- Known limits: the map's colours come from height and slope (a dirt ball looks like grass from orbit);
+  edits under a couple of metres seldom show.
+
 ## 2026-12-21: Far editing on the planet
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 14.
@@ -13,7 +24,7 @@ Details: [PlanetPlan.md](PlanetPlan.md) section 14.
 - New `planet_far_probe` 8/8; `--planet-shots` (run in parts) 12/12; gen 18, ring 16, edit 14, far 10,
   island 6, gpu_gen 11, gpu_ring 49 pass.
 - Known limits: an area's grid ends ~1.9 km from its centre, so some targets past ~1.5 km are out of
-  reach; edits do not show on the far map yet.
+  reach.
 
 ## 2026-12-21: Planet areas: every place has one grid
 
