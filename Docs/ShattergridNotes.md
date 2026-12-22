@@ -44,8 +44,8 @@ scale (640 x 360), capped at 60 fps. Not comparable with our numbers.
      noticeable"), and rays to open sky read the finest, largest volume: 17 ms by view direction;
    - occupancy volumes that scrolled with the camera cost 82-144 ms in one frame, because the CPU filled
      the incoming slab. They now cover the whole map and never move.
-   We need no second volume: ring masks are already hierarchical and filled on the GPU. **Try it as an
-   any-hit march over the ring masks**, no colour read, from the primary hit. `ARCHITECTURE.md` still
+   We need no second volume: ring masks are already hierarchical and filled on the GPU. **An any-hit
+   march over the ring masks** was simulated and works ([Handoff-SunShadows.md](Handoff-SunShadows.md)). `ARCHITECTURE.md` still
    describes the scrolling version; the code is newer.
 2. **Pieces of any size** (`rebuild_macro_connectivity`, `find_components_6_classified`,
    `voxel_shape_data.cpp`). Each 8^3 block keeps its local components and their links to the six
