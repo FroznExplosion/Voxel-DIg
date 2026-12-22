@@ -26,6 +26,8 @@ extends Node3D
 ## both are simulated in the current area's grid, where down is -y (VoxelPhysics, VoxelWater, one of each
 ## per set of rings), and taken over to the next area's at a switch. B: the bucket, N: a spring (PlanetTool).
 ##
+## The planet is saved by itself and is there again the next time (PlanetSaver, section 20). F8: save now.
+##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
 
@@ -112,6 +114,7 @@ var _last_cam := Vector3.ZERO
 var edits := VoxelPlanetEdits.new()
 var walker: PlanetWalker
 var tool: PlanetTool
+var saver: PlanetSaver
 var _hud: Label
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
@@ -149,7 +152,15 @@ func _ready() -> void:
 	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
 	camera.look_from(from, Vector3.ZERO)
 	_make_areas()
-	_build_rings(camera.global_position)
+	saver = PlanetSaver.new()
+	saver.name = "Saver"
+	saver.scene = self
+	saver.read()
+	if saver.loaded != null:
+		saver.loaded.give_edits(edits, planet)
+		saver.give_view()
+	_build_rings(camera.global_position, saver.saved_area())
+	saver.give_world()
 	# The hidden renderer's GPU pools (~300 MB) are created now, while loading, not on the first
 	# crossing (a stalled frame): rings it is given once, dropped when it has sized its pools.
 	_warm = _new_rings(area)
@@ -164,6 +175,9 @@ func _ready() -> void:
 	tool.name = "Tool"
 	tool.scene = self
 	add_child(tool)
+	saver.give_player()
+	add_child(saver)  # after them: it leaves the tree before they do, and saves
+	_last_cam = camera.global_position  # no jump: the rings are around it already
 
 	var hud_layer := CanvasLayer.new()
 	hud_layer.layer = 90
@@ -231,6 +245,7 @@ func _sync_masks() -> void:
 	if e == null:
 		return
 	edits.add_masks(e)
+	saver.changed()
 	if pending != null:
 		pending.play_mask_edits(e)
 
@@ -265,8 +280,8 @@ func nearest_area(d: Vector3) -> int:
 
 
 ## Rings on the grid of the area around `p`, drawn at once (a jump: until they are built the planet's
-## map shows).
-func _build_rings(p: Vector3) -> void:
+## map shows). `a`: on that area's grid (a save's), else the nearest one's.
+func _build_rings(p: Vector3, a := -1) -> void:
 	_drop_pending()
 	if world != null:
 		physics.write_bodies()  # falling pieces stay where they are
@@ -275,7 +290,7 @@ func _build_rings(p: Vector3) -> void:
 		_finish_import()
 		water.set_paused(true)
 		_import_from = [physics, water, world]
-	area = nearest_area(p.normalized())
+	area = a if a >= 0 else nearest_area(p.normalized())
 	chart = areas[area][1]
 	chart_centre = areas[area][0]
 	world = _new_rings(area)
@@ -453,6 +468,7 @@ func _handed_over() -> bool:
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
 func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
 	_sync_masks()  # those before it first
+	saver.changed()
 	edits.add_sphere(centre, radius, mode, value)
 	planet.edit_sphere(centre, radius, mode)  # the map drawn past the rings
 	world.edit_sphere(centre, radius, mode, value)
@@ -618,6 +634,7 @@ func _process(delta: float) -> void:
 	physics.update(Vector3.ZERO, false, 1.0)
 	physics.step_bodies(delta)
 	_sync_masks()
+	saver.frame()
 	if _warm != null:
 		_warm.update(camera.global_position, 0.5, 1 << 16)
 		if int(renderers[1].get_stats().get("gpu_pool_bytes", 0)) > 0:
@@ -645,11 +662,11 @@ func _process(delta: float) -> void:
 	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position
 	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring%s" % [
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring, F8 save%s" % [
 			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
 			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), tool.radius(),
 			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance,
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0)),
 			"" if int(physics.get_body_stats().get("bodies", 0)) == 0 else ", %d loose pieces" % int(physics.get_body_stats().bodies),
-			tool.bucket_units * water.get_unit_m3(), ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble)]
+			tool.bucket_units * water.get_unit_m3(), ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble) + ("" if saver.note == "" else "\n" + saver.note)]

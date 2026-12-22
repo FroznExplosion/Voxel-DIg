@@ -52,6 +52,7 @@ struct BodyGrid {
 	std::vector<uint32_t> prefix;   // per row: set bits in all rows before it
 	std::vector<Value> values;      // in bit order (z, then y, then x)
 	uint32_t voxels = 0;
+	void index_rows();              // fills `prefix` and `voxels` from the bits
 	// uints the objects pass needs: bits (2 per word), prefix, values.
 	uint64_t gpu_uints() const { return uint64_t(bits.size()) * 2 + prefix.size() + values.size(); }
 };
@@ -86,6 +87,8 @@ public:
 	// Every body, out of this set (its Jolt bodies removed).
 	void take_all(std::vector<Carried> &out);
 	void add(Carried &&c);
+	// The same, left as they are (a save).
+	void copy_all(std::vector<Carried> &out) const;
 	// Every body voxelized where it is now, as Fill ops, and out of this set.
 	void write_all(std::vector<EditOp> &ops);
 	// One body so, out of any set.
@@ -230,6 +233,7 @@ private:
 	void walker_drop();
 	bool touches_walker(const Entry &e) const;
 
+	Carried carried(const Entry &e) const;
 	void add_entry(Entry &&e);  // its id, bounds and shape (on a worker)
 	void remove(Entry &e);
 	void publish();

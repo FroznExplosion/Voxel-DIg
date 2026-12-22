@@ -390,6 +390,48 @@ Dictionary VoxelPhysics::debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis
 	return d;
 }
 
+void VoxelPhysics::copy_bodies(std::vector<vox::SavedBody> &out, std::vector<vox::PlanetEdit> &specks) const {
+	if (!bodies_ || rings_.is_null()) {
+		return;
+	}
+	const float *q = rings_->planet_chart_q();
+	std::vector<vox::BodySet::Carried> all;
+	bodies_->copy_all(all);
+	for (vox::BodySet::Carried &c : all) {
+		vox::SavedBody b;
+		std::copy(q, q + 4, b.chart);
+		b.body = std::move(c);
+		out.push_back(std::move(b));
+	}
+	for (const auto &s : specks_) {
+		std::vector<vox::EditOp> ops;
+		int32_t dropped = 0;
+		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
+		for (const vox::EditOp &op : ops) {
+			specks.push_back(vox::planet_piece_edit(op, q));
+		}
+	}
+}
+
+int VoxelPhysics::add_saved(const std::vector<vox::SavedBody> &saved) {
+	if (!bodies_ || rings_.is_null()) {
+		return 0;
+	}
+	const vox::PlanetFace to = vox::planet_chart(rings_->planet_chart_q());
+	int n = 0;
+	for (const vox::SavedBody &b : saved) {
+		vox::BodySet::Carried c = b.body;
+		if (std::equal(b.chart, b.chart + 4, rings_->planet_chart_q()) || vox::planet_remap_pose(vox::planet_chart(b.chart), to, c.pose, c.vel, c.spin)) {
+			bodies_->add(std::move(c));
+			n++;
+		} else {
+			left_lost_++;
+			left_lost_voxels_ += b.body.grid->voxels;
+		}
+	}
+	return n;
+}
+
 int VoxelPhysics::write_bodies() {
 	if (!bodies_ || rings_.is_null()) {
 		return 0;

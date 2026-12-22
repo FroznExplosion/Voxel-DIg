@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <thread>
 #include <cstring>
 
 using namespace godot;
@@ -48,6 +49,9 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("water_over", "feet", "height"), &VoxelWater::water_over);
 	ClassDB::bind_method(D_METHOD("current_at", "feet", "height"), &VoxelWater::current_at);
 	ClassDB::bind_method(D_METHOD("begin_import", "old"), &VoxelWater::begin_import);
+	ClassDB::bind_method(D_METHOD("begin_save"), &VoxelWater::begin_save);
+	ClassDB::bind_method(D_METHOD("is_save_ready"), &VoxelWater::is_save_ready);
+	ClassDB::bind_method(D_METHOD("finish_save"), &VoxelWater::finish_save);
 	ClassDB::bind_method(D_METHOD("set_paused", "on"), &VoxelWater::set_paused);
 	ClassDB::bind_method(D_METHOD("get_paused"), &VoxelWater::get_paused);
 	ClassDB::bind_method(D_METHOD("is_packed"), &VoxelWater::is_packed);
@@ -359,6 +363,44 @@ bool VoxelWater::begin_import(const Ref<VoxelWater> &old) {
 	}
 	auto carries = std::make_shared<std::vector<vox::WaterCarry>>(old->stash_);
 	carries->push_back(vox::water_lift(*old->sim_, old->chart_q_));
+	lay(std::move(carries));
+	return true;
+}
+
+bool VoxelWater::begin_load(const std::vector<vox::WaterCarry> &saved) {
+	if (!planet_ || busy_.load() || !poll()) {
+		return false;
+	}
+	lay(std::make_shared<std::vector<vox::WaterCarry>>(saved));
+	return true;
+}
+
+void VoxelWater::copy_for_save() {
+	saved_ = stash_;
+	saved_.push_back(vox::water_lift(*sim_, chart_q_));
+}
+
+void VoxelWater::finish_save() {
+	while (!poll()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (save_ != SAVE_COPYING) {
+		copy_for_save();
+		save_ = SAVE_COPYING;
+	}
+}
+
+bool VoxelWater::take_saved(std::vector<vox::WaterCarry> &out) {
+	if (!is_save_ready()) {
+		return false;
+	}
+	out = std::move(saved_);
+	saved_.clear();
+	save_ = SAVE_NONE;
+	return true;
+}
+
+void VoxelWater::lay(std::shared_ptr<std::vector<vox::WaterCarry>> carries) {
 	busy_.store(true);
 	vox::WaterSim *sim = sim_.get();
 	pool_->push(0, [this, sim, carries]() {
@@ -370,7 +412,6 @@ bool VoxelWater::begin_import(const Ref<VoxelWater> &old) {
 		stash_ = std::move(*carries);
 		busy_.store(false);
 	});
-	return true;
 }
 
 double VoxelWater::frame(Vector3 camera, int upload_cap) {
@@ -424,7 +465,14 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 			++it;
 		}
 		const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-		if (!paused_ && now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
+		if (save_ == SAVE_ASKED) {
+			save_ = SAVE_COPYING;
+			busy_.store(true);
+			pool_->push(0, [this]() {
+				copy_for_save();
+				busy_.store(false);
+			});
+		} else if (!paused_ && now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
 			last_tick_usec_ = now;
 			start_tick();
 		}

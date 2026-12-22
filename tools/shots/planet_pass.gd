@@ -6,6 +6,8 @@ extends Node
 ## floating, and a dig in front of it lowers the ground there. Then the seams (section 8): flown and
 ## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
+## Not of them, for it takes two runs with one file, one after the other (section 20): `--part=save --save=FILE` changes
+## the planet and ends (`--die`: killed instead, after a save), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
 ## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|water|spring` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
@@ -120,6 +122,12 @@ func _run() -> void:
 		await _water()
 	if part == "" or part == "spring":
 		await _spring()
+	if part == "save":
+		await _save_part()
+	if part == "load":
+		await _load_part()
+		if not get_tree().root.has_meta(&"new_planet"):
+			return  # the scene starts again
 	print("[planet] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -1309,6 +1317,137 @@ func _spring() -> void:
 				reach = 0.5 * k
 	await _shot_here("spring")
 	check("a spring runs down the hill", placed and reach > 3.0, "water %.1f m down the slope after 12 s" % reach)
+
+
+func _facts_path() -> String:
+	return scene.saver.path + ".facts"
+
+
+## A pond, a spring, a pillar cut through that is still falling, the player walking beside them: saved.
+func _save_part() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var site := _site(true)
+	var d: Vector3 = site[0]
+	var east: Vector3 = site[1]
+	var g := scene.planet.surface_radius(d)
+	cam.look_from(d * (g + 4.0) - east * 7.0, d * g)
+	await _wait_settled()
+	scene.edit_sphere(d * g, 2.5, 0, 0)
+	await get_tree().create_timer(1.0).timeout
+	for i in 10:
+		await _wait(scene.tool.water_ready, 3000)
+		scene.water.pour_units(d * (g - 0.8), scene.water.get_bucket_units())
+		await get_tree().create_timer(0.25).timeout
+	# Until it is steady.
+	var poured_m3 := 0.0
+	var m3 := INF
+	for i in 12:
+		await get_tree().create_timer(2.0).timeout
+		await _wait(scene.tool.water_ready, 3000)
+		var now := _finite_m3()
+		poured_m3 = maxf(poured_m3, now)
+		if m3 - now < 0.01:
+			break
+		m3 = now
+	print("[planet] the pond: %.2f m3 at most, %.2f once it is still" % [poured_m3, _finite_m3()])
+	var depth: float = await _mean_depth(d * (g - 2.3))
+	# A spring, 25 m off.
+	var s := (d * g - east * 25.0).normalized()
+	var hit: Dictionary = scene.world.raycast(s * (scene.planet.surface_radius(s) + 5.0), -s, 20.0)
+	var spring: Vector3i = hit.before
+	var placed: bool = await _wait(func(): return scene.tool.water_ready() and scene.tool.place_spring(spring), 10000)
+	# The pillar, 14 m the other way, tall: it falls for a while.
+	var p := (d * g + east * 14.0).normalized()
+	var pg := scene.planet.surface_radius(p)
+	var dirt := VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
+	for k in 16:
+		scene.edit_sphere(p * (pg + 0.4 * k), 0.45, 1, dirt)
+	scene.walker.place((d * g - east * 5.0).normalized() * (g + 1.5))
+	cam.move_enabled = false
+	await get_tree().create_timer(1.5).timeout
+	scene.tool.size_index = 5
+	scene.tool.bucket_units = 777
+	var alone: bool = await _wait(func(): return scene.saver.saves > 0, 30000)
+	check("a while after a change it is saved by itself", alone, "%d save(s) nobody asked for" % scene.saver.saves)
+	# Saved while playing: what it costs the frames.
+	var before := scene.saver.saves
+	scene.saver.save_soon()
+	var worst := 0.0
+	var t := Time.get_ticks_usec()
+	while scene.saver.is_saving():
+		await get_tree().process_frame
+		worst = maxf(worst, (Time.get_ticks_usec() - t) / 1000.0)
+		t = Time.get_ticks_usec()
+	check("it is saved while playing", scene.saver.saves == before + 1 and placed and depth > 0.4,
+			"%d edits, %.1f kB; capture %.2f ms, written in %.1f ms on a thread; slowest frame meanwhile %.1f ms" % [
+			scene.saver.last.edits, scene.saver.last.file_bytes / 1024.0, scene.saver.last.capture_ms, scene.saver.last.write_ms, worst])
+	var die := "--die" in OS.get_cmdline_user_args()
+	var fell := true
+	if not die:
+		scene.edit_sphere(p * (pg + 0.9), 0.75, 0, 0)
+		fell = await _wait(func(): return int(scene.physics.get_body_stats().live) > 0, 5000)
+		await get_tree().create_timer(0.15).timeout
+	var bodies: Array = scene.physics.get_bodies()
+	check("a pillar is falling as the scene ends", die or (fell and bodies.size() == 1), "%d piece(s)" % bodies.size())
+	await _wait(scene.tool.water_ready, 3000)
+	var f := FileAccess.open(_facts_path(), FileAccess.WRITE)
+	f.store_var({ "edits": scene.edits.get_count(), "area": scene.area, "texels": scene.planet.get_edited_texels(), "feet": scene.walker.feet,
+			"heading": cam.get_heading(), "pitch": cam.get_pitch(), "m3": _finite_m3(), "depth": depth, "spring": spring, "d": d, "g": g, "p": p,
+			"fan": _fan(d * (g + 4.0) - east * 7.0, d * g), "eye": d * (g + 4.0) - east * 7.0, "die": die,
+			"body": bodies[0].centre if bodies.size() == 1 else Vector3.ZERO })
+	f.close()
+	if die:
+		print("[planet] killed here")
+		OS.kill(OS.get_process_id())
+
+
+func _load_part() -> void:
+	var root := get_tree().root
+	if root.has_meta(&"new_planet"):
+		check("a new planet is as it was made, and the old one's file is kept", scene.edits.get_count() == 0 and scene.planet.get_edited_texels() == 0
+				and FileAccess.file_exists(str(root.get_meta(&"new_planet"))), str(root.get_meta(&"new_planet")).get_file())
+		return
+	var cam := scene.camera
+	cam.scripted = true
+	var f := FileAccess.open(_facts_path(), FileAccess.READ)
+	var w: Dictionary = f.get_var()
+	f.close()
+	await _frames(3)  # (they are listed from the first step on)
+	await _wait(scene.tool.water_ready, 3000)
+	var m3 := _finite_m3()
+	var bodies: Array = scene.physics.get_bodies()
+	check("every edit is there, on the ground and on the far map, in the same area", scene.edits.get_count() == w.edits and scene.area == w.area
+			and scene.planet.get_edited_texels() == w.texels, "%d edits of %d, %d texels of %d" % [scene.edits.get_count(), w.edits, scene.planet.get_edited_texels(), w.texels])
+	if not w.die:
+		var c: Vector3 = bodies[0].centre if bodies.size() == 1 else Vector3.ZERO
+		check("the piece that was falling is where it was", bodies.size() == 1 and c.distance_to(w.body) < 0.6, "%d piece(s), %.2f m off" % [bodies.size(), c.distance_to(w.body)])
+	await _wait_settled()
+	await get_tree().create_timer(1.0).timeout
+	var feet := scene.walker.feet
+	check("the player stands where it stood, looking the same way, the same things in hand", scene.walker.active and feet.distance_to(w.feet) < 0.1
+			and cam.get_heading().dot(w.heading) > 0.9999 and absf(cam.get_pitch() - float(w.pitch)) < 0.001 and scene.tool.size_index == 5 and scene.tool.bucket_units == 777,
+			"%.3f m off" % feet.distance_to(w.feet))
+	if not w.die:
+		var landed: bool = await _wait(func(): return int(scene.physics.get_body_stats().bodies) == 0, 30000)
+		check("the piece falls on, rests and is ground again", landed and scene.edits.get_count() > w.edits, "%d edits now" % scene.edits.get_count())
+	var apart := _apart(w.fan, _fan(w.eye, w.d * w.g))
+	check("the pit is the same", apart < 0.001, "%.4f m apart" % apart)
+	var depth: float = await _mean_depth(w.d * (w.g - 2.3))
+	check("the pond is as full and as deep", absf(m3 - w.m3) < 0.02 and absf(depth - w.depth) < 0.1, "%.2f m3 of %.2f, %.2f m deep (%.2f)" % [m3, w.m3, depth, w.depth])
+	await _wait(scene.tool.water_ready, 3000)
+	check("the spring is there", scene.water.remove_source(w.spring.x, w.spring.z) > 0, str(w.spring))
+	await _shot_here("loaded")
+	var dir := scene.saver.path.get_base_dir()
+	var had := DirAccess.get_files_at(dir)
+	var stem := scene.saver.path.get_file().get_basename() + "_"
+	scene.saver.new_planet()
+	for n in DirAccess.get_files_at(dir):
+		if n.begins_with(stem) and n.ends_with(".save") and not had.has(n):
+			root.set_meta(&"new_planet", dir.path_join(n))
+	if not root.has_meta(&"new_planet"):
+		check("the old planet's file is set aside", false, dir)
+		root.set_meta(&"new_planet", "")
 
 
 ## A shore: a direction on the sea's edge and the level way out to sea, with land behind it.

@@ -346,6 +346,8 @@ public:
 	uint64_t state_hash() const;
 	// Every wet column: cx, cz, and its spans.
 	void for_each_column(const std::function<void(int32_t cx, int32_t cz, const WaterSpan *spans, int n)> &fn) const;
+	// The same with what each span holds past its whole voxels, in 1/256 (the pipes'): units_finite has it in.
+	void for_each_column_frac(const std::function<void(int32_t cx, int32_t cz, const WaterSpan *spans, const uint8_t *frac, int n)> &fn) const;
 	// A tile (sector footprint tx, tz): its version (bumped whenever its water changes; 0 when the tile
 	// does not exist) and how many columns hold water.
 	void tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const;

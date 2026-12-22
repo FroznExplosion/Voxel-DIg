@@ -83,7 +83,8 @@ void SimRegion::schedule(const IVec3s &cam) {
 	for (const auto &c : pending_) {
 		const int32_t x = int32_t(uint32_t(c.first >> 32)), z = int32_t(uint32_t(c.first));
 		const int64_t dx = x - cam[0], dz = z - cam[2];
-		order.push_back({ dx * dx + dz * dz, c.first });
+		// Those an op touched before any other: something is waiting there (water, a piece coming down).
+		order.push_back({ !edited_.empty() && edited_.count(c.first) ? -1 : dx * dx + dz * dz, c.first });
 	}
 	if (order.size() > COLUMNS_PER_FRAME) {
 		std::nth_element(order.begin(), order.begin() + COLUMNS_PER_FRAME, order.end());
@@ -94,6 +95,7 @@ void SimRegion::schedule(const IVec3s &cam) {
 	for (const auto &o : order) {
 		std::vector<IVec3s> secs = std::move(pending_[o.second]);
 		pending_.erase(o.second);
+		edited_.erase(o.second);
 		const int32_t sx = int32_t(uint32_t(o.second >> 32)), sz = int32_t(uint32_t(o.second));
 		// Still in the window, and the stamp of now (an op since it was queued is in this log).
 		std::vector<std::pair<IVec3s, uint32_t>> list;
@@ -110,7 +112,8 @@ void SimRegion::schedule(const IVec3s &cam) {
 		if (list.empty()) {
 			continue;
 		}
-		pool_->push(0, [this, sx, sz, list, ops]() {
+		// And before the columns the workers have been sent already: after a jump that is the whole region.
+		pool_->push(o.first < 0 ? 0 : 1, [this, sx, sz, list, ops]() {
 			const auto t0 = std::chrono::steady_clock::now();
 			TerrainGen::BrickColumn bc[16];
 			for (int lz = 0; lz < 4; ++lz) {
@@ -236,7 +239,9 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 	ops_seen_ = n;
 	dl.unlock();
 	for (const IVec3s &t : todo) {
-		pending_[(uint64_t(uint32_t(t[0])) << 32) | uint32_t(t[2])].push_back(t);
+		const uint64_t key = (uint64_t(uint32_t(t[0])) << 32) | uint32_t(t[2]);
+		pending_[key].push_back(t);
+		edited_.insert(key);
 	}
 	schedule(cs);
 	// Finished sectors.

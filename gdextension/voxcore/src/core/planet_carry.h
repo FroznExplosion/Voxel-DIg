@@ -34,6 +34,7 @@ struct WaterCarry {
 		int32_t cx, cz;
 		int32_t n;
 		WaterSpan s[WATER_SPANS];
+		uint8_t frac[WATER_SPANS];  // 1/256 of a unit each holds over its depth
 	};
 	float chart[4] = { 0, 0, 0, 1 };
 	int column_vox = 4;

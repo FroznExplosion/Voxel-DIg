@@ -2690,6 +2690,10 @@ WaterStats WaterSim::stats() const {
 }
 
 void WaterSim::for_each_column(const std::function<void(int32_t, int32_t, const WaterSpan *, int)> &fn) const {
+	for_each_column_frac([&fn](int32_t cx, int32_t cz, const WaterSpan *s, const uint8_t *, int n) { fn(cx, cz, s, n); });
+}
+
+void WaterSim::for_each_column_frac(const std::function<void(int32_t, int32_t, const WaterSpan *, const uint8_t *, int)> &fn) const {
 	for (const auto &kv : tiles_) {
 		const Tile &t = *kv.second;
 		if (t.spans.empty() || t.wet == 0) {
@@ -2702,7 +2706,11 @@ void WaterSim::for_each_column(const std::function<void(int32_t, int32_t, const 
 				n += s[k].depth > 0 ? 1 : 0;
 			}
 			if (n > 0) {
-				fn(t.tx * n_ + i % n_, t.tz * n_ + i / n_, s, n);
+				uint8_t frac[WATER_SPANS] = {};
+				for (int k = 0; k < n && !t.flow.empty(); ++k) {
+					frac[k] = s[k].kind == WATER_FINITE ? t.flow[size_t(i) * WATER_SPANS + size_t(k)].frac : uint8_t(0);
+				}
+				fn(t.tx * n_ + i % n_, t.tz * n_ + i / n_, s, frac, n);
 			}
 		}
 	}

@@ -67,6 +67,10 @@ public:
 	static constexpr size_t KEPT_LOGS = 16;
 	void keep(int area, const Ref<VoxelRings> &rings);
 	int get_kept_count() const { return int(kept_.size()); }
+	void add_saved(vox::PlanetEdit &&e) {  // C++ (VoxelPlanetSave)
+		masks_ += e.op.is_piece() ? 1 : 0;
+		edits.add_saved(std::move(e));
+	}
 
 	vox::PlanetEdits edits;  // main thread adds; workers read those there are (they do not move)
 
