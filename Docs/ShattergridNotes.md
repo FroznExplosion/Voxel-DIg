@@ -23,7 +23,7 @@ Copying Shattergrid code means keeping its licence, copyright and NOTICE text, a
 | Water | Flat map polygons: refraction, reflections, floating | Simulated, volume exact |
 | **Sun shadows** | **Built** | **None** (R14, R15, V9 open) |
 | Lamps | 32 lights, 8 of them with voxel shadows | None |
-| **Size of a piece that can fall** | **No limit** | 262,144 voxels and 12.8 m; past either it counts as anchored |
+| **Size of a piece that can fall** | **No limit** | 262,144 voxels (a solid 3.2 m cube) and 12.8 m; past either it counts as anchored |
 | **Breaking on impact** | **Built**, both bodies | None: a piece only breaks after it settles |
 | Fast bodies | CCD, off for big slow ones | No CCD |
 | Awake bodies | 128 advised, 192 in a blast | 32 |
@@ -51,11 +51,11 @@ scale (640 x 360), capped at 60 fps. Not comparable with our numbers.
    `voxel_shape_data.cpp`). Each 8^3 block keeps its local components and their links to the six
    neighbours; an edit rebuilds the touched blocks and a union-find over components decides support. A
    crater in a 1.6 M voxel Shape: 82.5 ms before, 6.4 ms after a set of changes that includes this one.
-   Our limits make a cut-off tower or building over 12.8 m hang in the air, which the 50 m collapse gate
+   Our limits make any solid piece over 3.2 m hang in the air, which the 50 m collapse gate
    (SystemDesign 12) cannot pass.
-   - **First:** raise `IslandLimits` and measure; the fill is bit-parallel and on workers now.
-   - **If that is too slow:** component labels per 16^3 brick, made on demand and searched outward from
-     the cut. Not their query as it is: it visits every block of the Shape, and our world has no edge.
+   - **Measured since** ([Handoff-BigPieces.md](Handoff-BigPieces.md)): our bit-parallel fill handles 8 M
+     voxels in ~40 ms on a worker, so their index is not needed for this. The masks, the object pool and
+     the write-back are what break first.
    - The same blocks and links are the nodes and edges the P3b stress graph needs.
 3. **Impacts that break things.** Energy = 1/2 x impulse x closing speed, ignored under 180; radius
    0.10 + 0.0065 x sqrt(energy), 0.16 to 1.25 m. Contacts are only recorded in the physics step. The
@@ -68,8 +68,8 @@ scale (640 x 360), capped at 60 fps. Not comparable with our numbers.
    5 cm floor. Worth a probe.
 5. **A box limit per body.** 64 boxes; over it, coarser cells, each shrunk to the voxels in it. Filling
    the whole coarse cell had made invisible ledges that held towers up. Large collapse: physics p95 7.14
-   -> 6.46 ms from 128 to 64 boxes; 32 was worse. Our `BodySet` has no limit: count boxes for ragged
-   pieces first.
+   -> 6.46 ms from 128 to 64 boxes; 32 was worse. Our `BodySet` has no limit, and a natural 10 m
+   cube is 15,211 boxes (Handoff-BigPieces.md step 4).
 6. **Weight of hollow things.** Solid-voxel mass made props and towers far too heavy: they use 10% for
    structures that fall and 2.5% for authored props. Our terrain pieces are solid and right as they are;
    buildings and vehicles will need a fill factor.
