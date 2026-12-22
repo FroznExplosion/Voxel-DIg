@@ -7,7 +7,7 @@ extends Node
 ## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|water|spring` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|water|spring` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -112,6 +112,8 @@ func _run() -> void:
 		await _caves()
 	if part == "" or part == "fall":
 		await _fall()
+	if part == "" or part == "bodies":
+		await _bodies()
 	if part == "" or part == "water":
 		await _water()
 	if part == "" or part == "spring":
@@ -907,6 +909,131 @@ func _mean_tone(img: Image, part: Rect2i) -> Color:
 			sum += img.get_pixel(x, y)
 			n += 1
 	return sum / float(n)
+
+
+## The walker among loose pieces: a heavy one stops it, it stands on one and rides one down, one lands on its
+## head, it pushes a light one; what rested on it settles once it has gone.
+func _bodies() -> void:
+	var cam := scene.camera
+	var site := _site(true)
+	var d: Vector3 = site[0]
+	var east: Vector3 = site[1]
+	cam.scripted = true
+	cam.look_from(d * (scene.planet.surface_radius(d) + 4.0) - east * 11.0, d * scene.planet.surface_radius(d))
+	await _wait_settled()
+	var dirt := VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
+	var w := scene.walker
+	scene.physics.write_back = false  # they stay bodies
+	var loose := func() -> int: return int(scene.physics.get_body_stats().live)
+	# A block of balls (it cannot roll), 2.4 m wide, on a stalk, cut: some 7 t.
+	var g := scene.planet.surface_radius(d)
+	for i in 9:
+		scene.edit_sphere(d * (g + 1.3) + east * (0.6 * (i % 3 - 1)) + d.cross(east) * (0.6 * (i / 3 - 1)), 0.6, 1, dirt)
+	scene.edit_sphere(d * (g + 0.4), 0.4, 1, dirt)
+	await _frames(20)
+	scene.edit_sphere(d * (g + 0.3), 0.55, 0, 0)
+	await _wait(func(): return loose.call() == 1, 8000)
+	await _wait(func(): return int(scene.physics.get_body_stats().awake) == 0, 15000)
+	var ball: Vector3 = scene.physics.get_bodies()[0].centre
+	var up := ball.normalized()
+	var from := ball - east * 4.0
+	scene.set_walking(true)
+	w.place(from.normalized() * (scene.planet.surface_radius(from.normalized()) + 0.6))
+	await get_tree().create_timer(0.7).timeout
+	w.scripted_wish = east
+	var near := INF
+	var t_end := Time.get_ticks_msec() + 4000
+	while Time.get_ticks_msec() < t_end:
+		await get_tree().process_frame
+		near = minf(near, (ball - w.feet).dot(east))
+	w.scripted_wish = Vector3.ZERO
+	await _shot_here("walker_stopped")
+	var moved: float = (scene.physics.get_bodies()[0].centre as Vector3).distance_to(ball)
+	check("a heavy piece stops the walker", near > 0.9 and near < 2.5 and moved < 0.15, "it got to %.2f m from its middle; the piece moved %.2f m" % [near, moved])
+	# On top of it.
+	w.place(ball + up * 2.2)
+	await get_tree().create_timer(2.0).timeout
+	var over := (w.feet - (scene.physics.get_bodies()[0].centre as Vector3)).dot(up)
+	check("it stands on the piece", w.grounded and over > 0.4 and over < 0.9, "feet %.2f m over its middle" % over)
+	# Riding one down: a wide head on a tall stalk.
+	var d2 := (d * g + d.cross(east) * 6.0).normalized()
+	var g2 := scene.planet.surface_radius(d2)
+	for k in 10:
+		scene.edit_sphere(d2 * (g2 + 0.4 * k), 0.4, 1, dirt)
+	scene.edit_sphere(d2 * (g2 + 4.6), 1.2, 1, dirt)
+	await _frames(20)
+	w.place(d2 * (g2 + 6.0))
+	await get_tree().create_timer(1.0).timeout
+	var high := w.feet.length()
+	var inside := w.frames_inside
+	scene.edit_sphere(d2 * (g2 + 0.9), 0.75, 0, 0)
+	await _wait(func(): return loose.call() == 2, 8000)
+	var away := 0.0
+	t_end = Time.get_ticks_msec() + 700
+	while Time.get_ticks_msec() < t_end:
+		await get_tree().process_frame
+		away = maxf(away, w.feet.distance_to(scene.physics.get_bodies()[1].centre))
+	await _shot_here("riding")
+	var sank := high - w.feet.length()
+	await get_tree().create_timer(6.0).timeout
+	check("it goes down with a piece cut loose under it", sank > 0.5 and away < 3.5 and w.frames_inside == inside,
+			"%.2f m down with it, %.2f m from its middle at most; %d frames shut in it" % [sank, away, w.frames_inside - inside])
+	# One on its head.
+	var d3 := (d * g - d.cross(east) * 6.0).normalized()
+	var g3 := scene.planet.surface_radius(d3)
+	var stalk := (d3 * g3 + east * 1.5).normalized()
+	for k in 9:
+		scene.edit_sphere(stalk * (scene.planet.surface_radius(stalk) + 0.4 * k), 0.3, 1, dirt)
+	for k in 5:
+		scene.edit_sphere(d3 * (g3 + 3.6) + east * (1.5 - 0.4 * k), 0.4, 1, dirt)
+	await _frames(20)
+	w.place(d3 * (g3 + 0.4))
+	await get_tree().create_timer(1.0).timeout
+	inside = w.frames_inside
+	var stood := w.feet
+	scene.edit_sphere(stalk * (scene.planet.surface_radius(stalk) + 1.0), 0.6, 0, 0)
+	await _wait(func(): return loose.call() == 3, 8000)
+	var over_head := INF  # the piece's middle over its head, at the least
+	t_end = Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < t_end:
+		await get_tree().process_frame
+		var c: Vector3 = scene.physics.get_bodies()[2].centre
+		if (c - w.feet).slide(d3).length() < 1.2:
+			over_head = minf(over_head, (c - w.feet).dot(d3) - PlanetWalker.HEIGHT)
+	scene.set_walking(false)  # a look at it from the side
+	cam.look_from(stood + d3 * 2.0 - east * 6.0, stood + d3 * 1.2)
+	await _shot_here("on_its_head")
+	scene.set_walking(true)
+	w.place(stood)
+	var ground := w.feet.length() - scene.planet.surface_radius(w.feet.normalized())
+	check("a piece that falls on it does not go through it", w.frames_inside == inside and ground > -0.3 and w.feet.distance_to(stood) < 3.0,
+			"its middle came to %.2f m over the head; %d frames shut in it; pushed %.2f m, feet %.2f m over the ground" % [over_head, w.frames_inside - inside, w.feet.distance_to(stood), ground])
+	# A light one (50 kg) rolls before it.
+	var d4 := (d * g - east * 5.0 - d.cross(east) * 3.0).normalized()
+	var g4 := scene.planet.surface_radius(d4)
+	scene.edit_sphere(d4 * (g4 + 0.75), 0.2, 1, dirt)
+	scene.edit_sphere(d4 * (g4 + 0.35), 0.25, 1, dirt)
+	await _frames(20)
+	scene.edit_sphere(d4 * (g4 + 0.3), 0.3, 0, 0)
+	await _wait(func(): return loose.call() == 4, 8000)
+	await get_tree().create_timer(1.5).timeout
+	var light: Vector3 = scene.physics.get_bodies()[-1].centre
+	var before := (light - east * 1.6).normalized()
+	w.place(before * (scene.planet.surface_radius(before) + 0.5))
+	await get_tree().create_timer(0.7).timeout
+	t_end = Time.get_ticks_msec() + 3000
+	while Time.get_ticks_msec() < t_end:
+		w.scripted_wish = (scene.physics.get_bodies()[-1].centre as Vector3) - w.feet
+		await get_tree().process_frame
+	w.scripted_wish = Vector3.ZERO
+	var pushed: float = (scene.physics.get_bodies()[-1].centre as Vector3).distance_to(light)
+	check("it pushes a light piece along", pushed > 0.5, "%d voxels, %.2f m" % [scene.physics.get_bodies()[-1].voxels, pushed])
+	# Away: they all settle.
+	w.place((d * g - east * 9.0).normalized() * (scene.planet.surface_radius((d * g - east * 9.0).normalized()) + 0.5))
+	scene.physics.write_back = true
+	var settled: bool = await _wait(func(): return int(scene.physics.get_body_stats().bodies) == 0, 15000)
+	check("they are ground again once it has gone", settled, "%d left" % int(scene.physics.get_body_stats().bodies))
+	scene.set_walking(false)
 
 
 ## The water's depth over `bed`, the mean of 4 s and of five points 0.8 m apart: a pond sloshes for a long while.

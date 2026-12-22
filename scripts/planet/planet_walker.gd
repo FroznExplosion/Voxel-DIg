@@ -36,6 +36,7 @@ var in_water := 0.0  ## the share of the body under water
 var frames_waiting := 0
 var frames_blocked := 0
 var frames_stepped := 0
+var frames_inside := 0  ## in a loose piece with no way out
 var scripted_wish := Vector3.ZERO  ## a pass walks: a world direction (made tangent), used while the camera is scripted
 
 
@@ -106,7 +107,7 @@ func _physics_process(delta: float) -> void:
 	var m_b := (world.grid_to_world(g0 + Vector3(0, 0, 1)) - w0).length()
 	var vs := 0.05
 	var half := Vector3(HALF_WIDTH / m_a, HEIGHT * 0.5 / vs, HALF_WIDTH / m_b)
-	var r: Dictionary = world.move_box(g0, half, g1 - g0, STEP / vs)
+	var r: Dictionary = scene.physics.walk_box(g0, half, g1 - g0, STEP / vs, delta)  # the ground and the loose pieces
 	if r.is_empty() or bool(r.unknown):
 		# The ground here is not built yet (ring 0 rebuilt, or just arrived): hold still.
 		waiting = true
@@ -115,6 +116,7 @@ func _physics_process(delta: float) -> void:
 		_put_camera()
 		return
 	waiting = false
+	frames_inside += 1 if r.has("inside") else 0
 	var c := world.grid_to_world(r.position)
 	var new_up := c.normalized()
 	feet = c - new_up * (HEIGHT * 0.5)
@@ -128,7 +130,8 @@ func _physics_process(delta: float) -> void:
 	if hit.x == 1 or hit.z == 1:
 		frames_blocked += 1
 		# Stopped sideways: keep only what the box actually did.
-		var done := (c - centre) - new_up * (c - centre).dot(new_up)
+		var own := c - world.grid_to_world(r.base)  # not what a piece carried or pushed it
+		var done := own - new_up * own.dot(new_up)
 		var tangent := velocity - new_up * velocity.dot(new_up)
 		if delta > 0.0 and tangent.length() > 0.0:
 			velocity = new_up * velocity.dot(new_up) + done / delta

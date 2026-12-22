@@ -130,6 +130,25 @@ public:
 	void set_density(float d) { density_ = d; }
 	float density() const { return density_; }
 
+	// The planet's walker among the bodies (Docs/PlanetPlan.md section 18). To it a body is solid voxels where
+	// it is now, by the rule that writes it into the world, so nothing changes under it when one settles.
+	struct Near {
+		uint32_t id;
+		const BodyGrid *grid;
+		double pos[3];
+		double inv[9];  // rows: world -> grid axes
+		double lo[3], hi[3];
+		bool solid(const double m[3]) const;  // at a point (metres)?
+	};
+	// Those whose bounds reach into [lo, hi] (metres). Valid until the next add, update or take. Main thread.
+	void near(const double lo[3], const double hi[3], std::vector<Near> &out) const;
+	bool pose_of(uint32_t id, BodyPose &out) const;
+	// A push (N s, x and z) at a point, at most what brings the body to `speed` m/s that way.
+	void push(uint32_t id, const double at[3], const double impulse[2], double speed);
+	// The walker's box (centre, half sizes, metres), once a step of it: bodies meet it and do not come to
+	// rest for good on it. Gone when not told for a quarter of a second.
+	void set_walker(const double centre[3], const double half[3]);
+
 	struct Stats {
 		int bodies = 0;          // every piece (building, waiting, live)
 		int live = 0;            // in the Jolt world
@@ -164,6 +183,7 @@ private:
 		double spawn_y = 0;
 		float vel[3] = {}, spin[3] = {};  // when added
 		uint64_t order = 0;       // arrival order (the oldest go first over the cap)
+		bool on_walker = false;   // touching the walker's box at the last update
 		int asleep = 0;           // frames asleep in a row
 		bool settling = false;    // a voxelization is on a worker
 		float density = 2000.f;   // kg/m^3 it was made with
@@ -187,6 +207,17 @@ private:
 	float density_ = 0.0f;
 	void buoyancy(float dt);
 	Stats stats_;
+
+	struct Walker {
+		bool on = false;
+		uint32_t body = 0;  // JPH::BodyID, kinematic (0: none)
+		bool has_body = false;
+		double centre[3] = {}, half[3] = {};
+		float age = 0.f;    // seconds since set_walker
+	} walker_;
+	void walker_step(float dt);
+	void walker_drop();
+	bool touches_walker(const Entry &e) const;
 
 	void add_entry(Entry &&e);  // its id, bounds and shape (on a worker)
 	void remove(Entry &e);
