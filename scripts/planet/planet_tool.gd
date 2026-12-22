@@ -1,29 +1,49 @@
 class_name PlanetTool
 extends Node
 
-## Digging and building on the planet (Docs/PlanetPlan.md step 4): with the mouse captured, the left
-## button digs a sphere where the view meets the ground (within REACH), the right button fills one in
-## front of it with dirt, held down they repeat. The mouse wheel changes the size. Edits go into the
-## rings' log in the face's grid (VoxelRings.edit_sphere maps the centre through it).
+## Digging and building on the planet (Docs/PlanetPlan.md step 4 and section 14): with the mouse
+## captured, the left button digs a sphere where the view meets the ground, up to REACH away (the ray
+## follows the planet's curve: VoxelRings.raycast), the right button fills one there with dirt; held
+## down they repeat, waiting for a big edit to be applied. Ctrl + wheel changes the size. Edits go
+## into the scene's list and every ring (PlanetScene.edit_sphere).
 
-const REACH := 10.0
+const REACH := 2000.0
 const REPEAT_S := 0.12
-const SIZES := [0.15, 0.3, 0.5, 0.8, 1.2]
+const SIZES := [0.15, 0.3, 0.5, 0.8, 1.2, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0]
 
 var scene: PlanetScene
 var size_index := 2
+var last_distance := -1.0  ## metres to the last target (-1: none yet, or nothing within REACH)
 var _cooldown := 0.0
 var _dirt := 0
+var _crosshair: Label
 
 
 func _ready() -> void:
 	_dirt = VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
+	var layer := CanvasLayer.new()
+	layer.layer = 90
+	add_child(layer)
+	_crosshair = Label.new()
+	_crosshair.text = "+"
+	_crosshair.add_theme_font_size_override("font_size", 20)
+	_crosshair.add_theme_color_override("font_outline_color", Color.BLACK)
+	_crosshair.add_theme_constant_override("outline_size", 4)
+	_crosshair.set_anchors_preset(Control.PRESET_CENTER)
+	_crosshair.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_crosshair.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_crosshair.visible = false
+	layer.add_child(_crosshair)
+
+
+func radius() -> float:
+	return SIZES[size_index]
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not scene.camera.is_captured():
 		return
-	if event is InputEventMouseButton and event.pressed and Input.is_key_pressed(KEY_CTRL):
+	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			size_index = mini(size_index + 1, SIZES.size() - 1)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -31,28 +51,45 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
+	_crosshair.visible = scene.camera.is_captured()
 	_cooldown -= delta
 	if _cooldown > 0.0 or scene.world == null or not scene.camera.is_captured():
 		return
 	var dig := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
 	var build := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
-	if dig or build:
+	# Held: the next one waits until the last big one is applied (no backlog grows).
+	if (dig or build) and int(scene.world.get_frame_stats().get("edits_queued", 0)) == 0:
 		use(dig)
 
 
-## One dig (true) or fill (false) where the camera looks. Returns whether it reached the ground.
+## One dig (true) or fill (false) where the camera looks. Returns whether it was done: false with
+## nothing within REACH, or when a fill would bury the walker.
 func use(dig: bool) -> bool:
+	_cooldown = REPEAT_S
 	var cam := scene.camera
-	var o := cam.global_position
-	var d := -cam.global_transform.basis.z
-	var hit: Dictionary = scene.world.raycast(o, d, REACH)
+	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, REACH)
+	last_distance = -1.0
 	if hit.is_empty():
 		return false
-	var r: float = SIZES[size_index]
 	var at: Vector3 = hit.position
+	last_distance = cam.global_position.distance_to(at)
 	if dig:
-		scene.edit_sphere(at, r, 0, 0)
-	else:
-		scene.edit_sphere(at - d * (r + 0.05), r, 1, _dirt)
-	_cooldown = REPEAT_S
+		scene.edit_sphere(at, radius(), 0, 0)
+		return true
+	# Around the open voxel in front of the surface, as the flat world's tool.
+	at = scene.world.grid_to_world(Vector3(hit.before) + Vector3.ONE * 0.5)
+	if _buries_walker(at):
+		return false
+	scene.edit_sphere(at, radius(), 1, _dirt)
 	return true
+
+
+func _buries_walker(centre: Vector3) -> bool:
+	var w := scene.walker
+	if not w.active:
+		return false
+	var top := w.feet + w.feet.normalized() * PlanetWalker.HEIGHT
+	var near := Geometry3D.get_closest_point_to_segment(centre, w.feet, top)
+	# The body is a box: its corners are sqrt(2) half widths out. Cells away from an area's centre are
+	# up to ~10% wider than 5 cm, and a ball of cells with them.
+	return near.distance_to(centre) < radius() * 1.1 + PlanetWalker.HALF_WIDTH * 1.42 + 0.05

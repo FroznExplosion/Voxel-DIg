@@ -922,31 +922,24 @@ Dictionary VoxelRings::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 	double o[3];
 	double v[3] = { double(dir.x), double(dir.y), double(dir.z) };
 	to_grid(origin, o);
-	if (planet_) {
-		// The planet: the ray as the straight line between its ends in the grid (bent by under a
-		// hundredth of a voxel over the few metres a tool reaches).
-		double e[3];
-		to_grid(origin + dir.normalized() * max_dist, e);
-		double len = 0.0;
-		for (int k = 0; k < 3; ++k) {
-			v[k] = e[k] - o[k];
-			len += v[k] * v[k];
-		}
-		len = std::sqrt(len);
-		if (len <= 0.0) {
-			return d;
-		}
-		for (double &c : v) {
-			c /= len;
-		}
-		max_dist = float(len * vs);
-	}
 	int32_t hit[3], before[3];
 	bool far = false;
 	const auto t0 = std::chrono::steady_clock::now();
 	bool in_sim = false;
 	double sim_left = 0.0;
-	if (!set_->raycast(o, v, double(max_dist) / vs, hit, before) &&
+	if (planet_) {
+		// The planet: straight in the world, a curve in the grid (Docs/PlanetPlan.md section 14).
+		const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+		if (len <= 0.0) {
+			return d;
+		}
+		const double w[3] = { double(origin.x), double(origin.y), double(origin.z) };
+		const double u[3] = { v[0] / len, v[1] / len, v[2] / len };
+		const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+		if (!vox::planet_raycast(*set_, ops.get(), chart_, w, u, double(max_dist), hit, before, far)) {
+			return d;
+		}
+	} else if (!set_->raycast(o, v, double(max_dist) / vs, hit, before) &&
 			!(sim_ && (in_sim = sim_->raycast(o, v, double(max_dist) / vs, hit, before, sim_left)))) {
 		// Past ring 0 and the simulation region: the generator and the edit log (core/far_terrain).
 		const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
