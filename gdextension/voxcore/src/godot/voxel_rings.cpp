@@ -91,6 +91,11 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	sim_.reset();
 	sim_changed_.clear();
 	set_ = std::make_unique<vox::RingSet>(rings, uint32_t(seed), threads, gpu_from);
+	// Before the region: it takes a copy of the generator.
+	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
+	if (planet_) {
+		set_->set_planet_chart(chart_q_);
+	}
 	if (sim_sectors_ > 0) {
 		sim_ = std::make_unique<vox::SimRegion>(set_->generator(), sim_sectors_, 32, std::max(2, threads / 2));
 	}
@@ -100,10 +105,6 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	set_->set_region_fetch([region](const vox::IVec3s &sct, size_t need, vox::SectorOccupancy &o) {
 		return region != nullptr && region->get_current(sct, need, o);
 	});
-	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
-	if (planet_) {
-		set_->set_planet_chart(chart_q_);
-	}
 	const int n = set_->ring_count();
 	const uint32_t slots_per_ring = vox::RING_SECTORS * vox::RING_SECTORS * vox::RING_SECTORS;
 	cap_ = vox::GpuCapacity();

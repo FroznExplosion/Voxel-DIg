@@ -3,6 +3,20 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Falling pieces and water on the planet
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 17.
+
+- Pieces cut loose fall toward the planet's centre, come to rest and are voxels again; they go on falling
+  through an area switch.
+- The sea moves (swells, surf, underwater view); channels dug in from it fill; water poured (B) and
+  springs (N) flow and pond; you wade, float and swim (Space up, C down).
+- Fixed: a crash when the rings are built anew or at exit (flat world too).
+- `--planet-shots` parts fall 4/4, water 8/8, spring 2/2, the earlier parts, 20 probes and the flat
+  world's fly/water/fall/flood pass. No quiet timing run.
+- Known limits: the walker passes through moving pieces; pieces set down are not on the far map; a ~35-45 ms
+  frame at some area switches.
+
 ## 2026-12-21: Caves on the planet
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 16.

@@ -408,4 +408,37 @@ has one shape whichever area's grid it is seen in.
 to be looked at on a quiet machine. Caves have no darkness of their own: they are lit by the ambient light,
 as in the flat world.
 
-**Left:** bodies on the planet; water; edits kept per area.
+**Left:** see the end of section 17.
+
+## 17. Falling pieces and water (2026-12-22)
+
+Both run as in the flat world, in the grid of the area the rings are on: Jolt and the water's columns see
+"grid metres" (grid cells x 5 cm, y up), where down is -y everywhere. Places and turns are changed to
+and from the world where they come in and go out.
+
+- **At an area switch** (`core/planet_carry`) the next rings have their own physics and water. Falling
+  pieces are taken over with their place, turn and speed. Water stands still while a worker lays it on
+  the new grid, its volume kept by the cells' real size. After a jump (> 300 m) falling pieces are
+  written where they are.
+- **What the simulation cuts loose and sets down is an edit** (`VoxelMaskEdits`, kept in the scene with
+  the area it was made in): replayed exactly on that area's grid, column by column on another's.
+- **The sea moves**: five swells, plane waves through the world's space, so nothing jumps between
+  areas; the same in `core/water.h` and `planet_water.glslinc` (change both together). Surf at the
+  shore, an underwater view, splashes. `sea_waves` 0.4 m. Ponds, streams and falls are a pass of
+  their own (`voxel_planet_water.glsl`), before the planet pass.
+- **Walking**: wades, floats and swims (Space up, C down), carried by the current. **B** bucket, **N** spring.
+- **Fixed on the way.** The simulated region kept a reference to a generator that could be freed before it
+  (a crash at exit or when the rings are built anew, in the flat world too): it has its own copy. That
+  copy was then made before the area's grid was set, so the simulation saw the flat world's ground: now
+  after, and `--part=spring` compares the two. With the eyes within the near plane of the water, the sea
+  in front of them was not drawn.
+- **Checked.** `--planet-shots` parts `fall` (4), `water` (8), `spring` (2) and all the earlier parts; the
+  headless and GPU probes; the flat world's `--fly`, `--water`, `--fall`, `--flood`. No quiet timing run.
+
+**Known limits.** The walker does not collide with moving pieces. Pieces set down are not on the far
+map. A pond loses a little depth at a switch (1.06 -> 1.01 m). A piece dropped straight down on its own
+stump can stay standing, though its weight is to one side: probably the ragged rims, on one grid, lock.
+With the sea nearly flat and the eyes 2 cm over it, a few pixels at the horizon are black. A slow frame
+(35-45 ms) at some area switches is still there (section 16).
+
+**Left:** edits kept per area; edits of pieces on the far map; walker against moving pieces.

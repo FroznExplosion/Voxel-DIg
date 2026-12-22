@@ -148,7 +148,15 @@ func use_spring() -> void:
 	if scene.water.remove_source(c.x, c.z) > 0:
 		last_action = "spring removed"
 	else:
-		last_action = "spring placed" if scene.water.add_source(c.x, c.z, c.y + 5) else "no room for a spring here"
+		last_action = "spring placed" if place_spring(c) else "no room for a spring here"
+
+
+## A spring over open voxel `c`: its column is 4 voxels wide, so on a slope the first tops may be in the ground.
+func place_spring(c: Vector3i) -> bool:
+	for up: int in [5, 7, 9, 12, 16]:
+		if scene.water.add_source(c.x, c.z, c.y + up):
+			return true
+	return false
 
 
 func _buries_walker(centre: Vector3) -> bool:

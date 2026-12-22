@@ -30,6 +30,7 @@ var velocity := Vector3.ZERO  ## world m/s
 var grounded := false
 var waiting := false  ## ring 0 does not hold the ground here yet: the body waits
 var active := false
+var swims := true  ## off: water is not there for it (a pass walks the sea floor)
 var in_water := 0.0  ## the share of the body under water
 ## Frames counted (for passes): waiting for the ground, stopped sideways, climbed a ledge.
 var frames_waiting := 0
@@ -72,7 +73,7 @@ func _physics_process(delta: float) -> void:
 			wish -= right
 	var speed := RUN if Input.is_key_pressed(KEY_SHIFT) else WALK
 	# Water: the surface over the feet, and which way it runs.
-	var over := scene.water.water_over(feet, HEIGHT)
+	var over: float = scene.water.water_over(feet, HEIGHT) if swims else NAN
 	in_water = 0.0 if is_nan(over) else clampf(over / HEIGHT, 0.0, 1.0)
 	speed = lerpf(speed, SWIM, in_water)
 	wish = wish.normalized() * speed if wish != Vector3.ZERO else Vector3.ZERO

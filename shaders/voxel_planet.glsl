@@ -89,8 +89,8 @@ bool sea_at(vec3 d, bool close, out float bed) {
 	return h < PL_SEA_Y;
 }
 
-// Is there simulated sea (a source up to the level: a channel dug in from the sea) at direction d?
-bool sim_sea(vec3 d) {
+// Is there simulated sea (a source up to the level: a channel dug in from the sea) at direction d? bed: its floor.
+bool sim_sea(vec3 d, inout float bed) {
 	if ((pc.water & 256u) == 0u || dot(d, g_N) < 0.1) {
 		return false;
 	}
@@ -104,6 +104,7 @@ bool sim_sea(vec3 d) {
 	for (uint k = 0u; k < 2u; k++) {
 		uint s = cols[b + k];
 		if (s != 0u && ((s >> 30u) & 3u) == 2u && pw_top(s) == PL_SEA_Y) {
+			bed = min(bed, float(pw_bottom(s)));
 			return true;
 		}
 	}
@@ -270,9 +271,14 @@ float over_waves(vec3 o, vec3 rd, float alt, float od, float t, float amp) {
 
 // The sea's surface along the ray from over it, before t_max; -1 if none. The waves near the camera are
 // a height over the sphere, stepped between their crests and troughs, then halved in on.
-float trace_sea(vec3 o, vec3 rd, float t_max, float amp) {
+// Rays start on the camera's near plane: with the eyes a few cm over the water that is under it already,
+// and the sea is right there.
+float trace_sea(vec3 cam, vec3 o, vec3 rd, float t_max, float amp) {
 	float alt = length(o) - PL_RADIUS_M;
 	float od = dot(o, rd);
+	if (alt < amp && over_waves(o, rd, alt, od, 0.0, amp) <= 0.0) {
+		return over_waves(cam, rd, length(cam) - PL_RADIUS_M, dot(cam, rd), 0.0, amp) > 0.0 ? 1e-4 : -1.0;
+	}
 	vec2 flat_s = sphere(o, rd, PL_RADIUS_M);
 	float t_flat = flat_s.x > 0.0 && flat_s.x < t_max ? flat_s.x : -1.0;
 	if (alt < -amp) {
@@ -292,7 +298,7 @@ float trace_sea(vec3 o, vec3 rd, float t_max, float amp) {
 	float t1 = min(min(lo.x > 0.0 ? lo.x : hi.y, 300.0), t_max);
 	float prev = t0;
 	if (t0 < t1) {
-		if (over_waves(o, rd, alt, od, t0, amp) <= 0.0) {
+		if (t0 > 0.0 && over_waves(o, rd, alt, od, t0, amp) <= 0.0) {
 			return t0;
 		}
 		const int N = 28;
@@ -407,14 +413,15 @@ void main() {
 		drawn = true;
 	} else {
 		// The sea from over it.
-		float t_sea = trace_sea(o, rd, t_solid, amp);
+		float t_sea = trace_sea(cam, o, rd, t_solid, amp);
 		float bed = 0.0;
 		if (t_sea > 0.0) {
 			vec3 d = normalize(o + rd * t_sea);
 			bool here = sea_at(d, t_sea < 300.0, bed);
 			// The generated sea, a channel the sea was let into, or a beach the waves run up (where the sand is
 			// higher than they are, it is in front of them).
-			if (!here && !(t_sea < 300.0 && amp > 0.0 && bed < float(PL_SEA_Y) + amp / PL_VOXEL_M) && !sim_sea(d)) {
+			bool swash = t_sea < 300.0 && amp > 0.0 && bed < float(PL_SEA_Y) + amp / PL_VOXEL_M;
+			if (!sim_sea(d, bed) && !here && !swash) {
 				t_sea = -1.0;
 			}
 		}

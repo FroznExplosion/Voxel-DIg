@@ -93,7 +93,7 @@ private:
 		uint64_t epoch = 0;  // the log epoch it was made against
 		std::list<IVec3s>::iterator lru;
 	};
-	const TerrainGen &gen_;
+	const TerrainGen gen_;  // a copy: the workers may outlast the rings it came from
 	std::unique_ptr<JobPool> pool_;
 	mutable std::mutex mutex_;
 	std::unordered_map<IVec3s, Entry, Key> cache_;
