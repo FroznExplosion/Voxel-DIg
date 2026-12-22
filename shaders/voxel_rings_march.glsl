@@ -22,6 +22,8 @@ layout(r32f, set = 0, binding = 2) uniform restrict writeonly image2D out_depth;
 layout(rgba8, set = 0, binding = 3) uniform restrict writeonly image2D out_normal;
 layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_velocity;
 layout(set = 0, binding = 5, std430) restrict buffer Stats { uint stats[]; };
+// The sun's part, apart from out_color, while FLAG_SUN_SPLIT is set (voxel_shadow.glsl adds it).
+layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D out_sun;
 
 #define VOXEL_SET 1
 #include "voxel_layout.glslinc"
@@ -42,8 +44,10 @@ layout(push_constant, std430) uniform Params {
 	vec4 ground_color;   // ambient from below; w = ring boundary jitter (sectors, R17)
 	ivec2 size;
 	uint frame;
-	uint flags;          // bit 0: ring edge dither (R17)
+	uint flags;          // bit 0: ring edge dither (R17); bit 1: FLAG_SUN_SPLIT
 } pc;
+
+#define FLAG_SUN_SPLIT 2u  // the direct sun goes to out_sun, not into out_color
 
 #define DEBUG_SHADED 0
 #define DEBUG_STEPS 1
@@ -356,6 +360,8 @@ void main() {
 		hit = h.hit;
 
 		vec4 color = vec4(0.0);
+		bool split = (pc.flags & FLAG_SUN_SPLIT) != 0u;
+		vec3 sun_part = vec3(0.0);
 		float depth = 0.0;
 		vec4 normal_out = vec4(0.0);
 		vec2 motion = vec2(0.0);
@@ -380,7 +386,12 @@ void main() {
 			albedo = clamp(albedo * (1.0 + var), 0.0, 1.0);
 			float ndl = max(dot(n, normalize(pc.sun_dir.xyz)), 0.0);
 			vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, n.y * 0.5 + 0.5);
-			color = vec4(albedo * (pc.sun_color.rgb * ndl + ambient), 1.0);
+			vec3 sun = pc.sun_color.rgb * ndl;
+			if (split) {
+				sun_part = albedo * sun;
+				sun = vec3(0.0);
+			}
+			color = vec4(albedo * (sun + ambient), 1.0);
 			normal_out = vec4(n * 0.5 + 0.5, 1.0);
 			// Fog and haze (V4): Godot's own Environment fog, from its scene data and with its formula
 			// (scene_forward_clustered.glsl fog_process: exponential distance fog, height fog, sun
@@ -399,6 +410,7 @@ void main() {
 					fog_color += pc.sun_color.rgb * pow(max(dot(rd, normalize(pc.sun_dir.xyz)), 0.0), 8.0) * scene.data.fog_sun_scatter;
 				}
 				color.rgb = mix(color.rgb, fog_color, fog);
+				sun_part *= 1.0 - fog;
 			}
 			if (debug_view == DEBUG_NORMALS) {
 				color = vec4(n * 0.5 + 0.5, 1.0);
@@ -420,6 +432,9 @@ void main() {
 			}
 		}
 		imageStore(out_color, px, color);
+		if (split) {
+			imageStore(out_sun, px, vec4(sun_part, 0.0));
+		}
 		imageStore(out_depth, px, vec4(depth));
 		imageStore(out_normal, px, normal_out);
 		imageStore(out_velocity, px, vec4(motion, 0.0, 0.0));

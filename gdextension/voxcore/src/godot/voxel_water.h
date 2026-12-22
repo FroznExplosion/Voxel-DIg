@@ -148,6 +148,9 @@ public:
 	bool camera_in_sea() const { return camera_in_sea_.load(); }
 	// The water pass's clock (seconds, wraps each hour): splashes are stamped with it.
 	static float pass_time();
+	// TESTS ONLY: holds that clock at `seconds` (the sea stands still), so two pictures can be compared to
+	// the byte. Negative: it runs.
+	static void hold_clock(float seconds);
 	// Render thread: the splash list (gpu_layout.h, WATER_SPLASHES x 8 uints) when it changed since the
 	// last call; `active`: one is young enough to draw.
 	bool take_splashes(uint32_t out[vox::WATER_EXTRA_UINTS], bool &active);

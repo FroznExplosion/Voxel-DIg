@@ -39,6 +39,8 @@ struct Object {
 };
 layout(set = 0, binding = 5, std430) restrict readonly buffer Objects { Object objects[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Pool { uint pool[]; };
+// The sun's part, apart from out_color, while FLAG_SUN_SPLIT is set (as voxel_rings_march.glsl).
+layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D out_sun;
 
 layout(push_constant, std430) uniform Params {
 	ivec4 cam;           // w: object count
@@ -49,8 +51,10 @@ layout(push_constant, std430) uniform Params {
 	vec4 ground_color;   // ambient from below
 	ivec2 size;
 	uint frame;
-	uint flags;
+	uint flags;          // bit 1: FLAG_SUN_SPLIT
 } pc;
+
+#define FLAG_SUN_SPLIT 2u
 
 #define DEBUG_SHADED 0
 #define DEBUG_STEPS 1
@@ -241,7 +245,14 @@ void main() {
 		ndl *= day;
 		ambient *= 0.15 + 0.85 * day;
 	}
-	vec4 color = vec4(albedo * (pc.sun_color.rgb * ndl + ambient), 1.0);
+	bool split = (pc.flags & FLAG_SUN_SPLIT) != 0u;
+	vec3 sun = pc.sun_color.rgb * ndl;
+	vec3 sun_part = vec3(0.0);
+	if (split) {
+		sun_part = albedo * sun;
+		sun = vec3(0.0);
+	}
+	vec4 color = vec4(albedo * (sun + ambient), 1.0);
 	if (!planet && (scene.data.flags & 16u) != 0u) {  // SCENE_DATA_FLAGS_USE_FOG, as voxel_rings_march.glsl
 		float dist = length(rel);
 		float fog = 1.0 - exp(min(0.0, -dist * scene.data.fog_density));
@@ -254,6 +265,7 @@ void main() {
 			fog_color += pc.sun_color.rgb * pow(max(dot(rd, normalize(pc.sun_dir.xyz)), 0.0), 8.0) * scene.data.fog_sun_scatter;
 		}
 		color.rgb = mix(color.rgb, fog_color, fog);
+		sun_part *= 1.0 - fog;
 	}
 	int debug_view = int(pc.sky_color.w);
 	if (debug_view == DEBUG_NORMALS) {
@@ -271,6 +283,9 @@ void main() {
 		return;
 	}
 	imageStore(out_color, px, color);
+	if (split) {
+		imageStore(out_sun, px, vec4(sun_part, 0.0));
+	}
 	imageStore(out_depth, px, vec4(depth));
 	imageStore(out_normal, px, vec4(n * 0.5 + 0.5, 1.0));
 	imageStore(out_velocity, px, vec4(motion, 0.0, 0.0));

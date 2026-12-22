@@ -70,7 +70,7 @@ time does not change. A pixel with no sun part (facing away, sky, night) does no
 
 ## Steps (each measured and merged alone)
 
-1. **Split the sun out** with shadows off. The picture must not change (compare as `march_sweep.gd` does;
+1. **Done (Status.md, 2026-12-22).** **Split the sun out** with shadows off. The picture must not change (compare as `march_sweep.gd` does;
    FSR2 noise alone is 0.5-1.8%), nor the march's time beyond noise.
 2. **The pass for the flat world, terrain only.** Fly, spawn, valley and cave views at the scene's sun (45
    degrees) and a low one. Time it as its own timestamp.
