@@ -459,6 +459,15 @@ void GpuPacker::update_heights(const World &w, Region &rg, UploadBatch &out) {
 	}
 }
 
+void GpuPacker::fullness(double out[4]) const {
+	const bool gen = cap_.gen.first_ring > 0;
+	auto part = [](double n, uint32_t cap) { return cap > 0 ? n / double(cap) : 0.0; };
+	out[0] = part(refs_.high_water(), refs_.capacity());
+	out[1] = part(brick_top_, gen ? cap_.gen.bricks_base : cap_.bricks);
+	out[2] = part(leaves_.high_water(), leaves_.capacity());
+	out[3] = part(payload_.high_water(), payload_.capacity());
+}
+
 GpuPacker::Stats GpuPacker::stats() const {
 	Stats s;
 	s.bricks_live = bricks_live_;

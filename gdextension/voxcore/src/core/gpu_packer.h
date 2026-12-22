@@ -111,6 +111,9 @@ public:
 		uint64_t overflows = 0;           // bricks that did not fit (drawn magenta)
 	};
 	Stats stats() const;
+	// How full each pool is, 0..1: refs, brick slots, leaves, payload (what was ever handed out: what a
+	// pool must have room for).
+	void fullness(double out[4]) const;
 
 	// Drawn where a brick did not fit its pool, so a too-small pool is visible, never silent.
 	static constexpr Value OVERFLOW_VALUE = make_value(rgb565(255, 0, 255), 255);

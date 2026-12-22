@@ -209,4 +209,14 @@ inline void planet_noise_point(const double d[3], int32_t out[3]) {
 	}
 }
 
+// Where the cave noises are sampled for grid point (a, y, b) of chart F (level-0 cells, continuous), in
+// quarter voxels of the world: its direction times its radius, so a cave has one shape whichever area's
+// grid it is seen in. `d` is planet_dir(F, a, b).
+inline void planet_cave_point(const double d[3], double y, int32_t out[3]) {
+	const double r = (PLANET_R0_M / PLANET_VOXEL_M + y) * (1 << PLANET_NOISE_SHIFT);
+	for (int k = 0; k < 3; ++k) {
+		out[k] = int32_t(std::floor(d[k] * r + 0.5));
+	}
+}
+
 } // namespace vox

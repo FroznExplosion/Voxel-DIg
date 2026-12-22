@@ -57,7 +57,7 @@ shared uint s_sm0, s_sm1, s_snotsame, s_skind;
 // all threads: brick bounds and per-voxel noise read them. Noise k: tunnels 210, 211, chambers 200, 201.
 #define CAVE_CORNERS 300
 shared int s_cv[CAVE_CORNERS];
-const int CV_LOG2[4] = int[4](TG_TUNNEL_LOG2, TG_TUNNEL_LOG2, TG_CHAMBER_LOG2_A, TG_CHAMBER_LOG2_B);
+const int CV_LOG2[4] = int[4](TG_TUNNEL_LOG2 + TG_CAVE_SHIFT, TG_TUNNEL_LOG2 + TG_CAVE_SHIFT, TG_CHAMBER_LOG2_A + TG_CAVE_SHIFT, TG_CHAMBER_LOG2_B + TG_CAVE_SHIFT);
 const uint CV_SALT[4] = uint[4](210u, 211u, 200u, 201u);
 ivec3 g_cv_base[4];
 ivec3 g_cv_n[4];
@@ -80,7 +80,7 @@ int cv_at(int k, ivec3 p) {
 }
 
 // As tg_noise3_range over a brick, from the shared corners (the brick's own corner subset).
-ivec2 cv_range(int k, ivec3 lo, ivec3 hi, ivec3 c, int ext) {
+ivec2 cv_range(int k, ivec3 lo, ivec3 hi, ivec3 c, ivec3 ext) {
 	const int cl = CV_LOG2[k];
 	const ivec3 b0 = (lo >> cl) - g_cv_base[k];
 	const ivec3 bn = min(ivec3(4), (hi >> cl) + ivec3(2) - (lo >> cl));
@@ -108,9 +108,8 @@ ivec2 cv_range(int k, ivec3 lo, ivec3 hi, ivec3 c, int ext) {
 		}
 	}
 	const int64_t cell2 = int64_t(2) << cl;
-	const int64_t ex = int64_t(ext);
-	const int64_t b = int64_t(32) + (int64_t(3) * e0 * ex + cell2 - int64_t(1)) / cell2 + (int64_t(3) * e1 * ex + cell2 - int64_t(1)) / cell2 +
-			(int64_t(3) * e2 * ex + cell2 - int64_t(1)) / cell2;
+	const int64_t b = int64_t(32) + (int64_t(3) * e0 * int64_t(ext.x) + cell2 - int64_t(1)) / cell2 + (int64_t(3) * e1 * int64_t(ext.y) + cell2 - int64_t(1)) / cell2 +
+			(int64_t(3) * e2 * int64_t(ext.z) + cell2 - int64_t(1)) / cell2;
 	const int64_t vc = int64_t(cv_at(k, c));
 	return ivec2(int(max(int64_t(mn), vc - b)), int(min(int64_t(mx), vc + b)));
 }
@@ -121,14 +120,17 @@ uint cv_flags(int level, int bx, int by, int bz, int hmin, int hmax) {
 		return 0u;
 	}
 	const int s = 1 << level, hs = s >> 1;
-	const ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
-	const ivec3 hi = lo + ivec3(15 * s);
+	ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
+	ivec3 hi = lo + ivec3(15 * s);
 	const int dmin = hmin - hi.y, dmax = hmax - lo.y;
 	if (dmax < 0 || dmin > tg_cave_depth_max(level)) {
 		return 0u;
 	}
-	const ivec3 c = lo + ivec3(7 * s);
-	const int ext = 8 * s;
+	ivec3 c = lo + ivec3(7 * s);
+	ivec3 ext = ivec3(8 * s);
+#ifdef TG_PLANET
+	tg_cave_box(vec3(ivec3(bx, by, bz) * (16 * s)), float(16 * s), 4, lo, hi, c, ext);
+#endif
 	uint flags = 0u;
 	ivec2 r = cv_range(0, lo, hi, c, ext);
 	if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
@@ -147,11 +149,14 @@ uint cv_flags(int level, int bx, int by, int bz, int hmin, int hmax) {
 	return flags != 0u && level > 0 ? flags | 4u : flags;  // bit 2: the shallow limit (rings 1+)
 }
 
-// As tg_cave_at, from the shared corners.
+// As tg_cave_at, from the shared corners. (On the planet: rings 1+ only, every voxel at its own point.)
 bool cv_cave(uint flags, ivec3 p, int depth) {
 	if (tg_sea_sealed(p.y, depth) || (flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
 		return false;
 	}
+#ifdef TG_PLANET
+	p = tg_cave_point(vec3(p));
+#endif
 	if ((flags & 1u) != 0u) {
 		const int a = cv_at(0, p) - 32768;
 		if (a > -TG_TUNNEL_WIDTH && a < TG_TUNNEL_WIDTH) {
@@ -291,8 +296,12 @@ void brick_pass(const bool write) {
 	uint cflags = 0u;
 #if TG_CAVE_MAX_LEVEL > 0
 	if (level <= TG_CAVE_MAX_LEVEL) {
-		const ivec3 blo = ivec3(bx, by, bz) * (16 * s) + ivec3(s >> 1);
-		const ivec3 bhi = blo + ivec3(15 * s);
+		ivec3 blo = ivec3(bx, by, bz) * (16 * s) + ivec3(s >> 1);
+		ivec3 bhi = blo + ivec3(15 * s);
+#ifdef TG_PLANET
+		ivec3 bc, bext;
+		tg_cave_box(vec3(ivec3(bx, by, bz) * (16 * s)), float(16 * s), 4, blo, bhi, bc, bext);
+#endif
 		int off = 0;
 		for (int k = 0; k < 4; ++k) {
 			g_cv_base[k] = blo >> CV_LOG2[k];

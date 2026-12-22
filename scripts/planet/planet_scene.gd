@@ -39,6 +39,8 @@ const RINGS := 8
 ## does not switch back and forth; a var: the passes set 0 to switch right at a boundary).
 const AREAS_PER_SIDE := 5
 var switch_margin_m := 40.0
+## Shallow tunnels in ring 1 (25-50 m away), so cave entrances show from there. For the next rings built.
+var ring1_caves := true
 ## Further than this from the current area's centre, the next area's rings take over even if not ready
 ## (the old rebuild: the planet's map shows until they are).
 const AREA_HARD_M := 900.0
@@ -80,6 +82,9 @@ var pending_area := -1
 var _pending_settled := 0  ## frames the next chart's rings have been ready
 var _pending_ms := 0.0
 var _built_ready_ms := 0.0
+const RETIRE_FRAMES := 8
+var _retired: Array = []  ## [rings, frames left] (_retire)
+var _retire_tasks: Array[int] = []
 var _warm: VoxelRings  ## throwaway rings that make the hidden renderer create its pools at the start
 var _built_ms := 0.0  ## when the current rings were created
 var _last_cam := Vector3.ZERO
@@ -164,6 +169,7 @@ func _new_rings(q: Quaternion) -> VoxelRings:
 	var r := VoxelRings.new()
 	r.set_planet_chart(q)
 	r.set_gpu_from_ring(1)
+	r.ring1_caves = ring1_caves
 	r.create(RINGS, SEED, 0)
 	for e in edits:
 		r.edit_sphere(e[0], e[1], e[2], e[3])
@@ -205,9 +211,37 @@ func _build_rings(p: Vector3) -> void:
 	area = nearest_area(p.normalized())
 	chart = areas[area][1]
 	chart_centre = areas[area][0]
+	_retire(world)
 	world = _new_rings(chart)
 	renderer.set_rings(world)
 	_built_ms = Time.get_ticks_msec()
+
+
+## Rings no longer used are freed on a worker: it takes tens of ms (their voxels, and their threads'
+## last jobs waited for), a dropped frame if done here. A few frames later, once no renderer holds them
+## (the last to let go would free them, on the render thread).
+func _retire(r: VoxelRings) -> void:
+	if r != null:
+		_retired.append([r, RETIRE_FRAMES])
+
+
+func _free_retired() -> void:
+	for k in range(_retire_tasks.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_retire_tasks[k]):
+			WorkerThreadPool.wait_for_task_completion(_retire_tasks[k])
+			_retire_tasks.remove_at(k)
+	for k in range(_retired.size() - 1, -1, -1):
+		var box: Array = _retired[k]
+		box[1] -= 1
+		if box[1] <= 0:
+			_retired.remove_at(k)
+			_retire_tasks.append(WorkerThreadPool.add_task(box.clear, false, "free old rings"))
+
+
+func _exit_tree() -> void:
+	for t in _retire_tasks:
+		WorkerThreadPool.wait_for_task_completion(t)
+	_retire_tasks.clear()
 
 
 func _other_renderer() -> VoxelRenderer:
@@ -217,6 +251,7 @@ func _other_renderer() -> VoxelRenderer:
 func _drop_pending() -> void:
 	if pending != null:
 		_other_renderer().set_rings(null)
+		_retire(pending)
 		pending = null
 		pending_area = -1
 
@@ -254,6 +289,7 @@ func _check_area() -> void:
 		old.set_rings(null)
 		r.set_hidden(false)
 		renderer = r
+		_retire(world)
 		world = pending
 		print("[planet] area %s -> %s (built out of sight in %.0f ms)" % [areas[area][2], areas[best][2], _built_ready_ms])
 		area = best
@@ -279,11 +315,22 @@ func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
 		pending.edit_sphere(centre, radius, mode, value)
 
 
+## Metres from the centre to the ground under `p`, as it is now (caves, digs and builds): the floor under
+## it, or, inside solid ground, the top of the ground there. Without edits' reach: the generated ground.
+func ground_under(p: Vector3) -> float:
+	var d := p.normalized()
+	for from in [p, d * (planet.get_radius() + 700.0)]:
+		var hit: Dictionary = world.raycast(from, -d, 2000.0)
+		if not hit.is_empty() and hit.hit != hit.before:
+			return world.grid_to_world(Vector3(hit.hit) + Vector3(0.5, 1.0, 0.5)).length()
+	return planet.surface_radius(d)
+
+
 ## Walk (true) on the ground under the camera, or fly (false) from where the walker is.
 func set_walking(on: bool) -> void:
 	if on:
 		var d := camera.global_position.normalized()
-		walker.place(d * (planet.surface_radius(d) + 0.02))
+		walker.place(d * (ground_under(camera.global_position) + 0.02))
 		camera.move_enabled = false
 	else:
 		walker.active = false
@@ -412,6 +459,7 @@ func _process(delta: float) -> void:
 	if p_now.distance_to(_last_cam) > JUMP_REBUILD_M:
 		_build_rings(p_now)
 	_last_cam = p_now
+	_free_retired()
 	_check_area()
 	# Loading: a ring's window not full yet (just built after a jump). Not is_settled: moving, new
 	# sectors are always on the way, and the loading budgets would cost smooth frames.

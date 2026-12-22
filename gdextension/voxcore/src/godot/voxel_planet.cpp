@@ -67,7 +67,7 @@ float VoxelPlanet::create(int seed, int map_size) {
 				vox::planet_dir(f, a, b, d);
 				int32_t p[3];
 				vox::planet_noise_point(d, p);
-				const int32_t y = std::clamp(gen_.planet_height(p, level), -32768, 32767);
+				const int32_t y = std::clamp(gen_.planet_height(p, level), -H_MAX, H_MAX);
 				h[size_t(f) * S * S + size_t(j) * S + i] = int16_t(y);
 				local_hi = std::max(local_hi, y);
 			}
@@ -101,7 +101,7 @@ float VoxelPlanet::create(int seed, int map_size) {
 	}
 	map_.assign((texels + tiles + 1) / 2, 0u);
 	auto put = [&](size_t k, int16_t v) {
-		map_[k >> 1] |= uint32_t(uint16_t(v)) << (16 * (k & 1));
+		map_[k >> 1] |= uint32_t(encode(v, v >= vox::PLANET_SEA_Y)) << (16 * (k & 1));
 	};
 	for (size_t k = 0; k < texels; ++k) {
 		put(k, h[k]);
@@ -118,7 +118,7 @@ float VoxelPlanet::create(int seed, int map_size) {
 void VoxelPlanet::set16(size_t k, int16_t v) {
 	uint32_t &w = map_[k >> 1];
 	const uint32_t shift = 16 * (k & 1);
-	w = (w & ~(0xFFFFu << shift)) | (uint32_t(uint16_t(v)) << shift);
+	w = (w & ~(0xFFFFu << shift)) | (uint32_t(encode(v, ((w >> shift) & 0x8000u) != 0u)) << shift);
 	chunk_version_[(k >> 1) / CHUNK_UINTS] = version_;
 }
 
@@ -204,8 +204,8 @@ int VoxelPlanet::edit_sphere(Vector3 centre, float radius, int mode) {
 					out.insert(std::lower_bound(out.begin(), out.end(), add), add);
 				}
 				runs = std::move(out);
-				const float top = runs.empty() ? -32768.0f : runs.back().second;
-				const int16_t y = int16_t(std::clamp(std::lround(top), -32768L, 32767L));
+				const float top = runs.empty() ? -1.0e6f : runs.back().second;
+				const int16_t y = int16_t(std::clamp<long>(std::lround(top), -H_MAX, H_MAX));
 				if (y == get16(k)) {
 					continue;
 				}

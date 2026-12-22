@@ -51,7 +51,8 @@ public:
 	int cave_max_level() const { return cave_max_level_; }
 	// The planet (Docs/PlanetPlan.md sections 5, 12): columns are those of a chart's grid (core/planet.h:
 	// a face's grid turned to any orientation, by its quaternion), their heights planet_height at the
-	// column's direction; air past the grid's reach (|t| > T_MAX). No caves. Set before generating;
+	// column's direction; air past the grid's reach (|t| > T_MAX); the cave noises at the voxel's point
+	// in the world (section 16). Set before generating;
 	// the default is the flat world. set_planet_face(f): face f's chart (-1: the flat world).
 	void set_planet_chart(const float q[4]) {
 		planet_ = true;
@@ -113,6 +114,9 @@ private:
 	bool planet_ = false;
 	float chart_q_[4] = { 0, 0, 0, 1 };
 	PlanetFace chart_ = {};
+	bool blocks(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, struct CaveBlocks &out) const;
+	// The planet's cave noise bits of a brick (as fill_brick's `hit`): bit 0 tunnel, bit 1 chamber.
+	void planet_cave_hits(int level, int32_t bx, int32_t by, int32_t bz, const struct CaveBlocks &cv, uint8_t *hit) const;
 	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
 	// value_for on the planet near the surface (top: the surface layer; else dirt).
 	Value planet_value_for(int level, int32_t x, int32_t z, int32_t h, int32_t slope, bool top) const;
