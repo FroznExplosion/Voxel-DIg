@@ -367,6 +367,22 @@ void EditLog::compact(size_t n, const EditOp &delta) {
 	snap_ = std::make_shared<const EditList>(cur_);
 }
 
+EditLog EditLog::fork() const {
+	EditLog out;
+	if (base_ > 0) {
+		for (size_t i = base_; i < cur_.n_; ++i) {
+			out.append(cur_[i]);
+		}
+		return out;
+	}
+	out = *this;
+	if (cur_.n_ % EditList::CHUNK != 0) {
+		out.cur_.chunks_.back() = std::make_shared<EditList::Chunk>(*cur_.chunks_.back());
+		out.snap_ = std::make_shared<const EditList>(out.cur_);
+	}
+	return out;
+}
+
 std::vector<uint8_t> EditLog::save() const {
 	// From the first live op (the empty ones compaction leaves are not written).
 	const size_t first = base_;

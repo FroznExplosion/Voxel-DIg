@@ -17,9 +17,10 @@ extends Node3D
 ## builds, up to 2 km away (PlanetTool; Ctrl + wheel: size, to 20 m). T (Shift + T: back) jumps to the next place where the
 ## cube's faces meet (the 12 edges, then the 8 corners: where the cube's grid was most skewed). M shows
 ## beacons at the cube's 8 corners (pillars from the sea floor up, labels seen through the ground: the
-## corner's name, the sea's depth there and the distance to it). Edits are kept here in world metres
-## and played into every new set of rings (a jump, another area), mapped through that area's grid: the
-## same mapping on the same grid, the same voxels.
+## corner's name, the sea's depth there and the distance to it). Edits are kept per area
+## (VoxelPlanetEdits, section 19): new rings (a jump, another area) start with those within their grid's
+## reach, mapped through it (the same mapping on the same grid, the same voxels), or with the log the
+## area had when it was last left and what was made since.
 ##
 ## Pieces dug loose fall and settle, water flows and the sea has waves (Docs/PlanetPlan.md section 17):
 ## both are simulated in the current area's grid, where down is -y (VoxelPhysics, VoxelWater, one of each
@@ -106,9 +107,9 @@ var _retire_tasks: Array[int] = []
 var _warm: VoxelRings  ## throwaway rings that make the hidden renderer create its pools at the start
 var _built_ms := 0.0  ## when the current rings were created
 var _last_cam := Vector3.ZERO
-## In order: [centre: Vector3 (world metres), radius, mode, value] per edit, or VoxelMaskEdits (pieces
-## cut loose, pieces settled: voxel for voxel on the grid of the area they were made in).
-var edits: Array = []
+## Every edit, in order, by the area it lies in: spheres in world metres, and pieces cut loose and
+## settled (VoxelMaskEdits: voxel for voxel on the grid of the area they were made in).
+var edits := VoxelPlanetEdits.new()
 var walker: PlanetWalker
 var tool: PlanetTool
 var _hud: Label
@@ -151,7 +152,7 @@ func _ready() -> void:
 	_build_rings(camera.global_position)
 	# The hidden renderer's GPU pools (~300 MB) are created now, while loading, not on the first
 	# crossing (a stalled frame): rings it is given once, dropped when it has sized its pools.
-	_warm = _new_rings(chart)
+	_warm = _new_rings(area)
 	renderers[1].set_rings(_warm)
 
 	_make_seams()
@@ -184,20 +185,17 @@ func _ready() -> void:
 		add_child(pass_node)
 
 
-## New rings on chart `q`'s grid, every edit so far played in.
-func _new_rings(q: Quaternion) -> VoxelRings:
+## New rings on area `a`'s grid, to start with every edit so far within its reach: gathered on a thread,
+## they are built from a frame or more later (is_waiting_for_edits).
+func _new_rings(a: int) -> VoxelRings:
 	var r := VoxelRings.new()
-	r.set_planet_chart(q)
+	r.set_planet_chart(areas[a][1])
 	r.set_gpu_from_ring(1)
 	r.ring1_caves = ring1_caves
 	r.sim_sectors = SIM_SECTORS
 	r.islands_enabled = false  # what these edits cut loose fell when they were made
 	r.create(RINGS, SEED, 0)
-	for e in edits:
-		if e is VoxelMaskEdits:
-			r.play_mask_edits(e)
-		else:
-			r.edit_sphere(e[0], e[1], e[2], e[3])
+	edits.start_rings(a, r)
 	return r
 
 
@@ -228,7 +226,7 @@ func _sync_masks() -> void:
 	var e: VoxelMaskEdits = world.take_mask_edits()
 	if e == null:
 		return
-	edits.append(e)
+	edits.add_masks(e)
 	if pending != null:
 		pending.play_mask_edits(e)
 
@@ -246,6 +244,7 @@ func _make_areas() -> void:
 				var s2 := -1.0 + (2.0 * j + 1.0) / n
 				var d := planet.to_world(f, Vector3(t * 32768.0, 3600.0, s2 * 32768.0)).normalized()
 				areas.append([d, planet.chart_centred(d, face_u), "face %d (%d, %d)" % [f, i, j]])
+				edits.add_area(d, areas.back()[1])
 
 
 ## The area whose centre is nearest direction `d`.
@@ -268,13 +267,14 @@ func _build_rings(p: Vector3) -> void:
 	if world != null:
 		physics.write_bodies()  # falling pieces stay where they are
 		_sync_masks()
+		edits.keep(area, world)
 		_finish_import()
 		water.set_paused(true)
 		_import_from = [physics, water, world]
 	area = nearest_area(p.normalized())
 	chart = areas[area][1]
 	chart_centre = areas[area][0]
-	world = _new_rings(chart)
+	world = _new_rings(area)
 	physics = _new_physics(world)
 	water = _new_water(world)
 	_put_in_play()
@@ -352,6 +352,7 @@ func _drop_pending() -> void:
 	if pending != null:
 		_other_renderer().set_rings(null)
 		_other_renderer().set_water(null)
+		edits.keep(pending_area, pending)
 		_retire(pending_physics, pending_water, pending)
 		pending = null
 		pending_physics = null
@@ -381,7 +382,7 @@ func _check_area() -> void:
 		_drop_pending()
 		_warm = null
 		pending_area = best
-		pending = _new_rings(areas[best][1])
+		pending = _new_rings(best)
 		pending.gpu_sectors_per_frame = GPU_SECTORS_PLAY
 		pending.gpu_gen_ms = GPU_GEN_MS_PLAY
 		pending_physics = _new_physics(pending)
@@ -403,6 +404,7 @@ func _check_area() -> void:
 		_sync_masks()
 		pending_physics.take_bodies_from(physics)
 		_sync_masks()  # specks it wrote back
+		edits.keep(area, world)
 		r.set_physics(pending_physics)
 		r.set_hidden(false)
 		renderer = r
@@ -447,7 +449,7 @@ func _handed_over() -> bool:
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
 func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
 	_sync_masks()  # those before it first
-	edits.append([centre, radius, mode, value])
+	edits.add_sphere(centre, radius, mode, value)
 	planet.edit_sphere(centre, radius, mode)  # the map drawn past the rings
 	world.edit_sphere(centre, radius, mode, value)
 	if pending != null:

@@ -29,7 +29,8 @@ enum class EditShape : uint8_t {
 using EditMask = std::vector<uint64_t>;
 
 // A compacted stretch of the log (B4): per level-0 brick (16^3) whose voxels differ from the
-// generator, which voxels and their values. The GPU gets `gpu` as is (gen_common.glslinc
+// generator, which voxels and their values (and, near the surface, the air that was carved where the
+// generator has air too: a coarser ring may have ground there). The GPU gets `gpu` as is (gen_common.glslinc
 // eop_delta), so the layout is uints, offsets relative to its start:
 //   [0] n bricks, [1..3] solid lo, [4..6] solid hi (level-0 voxels: where it places solid voxels,
 //   for the heights pyramid; lo > hi when none), [7] 0,
@@ -157,6 +158,9 @@ public:
 	// Delta: the world those ops made), the rest with empty ops (B4). Snapshots taken before keep
 	// the old ops. Indices do not move.
 	void compact(size_t n, const EditOp &delta);
+	// A log of the same live ops (from base() on, so it starts at 0) that can be appended to whatever
+	// becomes of this one: they share no storage still being written.
+	EditLog fork() const;
 	// The first op that is not an empty one left by compact (the Delta's index), 0 before any.
 	size_t base() const { return base_; }
 	// Serialised form (save files): a small header and the ops, little-endian.

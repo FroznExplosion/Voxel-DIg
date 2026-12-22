@@ -156,7 +156,7 @@ bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t ma
 	};
 	std::vector<Kept> kept;
 	std::unordered_map<uint64_t, TerrainGen::BrickColumn> cols;
-	Value g[BRICK_VOXELS], f[BRICK_VOXELS];
+	Value g[BRICK_VOXELS], f[BRICK_VOXELS], c[BRICK_VOXELS];
 	std::vector<uint32_t> which;
 	int32_t solid_lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, solid_hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
 	int32_t all_lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, all_hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
@@ -188,13 +188,22 @@ bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t ma
 			which.pop_back();
 		}
 		apply_ops_brick(ops, which, 0, origin, f);
+		// Air that was carved is kept too near the surface, though it was air: the coarser rings' ground
+		// (fewer octaves, larger voxels) stands over the 5 cm ground in places, and without this a film
+		// of it stayed over every hole. Found by the same ops on a brick of solid: what ends as air.
+		constexpr int32_t OVER_GROUND = 256;
+		const bool carved_air = origin[1] <= it->second.hmax + OVER_GROUND && std::find(g, g + BRICK_VOXELS, Value(0)) != g + BRICK_VOXELS;
+		if (carved_air) {
+			std::fill(c, c + BRICK_VOXELS, ~Value(0));
+			apply_ops_brick(ops, which, 0, origin, c);
+		}
 		Kept kb;
 		kb.key = k;
 		kb.words.assign(BRICK_VOXELS / 32, 0u);
 		uint32_t diff = 0;
 		bool same = true, carve_only = true, solid = false;
 		for (int i = 0; i < BRICK_VOXELS; ++i) {
-			if (f[i] != g[i]) {
+			if (f[i] != g[i] || (carved_air && f[i] == 0 && c[i] == 0)) {
 				kb.words[i >> 5] |= 1u << (i & 31);
 				diff++;
 				carve_only = carve_only && f[i] == 0;

@@ -70,6 +70,9 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("take_mask_edits"), &VoxelRings::take_mask_edits);
 	ClassDB::bind_method(D_METHOD("play_mask_edits", "edits"), &VoxelRings::play_mask_edits);
 	ClassDB::bind_method(D_METHOD("are_islands_idle"), &VoxelRings::are_islands_idle);
+	ClassDB::bind_method(D_METHOD("is_waiting_for_edits"), &VoxelRings::is_waiting_for_edits);
+	ClassDB::bind_method(D_METHOD("has_all_edits"), &VoxelRings::has_all_edits);
+	ClassDB::bind_method(D_METHOD("get_start_stats"), &VoxelRings::get_start_stats);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sim_sectors"), "set_sim_sectors", "get_sim_sectors");
 	ClassDB::bind_method(D_METHOD("get_sim_stats"), &VoxelRings::get_sim_stats);
 	ClassDB::bind_method(D_METHOD("debug_sim_mismatch", "sector"), &VoxelRings::debug_sim_mismatch);
@@ -81,6 +84,10 @@ void VoxelRings::_bind_methods() {
 }
 
 void VoxelRings::create(int rings, int seed, int threads) {
+	stop_start();
+	all_edits_ = true;
+	ops_at_start_ = 0;
+	first_delta_ = false;
 	seed_ = seed;
 	if (threads <= 0) {
 		// Leave room for the main and render threads (and the shared CPU/GPU power budget).
@@ -505,6 +512,9 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	if (!set_) {
 		return 0;
 	}
+	if (start_ && !land_start()) {
+		return 0;  // its edits are still being gathered: nothing is built without them
+	}
 	const auto t0 = std::chrono::steady_clock::now();
 	double cam_g[3];
 	to_grid(camera, cam_g);
@@ -575,7 +585,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 }
 
 void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
-	if (!cap_.gen.first_ring) {
+	if (!cap_.gen.first_ring || first_delta_) {
 		return;
 	}
 	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
@@ -634,20 +644,32 @@ void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
 void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 	const bool gpu = cap_.gen.first_ring != 0;
 	if (gpu) {
-		// A Delta the GPU does not have (a loaded log starts with one): all of it now, before any op.
+		// A Delta the GPU does not have (a loaded log starts with one): before any op or sector, a few
+		// MB a frame.
 		const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
 		const size_t b = set_->edits().base();
 		if (ops && b < ops->size() && (*ops)[b].shape == vox::EditShape::Delta && (*ops)[b].delta != delta_on_gpu_ &&
 				b == gpu_base_ && (*ops)[b].delta->gpu.size() <= vox::GEN_DELTA_UINTS) {
 			const auto &d = (*ops)[b].delta;
+			if (!first_delta_) {
+				first_delta_ = true;
+				delta_sent_ = 0;
+			}
+			const size_t now = std::min(d->gpu.size() - delta_sent_, DELTA_BYTES_PER_FRAME / 4);
 			vox::UploadRange r;
 			r.buffer = vox::BUF_GEN_MASKS;
-			r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_MASK_UINTS + size_t(delta_half_) * vox::GEN_DELTA_UINTS) * 4);
-			r.bytes.resize(d->gpu.size() * 4);
-			std::memcpy(r.bytes.data(), d->gpu.data(), r.bytes.size());
+			r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_MASK_UINTS + size_t(delta_half_) * vox::GEN_DELTA_UINTS + delta_sent_) * 4);
+			r.bytes.resize(now * 4);
+			std::memcpy(r.bytes.data(), d->gpu.data() + delta_sent_, r.bytes.size());
 			batch.total_bytes += r.bytes.size();
 			batch.ranges.push_back(std::move(r));
+			delta_sent_ += now;
+			if (delta_sent_ < d->gpu.size()) {
+				return;
+			}
 			delta_on_gpu_ = d;
+			delta_sent_ = 0;
+			first_delta_ = false;
 		}
 	}
 	if (!set_->compacting()) {
@@ -702,7 +724,7 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 
 void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
 	last_gpu_sectors_ = 0;
-	if (!cap_.gen.first_ring || set_->gpu_jobs_queued() == 0) {
+	if (!cap_.gen.first_ring || first_delta_ || set_->gpu_jobs_queued() == 0) {
 		return;
 	}
 	size_t budget = size_t(std::max(1, gpu_sectors_per_frame_));
@@ -907,16 +929,23 @@ float VoxelRings::edit_sphere(Vector3 centre, float radius, int mode, int value)
 		return 0.0f;
 	}
 	vox::EditOp op;
-	op.shape = vox::EditShape::Sphere;
-	op.mode = vox::EditMode(mode);
-	op.value = vox::Value(value);
-	const double vs = vox::VOXEL_SIZE_M;
-	double g[3];
-	to_grid(centre, g);
-	op.a[0] = int32_t(std::lround(g[0]));
-	op.a[1] = int32_t(std::lround(g[1]));
-	op.a[2] = int32_t(std::lround(g[2]));
-	op.r = std::max(1, int32_t(std::lround(double(radius) / vs)));
+	if (planet_) {
+		const double c[3] = { double(centre.x), double(centre.y), double(centre.z) };
+		if (start_ || !vox::planet_sphere_op(chart_, c, double(radius), vox::EditMode(mode), vox::Value(value), op)) {
+			return 0.0f;  // it comes with the edits it starts with, or is past this grid's reach
+		}
+	} else {
+		op.shape = vox::EditShape::Sphere;
+		op.mode = vox::EditMode(mode);
+		op.value = vox::Value(value);
+		const double vs = vox::VOXEL_SIZE_M;
+		double g[3];
+		to_grid(centre, g);
+		op.a[0] = int32_t(std::lround(g[0]));
+		op.a[1] = int32_t(std::lround(g[1]));
+		op.a[2] = int32_t(std::lround(g[2]));
+		op.r = std::max(1, int32_t(std::lround(double(radius) / vs)));
+	}
 	const double ms = set_->add_edit(op);
 	after_edit(op);
 	return float(ms);
@@ -975,7 +1004,7 @@ void VoxelRings::run_detach() {
 }
 
 bool VoxelRings::add_ops_raw(const std::vector<vox::EditOp> &ops) {
-	if (!set_) {
+	if (!set_ || start_) {
 		return false;
 	}
 	uint64_t words = 0;
@@ -1006,6 +1035,7 @@ Array VoxelRings::take_detached() {
 
 void VoxelMaskEdits::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_count"), &VoxelMaskEdits::get_count);
+	ClassDB::bind_static_method("VoxelMaskEdits", D_METHOD("debug_box", "chart", "lo", "size", "mode", "value"), &VoxelMaskEdits::debug_box);
 }
 
 void VoxelRings::set_mask_journal(bool on) {
@@ -1030,7 +1060,7 @@ Ref<VoxelMaskEdits> VoxelRings::take_mask_edits() {
 }
 
 int VoxelRings::play_mask_edits(const Ref<VoxelMaskEdits> &e) {
-	if (!set_ || e.is_null()) {
+	if (!set_ || start_ || e.is_null()) {
 		return 0;
 	}
 	const bool same = std::memcmp(e->chart, chart_q_, sizeof(chart_q_)) == 0;
@@ -1044,12 +1074,185 @@ int VoxelRings::play_mask_edits(const Ref<VoxelMaskEdits> &e) {
 		const vox::EditOp &o = same ? op : moved;
 		if (set_->edits().mask_words() + o.mask->size() > vox::GEN_MASK_UINTS / 2) {
 			ERR_PRINT_ONCE("VoxelRings: no room for more cut pieces in the edit log; some are not played in");
+			all_edits_ = false;
 			break;
 		}
 		set_->add_edit(o, 0.0);
 		n++;
 	}
 	return n;
+}
+
+void VoxelRings::start_log(const Ref<VoxelPlanetEdits> &store, int area, const vox::EditLog &from, size_t seen) {
+	if (!set_ || !planet_ || store.is_null()) {
+		return;
+	}
+	stop_start();
+	start_ = std::make_unique<LogStart>();
+	LogStart *s = start_.get();
+	s->store = store;
+	s->area = area;
+	s->from = from;
+	store->edits.within(size_t(area), seen, s->edits);
+	s->seen = store->edits.size();
+	s->gen = set_->generator();
+	std::memcpy(s->chart, chart_q_, sizeof(chart_q_));
+	s->thread = std::thread([s]() {
+		const auto t0 = std::chrono::steady_clock::now();
+		s->log = s->from.fork();
+		s->whole = vox::planet_play(s->edits, s->gen, s->chart, s->log, &s->cancel);
+		s->ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		s->done.store(true);
+	});
+}
+
+void VoxelRings::stop_start() {
+	if (start_) {
+		start_->cancel.store(true);
+		start_->thread.join();
+		start_.reset();
+	}
+}
+
+bool VoxelRings::land_start() {
+	LogStart *s = start_.get();
+	if (!s->done.load()) {
+		return false;
+	}
+	const auto t0 = std::chrono::steady_clock::now();
+	if (s->thread.joinable()) {
+		s->thread.join();
+	}
+	// Those made meanwhile: a frame's or a few seconds' worth.
+	s->store->edits.within(size_t(s->area), s->seen, s->edits);
+	s->whole = vox::planet_play(s->edits, s->gen, s->chart, s->log, nullptr) && s->whole;
+	all_edits_ = s->whole;
+	if (!all_edits_) {
+		WARN_PRINT("VoxelRings: more edits here than a log can hold; some cut pieces are missing");
+	}
+	set_->set_edits(std::move(s->log));
+	ops_at_start_ = set_->edits().size();
+	gpu_base_ = set_->edits().base();
+	ops_uploaded_ = gpu_base_;
+	start_ms_ = s->ms;
+	start_.reset();
+	start_land_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	return true;
+}
+
+Dictionary VoxelRings::get_start_stats() const {
+	Dictionary d;
+	d["waiting"] = start_ != nullptr;
+	d["all"] = has_all_edits();
+	d["ops"] = int64_t(ops_at_start_);
+	d["thread_ms"] = start_ms_;
+	d["land_ms"] = start_land_ms_;
+	return d;
+}
+
+void VoxelPlanetEdits::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("add_area", "dir", "chart"), &VoxelPlanetEdits::add_area);
+	ClassDB::bind_method(D_METHOD("add_sphere", "centre", "radius", "mode", "value"), &VoxelPlanetEdits::add_sphere);
+	ClassDB::bind_method(D_METHOD("add_masks", "edits"), &VoxelPlanetEdits::add_masks);
+	ClassDB::bind_method(D_METHOD("get_count"), &VoxelPlanetEdits::get_count);
+	ClassDB::bind_method(D_METHOD("get_mask_count"), &VoxelPlanetEdits::get_mask_count);
+	ClassDB::bind_method(D_METHOD("get_count_within", "area"), &VoxelPlanetEdits::get_count_within);
+	ClassDB::bind_method(D_METHOD("get_kept_count"), &VoxelPlanetEdits::get_kept_count);
+	ClassDB::bind_method(D_METHOD("start_rings", "area", "rings"), &VoxelPlanetEdits::start_rings);
+	ClassDB::bind_method(D_METHOD("keep", "area", "rings"), &VoxelPlanetEdits::keep);
+}
+
+int VoxelPlanetEdits::add_area(Vector3 dir, const Quaternion &chart) {
+	const Vector3 n = dir.normalized();
+	const double d[3] = { double(n.x), double(n.y), double(n.z) };
+	const float q[4] = { float(chart.x), float(chart.y), float(chart.z), float(chart.w) };
+	edits.add_area(d, q);
+	return int(edits.area_count()) - 1;
+}
+
+void VoxelPlanetEdits::add_sphere(Vector3 centre, float radius, int mode, int value) {
+	if (mode < 0 || mode > 2) {
+		return;
+	}
+	const double c[3] = { double(centre.x), double(centre.y), double(centre.z) };
+	edits.add_sphere(c, double(radius), vox::EditMode(mode), vox::Value(value));
+}
+
+void VoxelPlanetEdits::add_masks(const Ref<VoxelMaskEdits> &e) {
+	if (e.is_null()) {
+		return;
+	}
+	for (const vox::EditOp &op : e->ops) {
+		edits.add_mask(op, e->chart);
+		masks_++;
+	}
+}
+
+int VoxelPlanetEdits::get_count_within(int area) const {
+	std::vector<const vox::PlanetEdit *> list;
+	edits.within(size_t(std::max(0, area)), 0, list);
+	return int(list.size());
+}
+
+void VoxelPlanetEdits::start_rings(int area, const Ref<VoxelRings> &rings) {
+	if (rings.is_null() || area < 0 || size_t(area) >= edits.area_count()) {
+		ERR_PRINT("VoxelPlanetEdits: no such area");
+		return;
+	}
+	const auto it = kept_.find(area);
+	if (it != kept_.end()) {
+		it->second.used = ++clock_;
+		rings->start_log(this, area, it->second.log, it->second.seen);
+	} else {
+		rings->start_log(this, area, vox::EditLog(), 0);
+	}
+}
+
+void VoxelPlanetEdits::keep(int area, const Ref<VoxelRings> &rings) {
+	if (rings.is_null() || rings->ring_set() == nullptr || !rings->has_all_edits() || area < 0 || size_t(area) >= edits.area_count() ||
+			std::memcmp(rings->planet_chart_q(), edits.area_chart(size_t(area)), 4 * sizeof(float)) != 0) {
+		return;
+	}
+	Kept &k = kept_[area];
+	k.log = rings->ring_set()->edits();
+	k.seen = edits.size();
+	k.used = ++clock_;
+	if (kept_.size() > KEPT_LOGS) {
+		auto old = kept_.begin();
+		for (auto it = kept_.begin(); it != kept_.end(); ++it) {
+			if (it->second.used < old->second.used) {
+				old = it;
+			}
+		}
+		kept_.erase(old);
+	}
+}
+
+// PROBES: a box given as cells of `chart`'s grid, as a Mask op (as a cut or settled piece makes).
+Ref<VoxelMaskEdits> VoxelMaskEdits::debug_box(const Quaternion &q, Vector3i lo, Vector3i size, int mode, int value) {
+	Ref<VoxelMaskEdits> e;
+	e.instantiate();
+	e->chart[0] = float(q.x);
+	e->chart[1] = float(q.y);
+	e->chart[2] = float(q.z);
+	e->chart[3] = float(q.w);
+	vox::EditOp op;
+	op.shape = vox::EditShape::Mask;
+	op.mode = vox::EditMode(mode);
+	op.value = vox::Value(value);
+	for (int k = 0; k < 3; ++k) {
+		op.a[k] = lo[k];
+		op.b[k] = lo[k] + std::max(1, int(size[k]));
+	}
+	const uint32_t wpr = op.mask_words_per_row();
+	const uint32_t last = uint32_t(op.b[0] - op.a[0]) & 63u;
+	auto m = std::make_shared<vox::EditMask>(size_t(wpr) * size_t(op.b[1] - op.a[1]) * size_t(op.b[2] - op.a[2]), ~uint64_t(0));
+	for (size_t i = wpr - 1; last != 0 && i < m->size(); i += wpr) {
+		(*m)[i] = (uint64_t(1) << last) - 1;
+	}
+	op.mask = m;
+	e->ops.push_back(std::move(op));
+	return e;
 }
 
 bool VoxelRings::are_islands_idle() const {
@@ -1210,6 +1413,9 @@ bool VoxelRings::is_settled() const {
 	if (!set_) {
 		return false;
 	}
+	if (start_ || first_delta_) {
+		return false;
+	}
 	const vox::RingSet::Stats s = set_->stats();
 	uint64_t dirty = 0;
 	for (int r = 0; r < s.rings; ++r) {
@@ -1286,6 +1492,7 @@ int VoxelRings::debug_sim_mismatch(Vector3i sector) const {
 }
 
 VoxelRings::~VoxelRings() {
+	stop_start();
 	set_.reset();  // its workers may read the region
 	sim_.reset();
 }
