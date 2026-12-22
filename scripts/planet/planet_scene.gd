@@ -356,6 +356,7 @@ func _drop_pending() -> void:
 	if pending != null:
 		_other_renderer().set_rings(null)
 		_other_renderer().set_water(null)
+		_other_renderer().set_physics_ahead(null)
 		edits.keep(pending_area, pending)
 		_retire(pending_physics, pending_water, pending)
 		pending = null
@@ -398,6 +399,7 @@ func _check_area() -> void:
 		_pending_ms = Time.get_ticks_msec()
 		_other_renderer().set_rings(pending)
 		_other_renderer().set_water(pending_water)
+		_other_renderer().set_physics_ahead(physics)  # the pieces it will draw after the switch
 	if _pending_settled >= PENDING_SETTLED_FRAMES and _handed_over():
 		var old := renderer
 		var r := _other_renderer()

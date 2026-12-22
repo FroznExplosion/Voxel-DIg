@@ -232,7 +232,7 @@ constexpr uint32_t GEN_PIECE_UINTS = 1u << 22;  // 16 MB
 //   then two halves of GEN_DELTA_UINTS each for the log's compacted head (B4). A new one is uploaded into the
 //   half not in use, then the ops switch to it. Its op's head is 1 + GEN_PIECE_UINTS + half * GEN_DELTA_UINTS.
 constexpr uint32_t GEN_DELTA_UINTS = 1u << 23;  // 32 MB a half
-// The objects pass's pool of loose pieces' grids (BodyGrid::gpu_uints each).
+// The objects pass's pool of loose pieces' grids (core/body_grid.h, gpu_uints each).
 constexpr uint32_t OBJECT_POOL_UINTS = 4u << 20;  // 16 MB
 
 struct GenLayout {

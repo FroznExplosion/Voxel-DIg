@@ -4,15 +4,13 @@
 // The objects pass (Docs/IslandPlan.md step 4; SystemDesign.md 9): voxel bodies (pieces cut loose,
 // core/bodies) drawn over the ring march's output, before the composite. Each body is a grid of
 // level-0 (5 cm) voxels at a rigid pose. Per pixel: every object's box is ray-tested in object space,
-// then a DDA walks its grid; the nearest hit nearer than what the march wrote (reverse Z: greater is
+// then a DDA walks its grid, empty bricks in one step; the nearest hit nearer than what the march wrote (reverse Z: greater is
 // nearer) replaces colour, depth, normal and velocity. Shading, fog and debug views as in
 // voxel_rings_march.glsl.
 //
 // Buffers (VoxelRenderer::run_objects, layout documented there too):
 //   objects[]: one Object per body (below);
-//   pool[]: uints. Per object, from its offsets: bits (each 64-bit row word as two uints, low first;
-//           row (y, z) at (z * dims.y + y) * words_per_row), then a prefix per row (set bits in all
-//           rows before it), then values in bit order (z, then y, then x). As core/bodies BodyGrid.
+//   pool[]: uints, the bodies' grids (object_grid.glslinc; core/body_grid.h).
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -31,14 +29,15 @@ layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_veloc
 struct Object {
 	vec4 rot[3];       // rows of the object-to-world matrix; w: the grid corner relative to the camera (m)
 	vec4 prev_rot[3];  // the same last frame; w: last frame's corner relative to THIS frame's camera (m)
-	uvec4 dims;        // voxels x, y, z; w: 64-bit words per row
-	uvec4 offs;        // pool offsets of bits, prefix, values; w: its id
+	uvec4 dims;        // voxels x, y, z; w: the grid's shift, 4 bits each
+	uvec4 offs;        // pool offsets of the grid's directory and its data; w: its id
 	vec4 inv[3];       // rows of the inverse of rot (on the planet rot is the grid's own slightly stretched
 	                   // frame there, times the rotation; in the flat world inv is just its transpose)
 	vec4 up;           // away from the ground here; w: 1 on the planet (lit by its sun, hazed later)
 };
 layout(set = 0, binding = 5, std430) restrict readonly buffer Objects { Object objects[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Pool { uint pool[]; };
+#include "object_grid.glslinc"
 // The sun's part, apart from out_color, while FLAG_SUN_SPLIT is set (as voxel_rings_march.glsl).
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D out_sun;
 
@@ -93,31 +92,6 @@ float material_variation(uint mat) {
 	return 0.04;
 }
 
-bool voxel_set(Object ob, ivec3 c, out uint row, out uint word) {
-	row = uint(c.z) * ob.dims.y + uint(c.y);
-	word = row * ob.dims.w + (uint(c.x) >> 6u);
-	uint w = pool[ob.offs.x + word * 2u + ((uint(c.x) >> 5u) & 1u)];
-	return ((w >> (uint(c.x) & 31u)) & 1u) != 0u;
-}
-
-uint voxel_value(Object ob, ivec3 c, uint row) {
-	uint n = pool[ob.offs.y + row];
-	uint first = row * ob.dims.w;
-	uint last = first + (uint(c.x) >> 6u);
-	for (uint k = first; k < last; ++k) {
-		n += bitCount(pool[ob.offs.x + k * 2u]) + bitCount(pool[ob.offs.x + k * 2u + 1u]);
-	}
-	uint lo = pool[ob.offs.x + last * 2u];
-	uint hi = pool[ob.offs.x + last * 2u + 1u];
-	uint b = uint(c.x) & 63u;
-	if (b >= 32u) {
-		n += bitCount(lo) + bitCount(hi & ((1u << (b - 32u)) - 1u));
-	} else {
-		n += bitCount(lo & ((1u << b) - 1u));
-	}
-	return pool[ob.offs.z + n];
-}
-
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	if (px.x >= pc.size.x || px.y >= pc.size.y) {
@@ -151,59 +125,19 @@ void main() {
 		// Object space, in voxels: inverse (p - corner) / vs. t stays in voxel lengths of the world.
 		vec3 ol = ((ro - corner) * inv_t) / vs;
 		vec3 dl = rd * inv_t;
-		vec3 dims = vec3(ob.dims.xyz);
-		vec3 inv = 1.0 / dl;
-		vec3 t0 = (vec3(0.0) - ol) * inv;
-		vec3 t1 = (dims - ol) * inv;
-		vec3 tmin3 = min(t0, t1);
-		vec3 tmax3 = max(t0, t1);
-		float tn = max(max(tmin3.x, tmin3.y), max(tmin3.z, 0.0));
-		float tf = min(min(tmax3.x, tmax3.y), tmax3.z);
-		if (tn >= tf || tn * vs >= best_t) {
-			continue;
-		}
-		// DDA from the entry point (t in voxels along the unit direction).
-		vec3 p = ol + dl * (tn + 1e-4);
-		ivec3 c = clamp(ivec3(floor(p)), ivec3(0), ivec3(ob.dims.xyz) - 1);
-		ivec3 st = ivec3(sign(dl));
-		vec3 tdelta = abs(inv);
-		vec3 tnext = ((vec3(c) + max(vec3(st), vec3(0.0))) - ol) * inv;
-		int axis = tmin3.x >= tmin3.y && tmin3.x >= tmin3.z ? 0 : (tmin3.y >= tmin3.z ? 1 : 2);
-		float t = tn;
-		int limit = int(ob.dims.x + ob.dims.y + ob.dims.z) + 3;
-		for (int s = 0; s < limit; ++s) {
-			if (t * vs >= best_t) {
-				break;
-			}
-			uint row, word;
-			if (voxel_set(ob, c, row, word)) {
-				best_t = t * vs;
-				best = i;
-				best_cell = c;
-				best_axis = axis;
-				best_value = voxel_value(ob, c, row);
-				best_dl = dl;
-				break;
-			}
-			if (tnext.x < tnext.y && tnext.x < tnext.z) {
-				axis = 0;
-				t = tnext.x;
-				tnext.x += tdelta.x;
-				c.x += st.x;
-			} else if (tnext.y < tnext.z) {
-				axis = 1;
-				t = tnext.y;
-				tnext.y += tdelta.y;
-				c.y += st.y;
-			} else {
-				axis = 2;
-				t = tnext.z;
-				tnext.z += tdelta.z;
-				c.z += st.z;
-			}
-			if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(ob.dims.xyz)))) {
-				break;
-			}
+		const uint sh = ob.dims.w;
+		const ObjectGrid g = ObjectGrid(ivec3(ob.dims.xyz), ivec3(sh & 15u, (sh >> 4u) & 15u, (sh >> 8u) & 15u), ob.offs.x, ob.offs.y);
+		float t;
+		ivec3 cell;
+		int axis, steps;
+		uint value;
+		if (object_walk(g, ol, dl, best_t / vs, t, cell, axis, value, steps)) {
+			best_t = t * vs;
+			best = i;
+			best_cell = cell;
+			best_axis = axis;
+			best_value = value;
+			best_dl = dl;
 		}
 	}
 	if (best < 0) {

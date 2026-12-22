@@ -58,6 +58,11 @@ public:
 	// Voxel bodies to draw (Docs/IslandPlan.md step 4): each frame the render thread takes
 	// physics.objects_snapshot(), uploads a body's grid once (by id) and frees it when the id is gone.
 	void set_physics(const Ref<VoxelPhysics> &p);
+	// Another physics whose bodies this renderer will soon draw (the planet's area switch): their grids are
+	// sent now, so none is missing when they come. Gone with the next set_physics.
+	void set_physics_ahead(const Ref<VoxelPhysics> &p);
+	// The most of the loose pieces' voxels sent to the GPU in a frame (4 MB; probes make it small).
+	void set_object_bytes_per_frame(int64_t bytes) { object_bytes_per_frame_ = uint64_t(std::max<int64_t>(bytes, 4)); }
 	Ref<VoxelPhysics> get_physics() const;
 	// Water (Docs/WaterPlan.md step 2): each frame the render thread takes its packed tile uploads and,
 	// when a tile near the camera holds water, draws it over the march (shaders/voxel_water.glsl).
@@ -149,14 +154,23 @@ private:
 	std::map<uint32_t, MarchVariant> variants_;
 	const MarchVariant *variant(uint32_t flags, int debug_view, bool stats);
 	RID comp_shader_, comp_pipeline_;
-	// The objects pass: an Object row per body (128 bytes) and a pool of uints holding the grids
-	// (bits as uint pairs, a prefix per row, values), first-fit ranges by body id.
+	// The objects pass: an Object row per body and a pool of uints holding the grids (core/body_grid.h: dir,
+	// then the bricks), first-fit ranges by grid id.
 	Ref<VoxelPhysics> physics_;
 	RID objects_shader_, objects_pipeline_, objects_buf_, pool_buf_;
 	struct PoolRange {
 		uint32_t off = 0, len = 0;
 	};
-	std::unordered_map<uint32_t, PoolRange> obj_ranges_;
+	struct GridOnGpu {
+		PoolRange range;
+		uint32_t sent = 0;  // uints of it there; drawn once that is all
+		std::weak_ptr<const vox::BodyGrid> grid;
+	};
+	std::unordered_map<uint32_t, GridOnGpu> obj_grids_;
+	Ref<VoxelPhysics> physics_ahead_;
+	std::atomic<uint64_t> object_bytes_per_frame_{ 4u << 20 };
+	void send_grids();
+	bool send_grid(const std::shared_ptr<const vox::BodyGrid> &g, uint64_t &left);
 	std::vector<PoolRange> pool_free_;
 	std::vector<vox::ObjectView> obj_views_;
 	uint32_t objects_drawn_ = 0, objects_skipped_ = 0, pool_used_ = 0;

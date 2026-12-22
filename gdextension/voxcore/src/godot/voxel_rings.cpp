@@ -1361,6 +1361,9 @@ Dictionary VoxelRings::get_island_stats() const {
 	d["refused_room"] = int64_t(f.room_total);
 	d["refused_room_never"] = int64_t(f.room_never_total);
 	d["refused_room_waiting"] = f.room_waiting;
+	d["refused_pool"] = int64_t(f.pool_total);
+	d["refused_pool_never"] = int64_t(f.pool_never_total);
+	d["refused_pool_waiting"] = f.pool_waiting;
 	d["looks"] = int64_t(f.looks);
 	d["looks_pending"] = set_->looks_pending();
 	d["look_ms_last"] = f.look_ms_last;

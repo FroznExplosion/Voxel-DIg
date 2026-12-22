@@ -13,7 +13,7 @@ extends Node
 ##     the same pixel is still red, now drawn by the ring march.
 ## Prints the objects pass GPU ms. Pictures in shots/fall_*.png. Settings defaults, never saved.
 ##     godot --path . res://scenes/rings.tscn -- --fall [--no-vsync] [--gen-bricks] [--no-write-back]
-## (worktree with override.cfg).
+## (worktree with override.cfg). `--pieces` instead: big pieces as the objects pass draws them (_pieces).
 
 const REST_TIMEOUT_S := 20.0
 
@@ -75,6 +75,9 @@ func _run() -> void:
 	scene.camera.look_from(eye, t + Vector3(0, 3.0, 0))
 	for i in 30:
 		await _frame()
+	if "--pieces" in OS.get_cmdline_user_args():
+		await _pieces(t)
+		return
 	var red := VoxelRings.make_value(Color(0.85, 0.1, 0.08), 3)
 	w.edit_box(t + Vector3(-0.75, -2.0, -0.75), t + Vector3(0.75, 9.0, 0.75), 1, red)
 	# Most of the stump goes (x from -0.25 m): the top lands on a 0.5 m ledge and topples.
@@ -82,7 +85,24 @@ func _run() -> void:
 	for i in 30:
 		await _frame()
 	_shot("tower")
+	# Its grid goes to the GPU 20 kB a frame: the top stays in the world, solid and seen, until all of it is there.
+	scene.renderer.set_object_bytes_per_frame(20000)
+	var seen_at := Vector2i(scene.camera.get_viewport().get_camera_3d().unproject_position(t + Vector3(0, 6.5, 0)) * float(get_viewport().get_texture().get_width()) / get_viewport().get_visible_rect().size.x)
 	w.edit_box(t + Vector3(-1.0, 3.0, -1.0), t + Vector3(1.0, 3.5, 1.0), 0, 0)
+	var gone := 0
+	var offered := 0
+	var looked := 0
+	while looked < 400 and scene.physics.get_bodies().is_empty():
+		await _frame()
+		looked += 1
+		offered += 1 if scene.physics.get_offered_count() > 0 else 0
+		gone += 0 if _red(get_viewport().get_texture().get_image().get_pixelv(seen_at)) else 1
+	for i in 6:
+		await _frame()
+		gone += 0 if _red(get_viewport().get_texture().get_image().get_pixelv(seen_at)) else 1
+	_check("the top is in the picture in every frame, while its grid is sent and as it comes loose", gone == 0 and offered >= 3,
+			"%d frames to come loose, %d of them waiting for the GPU; not seen in %d" % [looked, offered, gone])
+	scene.renderer.set_object_bytes_per_frame(4 << 20)
 	var start := Vector3.INF
 	var drawn_max := 0
 	var obj_ms := []
@@ -140,5 +160,97 @@ func _run() -> void:
 	obj_ms.sort()
 	if obj_ms.size() > 0:
 		print("[fall] objects pass GPU: median %.3f ms, max %.3f ms over %d frames" % [obj_ms[obj_ms.size() / 2], obj_ms[-1], obj_ms.size()])
+	print("[fall] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
+	get_tree().quit(0 if _failed == 0 else 1)
+
+
+## Pixels of `a` and `b` farther apart than `by` in a channel, of all, in %.
+func _apart(a: Image, b: Image, by: float) -> float:
+	var n := 0
+	var all := 0
+	for y in range(0, a.get_height(), 2):
+		for x in range(0, a.get_width(), 2):
+			var p := a.get_pixel(x, y)
+			var q := b.get_pixel(x, y)
+			all += 1
+			n += 1 if maxf(absf(p.r - q.r), maxf(absf(p.g - q.g), absf(p.b - q.b))) > by else 0
+	return 100.0 * n / all
+
+
+func _views(name: String) -> Array:
+	var out := []
+	for v in [2, 3, 4]:  # normals, depth, albedo
+		scene.renderer.set_debug_view(v)
+		for i in 12:
+			await _frame()
+		out.append(_shot("%s_%d" % [name, v]))
+	scene.renderer.set_debug_view(0)
+	return out
+
+
+## Pieces of the handoff's sizes: a block of natural ground drawn as a loose piece where it was looks as it did
+## in the world; then each piece turned, near and filling the view: the objects pass's GPU ms.
+func _pieces(t: Vector3) -> void:
+	var w := scene.world
+	w.islands_enabled = false
+	# No jitter: the far hills would differ from frame to frame.
+	get_viewport().use_taa = false
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	var c := Vector3i((t / 0.05).floor())
+	for size in [Vector3i(60, 60, 60), Vector3i(200, 200, 200)]:
+		var lo := Vector3i(c.x - 60, c.y - size.y, c.z - size.z / 2)
+		var hi := Vector3i(lo.x + size.x, c.y + 40, lo.z + size.z)
+		var at := func(v: Vector3i) -> Vector3: return (Vector3(v) + Vector3.ONE * 0.25) * 0.05
+		# A trench on the camera's side and beside it, so its faces are seen.
+		w.edit_box(at.call(lo - Vector3i(60, 0, 60)), at.call(Vector3i(lo.x, hi.y, hi.z + 60)), 0, 0)
+		w.edit_box(at.call(lo - Vector3i(60, 0, 60)), at.call(Vector3i(hi.x, hi.y, lo.z)), 0, 0)
+		scene.camera.look_from(at.call(Vector3i(lo.x - 50, c.y + 50, lo.z - 50)), at.call(Vector3i(lo.x + size.x / 3, c.y - size.y / 3, lo.z + size.z / 3)))
+		var t0 := Time.get_ticks_msec()
+		for i in 30:
+			await _frame()
+		while not w.is_settled() and Time.get_ticks_msec() - t0 < 15000:
+			await _frame()
+		var was: Array = await _views("block%d_world" % size.x)
+		var again: Array = await _views("block%d_again" % size.x)
+		var noise := maxf(_apart(was[0], again[0], 0.02), maxf(_apart(was[1], again[1], 0.02), _apart(was[2], again[2], 0.1)))
+		var uints: int = scene.physics.debug_show_piece(lo, hi, Vector3.ZERO, Vector3.UP, 0.0)
+		w.edit_box(at.call(lo), at.call(hi), 0, 0)
+		t0 = Time.get_ticks_msec()
+		for i in 30:
+			await _frame()
+		while not w.is_settled() and Time.get_ticks_msec() - t0 < 15000:
+			await _frame()
+		var now: Array = await _views("block%d_piece" % size.x)
+		scene.physics.debug_show_none()
+		for i in 12:
+			await _frame()
+		var bare: Array = await _views("block%d_bare" % size.x)
+		var off := [_apart(was[0], now[0], 0.02), _apart(was[1], now[1], 0.02), _apart(was[2], now[2], 0.1)]
+		var hole := _apart(was[0], bare[0], 0.02)
+		_check("a block %.0f m wide as a piece looks as it did in the world" % (size.x * 0.05), off.max() < 0.5 and hole > 5.0,
+				"normals %.2f%%, depth %.2f%%, albedo %.2f%% of the pixels differ (%.2f%% between two pictures of the world); %.0f%% without it; %.2f MB" % [off[0], off[1], off[2], noise, hole, uints * 4 / 1e6])
+	# GPU time: natural blocks from deep enough to be whole, held up in the air, turned.
+	for p in [["1 x 2 x 1 m", Vector3i(20, 40, 20)], ["5 m cube", Vector3i(100, 100, 100)], ["10 m cube", Vector3i(200, 200, 200)], ["6 x 30 x 6 m", Vector3i(120, 600, 120)], ["6 x 45 x 6 m", Vector3i(120, 900, 120)]]:
+		var s: Vector3i = p[1]
+		var lo := Vector3i(c.x + 300, c.y - 300 - s.y, c.z + 300)
+		var mid := t + Vector3(0, 30, 0)
+		var uints: int = scene.physics.debug_show_piece(lo, lo + s, mid - (Vector3(lo) + Vector3(s) * 0.5) * 0.05, Vector3(1.0, 0.3, 0.2), 35.0)
+		for far in [1.0, 3.0]:
+			scene.camera.look_from(mid + Vector3(-0.7, 0.3, -0.7).normalized() * (Vector3(s).length() * 0.05 * 0.55 * far + 0.5), mid)
+			for i in 20:
+				await _frame()
+			var ms := []
+			var worst := 0.0
+			for i in 150:
+				var f0 := Time.get_ticks_usec()
+				await _frame()
+				worst = maxf(worst, (Time.get_ticks_usec() - f0) / 1000.0)
+				ms.append(scene.renderer.get_stats().objects_gpu_ms)
+			ms.sort()
+			print("[fall]    %s (%.2f MB on the GPU) %s: objects pass %.3f ms median, %.3f max; worst frame %.1f ms" % [
+					p[0], uints * 4 / 1e6, "near" if far == 1.0 else "3 times as far", ms[75], ms[-1], worst])
+			if far == 1.0:
+				_shot("piece_%dx%d" % [s.x, s.y])
+		scene.physics.debug_show_none()
 	print("[fall] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
 	get_tree().quit(0 if _failed == 0 else 1)

@@ -201,6 +201,8 @@ func _cost(what: String, lo: Vector3i, hi: Vector3i, piece: int, room: int) -> v
 	var most := 0
 	var off := 0
 	var ops := 0
+	var pool := 0
+	var wrong := 0
 	for deg in [0.0, 45.0, 80.0]:
 		var c: Dictionary = phys.debug_piece_cost(lo, hi, Vector3(1.0, 0.3, 0.2), deg)
 		note("%s at %d degrees: out %d uints in %.1f ms, back %d uints in %.1f ms (%d of %d voxels)" % [
@@ -208,14 +210,18 @@ func _cost(what: String, lo: Vector3i, hi: Vector3i, piece: int, room: int) -> v
 		most = maxi(most, int(c.carve_uints) + int(c.settle_uints))
 		off = maxi(off, absi(int(c.settle_voxels) - piece) - (0 if deg == 0.0 else piece / 50))
 		ops = maxi(ops, int(c.ops))
+		pool = int(c.pool_uints)
+		wrong += int(c.grid_wrong)
 	check("%s: one op each way, every voxel in it, and room for them" % what, ops == 1 and off <= 0 and most <= room, "%.1f MB of %.1f" % [most * 4 / 1e6, room * 4 / 1e6])
+	var has := int(phys.get_body_stats().pool_uints)
+	check("%s: its grid holds the world's voxels, and the objects pass has room for it" % what, wrong == 0 and pool <= has, "%d voxels wrong, %.2f MB of %.1f" % [wrong, pool * 4 / 1e6, has * 4 / 1e6])
 
 
 ## Nothing refused, nothing lost.
 func _no_trouble(what: String) -> void:
 	var st: Dictionary = rings.get_island_stats()
 	var bs: Dictionary = phys.get_body_stats()
-	check("%s: nothing refused or lost" % what, int(st.refused_size) + int(st.refused_count) + int(st.refused_room) + int(bs.refused_write) + int(bs.lost_total) == 0,
+	check("%s: nothing refused or lost" % what, int(st.refused_size) + int(st.refused_count) + int(st.refused_room) + int(st.refused_pool) + int(bs.refused_write) + int(bs.lost_total) == 0,
 			"size %d, count %d, room %d, write %d, lost %d" % [st.refused_size, st.refused_count, st.refused_room, bs.refused_write, bs.lost_total])
 
 

@@ -3,13 +3,13 @@
 // Voxel bodies (Docs/IslandPlan.md step 3): islands cut loose from the terrain, as dynamic bodies in
 // our own Jolt world with their own voxel grids. Rows in C++ arrays, never Godot nodes.
 //
-//   - A detached island arrives from RingSet::detach_islands (main thread). Its collision shape (a
+//   - A detached island arrives from RingSet::take_far_islands (main thread). Its collision shape (a
 //     compound of the greedy boxes of its voxels, decompose_boxes over 64^3 tiles) is built on a
 //     worker. The body is added once the shape is ready AND the terrain collision around it is current
 //     (the sectors it was cut from rebuilt without it), so it never starts inside stale collision.
 //   - Terrain collision follows every body (add_focus before TerrainCollision::update).
-//   - The grid (bits, a prefix count per row, values in bit order) is shared read-only with the
-//     renderer's objects pass, which draws it at the body's pose (shaders/voxel_objects.glsl).
+//   - The grid (core/body_grid.h) is shared read-only with the renderer's objects pass, which draws it at the
+//     body's pose (shaders/voxel_objects.glsl).
 //
 //   - A body asleep for SETTLE_FRAMES is written back into the world (IslandPlan step 5): a worker
 //     voxelizes it at its pose (every level-0 voxel whose centre falls in one of its voxels, so no
@@ -20,6 +20,7 @@
 // voxel (0, 0, 0)), in world space.
 #pragma once
 
+#include "core/body_grid.h"
 #include "core/physics_world.h"
 #include "core/rings.h"
 
@@ -44,17 +45,6 @@ inline float material_density(uint32_t m) {
 		default: return 2000.f;
 	}
 }
-
-struct BodyGrid {
-	int32_t dims[3] = { 0, 0, 0 };
-	uint32_t words_per_row = 0;
-	std::vector<uint64_t> bits;     // row (y, z) at (z * dims.y + y) * words_per_row, bit x
-	std::vector<uint32_t> prefix;   // per row: set bits in all rows before it
-	std::vector<Value> values;      // in bit order (z, then y, then x)
-	uint32_t voxels = 0;
-	// uints the objects pass needs: bits (2 per word), prefix, values.
-	uint64_t gpu_uints() const { return uint64_t(bits.size()) * 2 + prefix.size() + values.size(); }
-};
 
 struct BodyPose {
 	double pos[3] = { 0, 0, 0 };          // grid corner, world metres

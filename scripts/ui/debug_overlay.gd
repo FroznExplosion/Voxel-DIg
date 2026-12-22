@@ -80,6 +80,8 @@ static func piece_trouble(world: VoxelRings, physics: VoxelPhysics, renderer: Vo
 		out.append("%d cuts into more than %d pieces" % [i.refused_count, i.max_islands])
 	if int(i.get("refused_room", 0)) > 0:
 		out.append("%d with no room in the edit log (%d waiting, %d never fit)" % [i.refused_room, i.refused_room_waiting, i.refused_room_never])
+	if int(i.get("refused_pool", 0)) > 0:
+		out.append("%d with no room to be drawn (%d waiting, %d never fit)" % [i.refused_pool, i.refused_pool_waiting, i.refused_pool_never])
 	if int(b.get("refused_write", 0)) > 0:
 		out.append("%d could not settle at once (%d waiting)" % [b.refused_write, b.refused_write_waiting])
 	if int(r.get("objects_unseen_total", 0)) > 0:
