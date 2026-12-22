@@ -3,6 +3,26 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Loose pieces that cannot fall say so, and none is lost (big pieces, step 1)
+
+Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are as they were: a solid piece over 3.2 m
+across still hangs. Now it is counted.
+
+- F1 (and the planet's text, when there is something to say) names pieces too big to fall, cuts into more than
+  16 pieces, pieces with no room in the edit log, pieces solid but not drawn, and voxels lost. Each piece counts once.
+- **A piece the edit log has no room for is kept**, a compaction is asked for, and it falls after it. Before, it and the
+  rest of its cut hung for good.
+- **A body over the 32 cap is no longer deleted when it cannot be written.** It stays where it stopped, drawn and solid
+  (it used to leave the physics at once), until there is room. On the planet, pieces written back as an area is left are
+  noted for the next rings when the log is full.
+- Finding out that a piece is too big takes a second fill with wide limits, on a worker at the lowest priority, after
+  the pieces that do fall are handed over. After a 1 m dig: 4.3 ms median, 22 ms at most with the simulation region (32 and
+  175 ms without). The main thread takes the finds in under 0.2 ms.
+- New `big_piece_probe` (parts `table`, `room`, `cap`): the handoff's six pieces, 0.36 to 13.2 M voxels, are each
+  refused once, with their exact voxel count and nothing else changed; a 1 x 2 x 1 m piece lands with every voxel.
+- Other programs were running: the times are for scale. `edit_probe` 3 (6 ms a frame) fails now and then on a busy
+  machine with and without this; run side by side ten times, main's worst was 4.66 ms and this 4.72.
+
 ## 2026-12-22: The planet's edits kept per area
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 19.

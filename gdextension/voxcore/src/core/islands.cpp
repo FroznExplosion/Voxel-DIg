@@ -302,6 +302,7 @@ IslandResult find_islands(const OccupancyFetch &fetch, const int32_t lo[3], cons
 						res.islands.push_back(f.make_island(log_begin));
 						if (res.islands.size() >= limits.max_islands) {
 							full = true;
+							res.cut_short = true;
 							break;
 						}
 					} else {

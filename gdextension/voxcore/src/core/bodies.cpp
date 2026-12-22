@@ -31,6 +31,7 @@ constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a bo
 constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
 constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
+constexpr int WRITE_RETRY_FRAMES = 30;     // the world had no room for it: offered again this much later
 // Ids are unique over every set: the renderer keeps grids by id, and the planet has a set an area.
 std::atomic<uint32_t> g_next_id{ 1 };
 constexpr size_t SETTLE_MAX_VALUES = 16;   // Fill ops per body; rarer values take the commonest's
@@ -360,10 +361,14 @@ void BodySet::take_all(std::vector<Carried> &out) {
 void BodySet::write_all(std::vector<EditOp> &ops) {
 	std::vector<Carried> all;
 	take_all(all);
-	uint32_t voxels = 0;
 	for (const Carried &c : all) {
-		voxelize(*c.grid, c.pose, ops, voxels);
+		write_carried(c, ops);
 	}
+}
+
+void BodySet::write_carried(const Carried &c, std::vector<EditOp> &ops) {
+	uint32_t voxels = 0;
+	voxelize(*c.grid, c.pose, ops, voxels);
 }
 
 void BodySet::add_entry(Entry &&e) {
@@ -632,11 +637,12 @@ bool BodySet::touches_walker(const Entry &e) const {
 }
 
 void BodySet::remove(Entry &e) {
-	if (e.state == Entry::LIVE) {
+	if (e.in_jolt) {
 		JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
 		const JPH::BodyID id(e.body);
 		bi.RemoveBody(id);
 		bi.DestroyBody(id);
+		e.in_jolt = false;
 		e.state = Entry::WAITING;
 	}
 }
@@ -779,6 +785,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		if (!id.IsInvalid()) {
 			e.body = id.GetIndexAndSequenceNumber();
 			e.state = Entry::LIVE;
+			e.in_jolt = true;
 			waiting_shapes_.erase(it);
 		}
 	}
@@ -823,25 +830,64 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	}
 	std::vector<size_t> drop;
 	for (auto &st : settled) {
-		for (size_t i = 0; i < entries_.size(); ++i) {
-			Entry &e = entries_[i];
-			if (e.id != st->id) {
-				continue;
+		for (Entry &e : entries_) {
+			if (e.id == st->id) {
+				e.held = std::shared_ptr<Settle>(std::move(st));
+				e.retry = 0;
+				break;
 			}
+		}
+	}
+	int waiting_for_room = 0;
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		Entry &e = entries_[i];
+		if (!e.held) {
+			continue;
+		}
+		const bool frozen = e.state == Entry::FROZEN;
+		if (!(std::memcmp(&e.pose, &e.held->pose, sizeof(BodyPose)) == 0 && (frozen || (e.state == Entry::LIVE && e.asleep > 0)))) {
+			e.held.reset();  // it woke meanwhile (a frozen one: it moved before it was frozen, below)
 			e.settling = false;
-			const bool frozen = e.state == Entry::FROZEN;
-			const bool same = frozen || (e.state == Entry::LIVE && e.asleep > 0 && std::memcmp(&e.pose, &st->pose, sizeof(BodyPose)) == 0);
-			if (same && write && write(st->ops)) {
-				stats_.settled_total += frozen ? 0 : 1;
-				stats_.evicted_total += frozen ? 1 : 0;
-				stats_.settled_voxels_last = st->voxels;
-				stats_.settle_ms_last = st->ms;
-				drop.push_back(i);
-			} else if (frozen) {
-				drop.push_back(i);  // could not write it (the mask room is full): it is lost
-			} else if (same) {
-				e.asleep = -SETTLE_FRAMES * 10;  // could not write it: try again much later
-			}
+			continue;
+		}
+		if (e.retry > 0) {
+			e.retry--;
+		} else if (write && write(e.held->ops)) {
+			stats_.settled_total += frozen ? 0 : 1;
+			stats_.evicted_total += frozen ? 1 : 0;
+			stats_.settled_voxels_last = e.held->voxels;
+			stats_.settle_ms_last = e.held->ms;
+			drop.push_back(i);
+			continue;
+		} else {
+			// No room in the edit log: it stays where it is, solid and drawn, until there is.
+			e.retry = WRITE_RETRY_FRAMES;
+			stats_.refused_total += write && !e.refused ? 1 : 0;
+			e.refused = e.refused || write;
+		}
+		waiting_for_room += e.refused ? 1 : 0;
+	}
+	stats_.refused_waiting = waiting_for_room;
+	// Voxelize a body where it is now, on a worker.
+	auto settle = [this](Entry &e) {
+		e.settling = true;
+		const uint32_t id = e.id;
+		const BodyPose pose = e.pose;
+		std::shared_ptr<const BodyGrid> grid = e.grid;
+		pool_->push(0, [this, id, pose, grid]() {
+			const auto t0 = Clock::now();
+			auto s = std::make_unique<Settle>();
+			s->id = id;
+			s->pose = pose;
+			voxelize(*grid, pose, s->ops, s->voxels);
+			s->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+			std::lock_guard<std::mutex> lock(shapes_mutex_);
+			settles_.push_back(std::move(s));
+		});
+	};
+	for (Entry &e : entries_) {
+		if (write && e.state == Entry::FROZEN && !e.settling) {
+			settle(e);
 		}
 	}
 	for (Entry &e : entries_) {
@@ -858,20 +904,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		}
 		e.on_walker = on_walker;
 		if (e.asleep >= SETTLE_FRAMES && !e.settling) {
-			e.settling = true;
-			const uint32_t id = e.id;
-			const BodyPose pose = e.pose;
-			std::shared_ptr<const BodyGrid> grid = e.grid;
-			pool_->push(0, [this, id, pose, grid]() {
-				const auto t0 = Clock::now();
-				auto s = std::make_unique<Settle>();
-				s->id = id;
-				s->pose = pose;
-				voxelize(*grid, pose, s->ops, s->voxels);
-				s->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-				std::lock_guard<std::mutex> lock(shapes_mutex_);
-				settles_.push_back(std::move(s));
-			});
+			settle(e);
 		}
 	}
 	const size_t settled_drops = drop.size();
@@ -913,27 +946,20 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 				drop.push_back(i);
 				continue;
 			}
-			remove(e);  // out of the Jolt world; drawn where it stopped until written
+			// Stopped where it is, still solid (what rests on it stays up) and drawn until it is written,
+			// which may be a while when the log has no room. One being voxelized since before it moved is
+			// voxelized again when that is done.
+			bi.SetMotionType(JPH::BodyID(e.body), JPH::EMotionType::Static, JPH::EActivation::DontActivate);
 			e.state = Entry::FROZEN;
 			if (!e.settling) {
-				e.settling = true;
-				const uint32_t id = e.id;
-				const BodyPose pose = e.pose;
-				std::shared_ptr<const BodyGrid> grid = e.grid;
-				pool_->push(0, [this, id, pose, grid]() {
-					const auto t0 = Clock::now();
-					auto st = std::make_unique<Settle>();
-					st->id = id;
-					st->pose = pose;
-					voxelize(*grid, pose, st->ops, st->voxels);
-					st->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-					std::lock_guard<std::mutex> lock(shapes_mutex_);
-					settles_.push_back(std::move(st));
-				});
+				settle(e);
 			}
 		}
 	}
 	stats_.dropped_total += drop.size() - settled_drops;
+	for (size_t k = settled_drops; k < drop.size(); ++k) {
+		stats_.dropped_voxels += entries_[drop[k]].grid->voxels;
+	}
 	std::sort(drop.begin(), drop.end());
 	for (auto it = drop.rbegin(); it != drop.rend(); ++it) {
 		remove(entries_[*it]);

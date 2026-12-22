@@ -23,6 +23,7 @@
 #include <map>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace godot {
@@ -151,6 +152,9 @@ private:
 	std::vector<PoolRange> pool_free_;
 	std::vector<vox::ObjectView> obj_views_;
 	uint32_t objects_drawn_ = 0, objects_skipped_ = 0, pool_used_ = 0;
+	std::unordered_set<uint32_t> obj_unseen_;  // bodies without room in the pool now (solid, not drawn)
+	uint32_t objects_unseen_ = 0;
+	uint64_t objects_unseen_total_ = 0;        // ... each counted once
 	// chart: the planet's (the bodies are in its grid's metres, drawn where that lies in the world), or null.
 	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.

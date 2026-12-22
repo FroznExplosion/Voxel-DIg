@@ -13,6 +13,7 @@
 #pragma once
 
 #include "core/edit_ops.h"
+#include "core/gpu_layout.h"
 #include "core/islands.h"
 #include "core/terrain_gen.h"
 #include "core/world.h"
@@ -202,6 +203,31 @@ public:
 	// A detection whose pieces a later op touches is run again. Main thread.
 	void take_far_islands(std::vector<Detached> &out);
 	int far_islands_pending() const { return far_pending_.load(); }
+
+	// Pieces that could not leave the world (Docs/Handoff-BigPieces.md step 1). Each is counted once, however
+	// often the ground around it is dug.
+	struct Refused {
+		uint64_t size_total = 0;        // over IslandLimits (voxels or extent): they hang
+		uint32_t size_voxels_max = 0;   // the biggest of them
+		uint64_t count_total = 0;       // cuts that left more than max_islands pieces: the rest hang
+		uint64_t mask_total = 0;        // no mask room when they were found
+		uint64_t mask_never_total = 0;  // ... of them, those bigger than all the room: they hang
+		int mask_waiting = 0;           // kept: looked for again once there is room
+		double look_ms_last = 0;        // worker ms of the last look for pieces over the limits
+		double look_fetch_ms_last = 0;  // ... of it, reading sectors
+		uint32_t look_sectors_last = 0;
+		uint64_t looks = 0;
+	};
+	Refused refused() const;
+	int looks_pending() const { return looks_pending_; }  // running, or found and not counted yet
+	// uint64 words of Mask ops the log may hold (the GPU's room by default; probes make it smaller).
+	uint64_t mask_room() const { return mask_room_; }
+	void set_mask_room(uint64_t words) { mask_room_ = std::min<uint64_t>(words, GEN_MASK_UINTS / 2); }
+	// Something of `words` words was refused for lack of mask room: a compaction would make some.
+	void ask_for_room(uint64_t words);
+	bool wants_compaction() const { return room_asked_; }
+	// A Mask op the log had no room for, into the journal alone (these rings are being left). False when it is off.
+	bool journal_only(const EditOp &op);
 	// Where a detection worker may read a sector instead of generating it (the simulation region,
 	// B8): true and `out` when it has the sector as of the first `ops_needed` ops. Any thread.
 	using RegionFetch = std::function<bool(const IVec3s &sector, size_t ops_needed, SectorOccupancy &out)>;
@@ -303,13 +329,43 @@ private:
 	uint32_t compact_bricks_last_ = 0;
 	void regen_in_place(Ring &r, const IVec3s &sector, const EditList &ops);
 	std::vector<std::deque<PendingApply>> apply_queue_;  // per ring, log order
+	// Where a detection reads its sectors, each once (the look after it reads them again).
+	struct DetectSource;
 	struct FarDetect {
 		EditOp op;
 		IslandLimits limits;
 		size_t ops_seen = 0;  // the log's size the detection read
 		std::vector<Detached> found;
 		IslandResult result;
+		bool again = false;  // looked for before and refused: not counted again
+		std::shared_ptr<DetectSource> look;  // something counted as ground: to be looked at (start_look)
 	};
+	// A piece as far as counting it goes.
+	struct PieceBox {
+		int32_t lo[3], hi[3];
+		uint32_t voxels = 0;
+	};
+	// Pieces refused for lack of mask room: their cut is looked at again when the smallest fits.
+	struct NoRoom {
+		EditOp op;
+		IslandLimits limits;
+		uint64_t words = 0;  // the smallest's
+		std::vector<PieceBox> pieces;
+	};
+	std::vector<NoRoom> no_room_;
+	std::vector<PieceBox> hanging_;     // too big, counted already (the last HANGING_KEPT)
+	static constexpr size_t HANGING_KEPT = 64;
+	std::vector<PieceBox> looked_;      // found by looks since the last take (under results_mutex_)
+	IslandResult look_last_;            // under results_mutex_ (its islands dropped)
+	uint64_t looks_ = 0;                // under results_mutex_: done
+	uint64_t looks_counted_ = 0;        // ... whose finds are counted (main thread)
+	int looks_pending_ = 0;             // main thread
+	Refused refused_;
+	uint64_t mask_room_ = GEN_MASK_UINTS / 2;
+	bool room_asked_ = false;
+	void start_detect(const EditOp &op, const IslandLimits &limits, bool again);
+	void start_look(const EditOp &op, const IslandLimits &limits, std::shared_ptr<DetectSource> source);
+	void count_looked();
 	std::vector<std::unique_ptr<FarDetect>> far_done_;  // under results_mutex_
 	bool journal_on_ = false;
 	std::vector<EditOp> journal_;

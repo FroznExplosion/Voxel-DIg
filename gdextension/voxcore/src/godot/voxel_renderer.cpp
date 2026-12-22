@@ -120,7 +120,7 @@ struct ObjectRow {
 };
 static_assert(sizeof(ObjectRow) == 192, "object row layout");
 constexpr uint32_t OBJECTS_MAX = 64;             // drawn per frame (BodySet caps live bodies at 32)
-constexpr uint32_t POOL_UINTS = 4u << 20;        // 16 MB of grids
+constexpr uint32_t POOL_UINTS = vox::OBJECT_POOL_UINTS;  // of grids
 
 void quat_rows(const float q[4], const double corner[3], float out[12]) {
 	const float x = q[0], y = q[1], z = q[2], w = q[3];
@@ -384,6 +384,8 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["objects_gpu_ms"] = objects_gpu_ms_;
 	d["objects_drawn"] = int64_t(objects_drawn_);
 	d["objects_skipped"] = int64_t(objects_skipped_);
+	d["objects_unseen"] = int64_t(objects_unseen_);
+	d["objects_unseen_total"] = int64_t(objects_unseen_total_);
 	d["objects_pool_uints"] = int64_t(pool_used_);
 	d["water_gpu_ms"] = water_gpu_ms_;
 	d["planet_gpu_ms"] = planet_gpu_ms_;
@@ -1655,6 +1657,12 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 			++it;
 		}
 	}
+	for (auto it = obj_unseen_.begin(); it != obj_unseen_.end();) {
+		const uint32_t id = *it;
+		const bool alive = std::any_of(obj_views_.begin(), obj_views_.end(), [id](const vox::ObjectView &o) { return o.id == id; });
+		it = alive ? std::next(it) : obj_unseen_.erase(it);
+	}
+	objects_unseen_ = uint32_t(obj_unseen_.size());
 	if (!objects_pipeline_.is_valid() || obj_views_.empty()) {
 		objects_drawn_ = 0;
 		return 0;
@@ -1679,8 +1687,10 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 			uint32_t off = 0;
 			if (need == 0 || need > POOL_UINTS || !pool_alloc(uint32_t(need), off)) {
 				skipped++;
+				objects_unseen_total_ += obj_unseen_.insert(o.id).second ? 1 : 0;
 				continue;
 			}
+			obj_unseen_.erase(o.id);
 			PackedByteArray bytes;
 			bytes.resize(int64_t(need * 4));
 			uint8_t *dst = bytes.ptrw();
@@ -1720,6 +1730,7 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 		rows.push_back(r);
 	}
 	objects_skipped_ = skipped;
+	objects_unseen_ = uint32_t(obj_unseen_.size());
 	objects_drawn_ = uint32_t(rows.size());
 	if (rows.empty()) {
 		return 0;

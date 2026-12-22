@@ -58,6 +58,8 @@ void VoxelRings::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "islands_enabled"), "set_islands_enabled", "get_islands_enabled");
 	ClassDB::bind_method(D_METHOD("take_detached"), &VoxelRings::take_detached);
 	ClassDB::bind_method(D_METHOD("get_island_stats"), &VoxelRings::get_island_stats);
+	ClassDB::bind_method(D_METHOD("set_mask_room", "words"), &VoxelRings::set_mask_room);
+	ClassDB::bind_method(D_METHOD("debug_count_solid", "lo", "hi"), &VoxelRings::debug_count_solid);
 	ClassDB::bind_static_method("VoxelRings", D_METHOD("make_value", "color", "material"), &VoxelRings::make_value);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);
 	ClassDB::bind_method(D_METHOD("expected_voxel", "ring", "p"), &VoxelRings::expected_voxel);
@@ -522,7 +524,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	// Sector edits left over from big ops (Docs/BackendPlan.md B1), then the islands they cut.
 	edit_apply_ms_last_ = set_->edits_queued() > 0 ? set_->apply_pending(EDIT_FRAME_MS) : 0.0;
 	run_detach();
-	if (set_->far_islands_pending() > 0) {
+	{
 		const auto i0 = std::chrono::steady_clock::now();
 		const size_t had = detached_.size();
 		set_->take_far_islands(detached_);
@@ -674,7 +676,7 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 	}
 	if (!set_->compacting()) {
 		const vox::EditLog &log = set_->edits();
-		const bool want = force_compact_ || log.size() - log.base() >= COMPACT_OPS || log.mask_words() > vox::GEN_MASK_UINTS / 4 ||
+		const bool want = force_compact_ || set_->wants_compaction() || log.size() - log.base() >= COMPACT_OPS || log.mask_words() > vox::GEN_MASK_UINTS / 4 ||
 				(gpu && log.size() - gpu_base_ > size_t(vox::GEN_MAX_OPS) * 3 / 4);
 		if (want) {
 			set_->start_compaction(gpu ? vox::GEN_DELTA_UINTS : size_t(1) << 30);
@@ -1011,13 +1013,51 @@ bool VoxelRings::add_ops_raw(const std::vector<vox::EditOp> &ops) {
 	for (const vox::EditOp &op : ops) {
 		words += op.mask ? op.mask->size() : 0;
 	}
-	if (set_->edits().mask_words() + words > vox::GEN_MASK_UINTS / 2) {
+	if (set_->edits().mask_words() + words > set_->mask_room()) {
+		set_->ask_for_room(words);
 		return false;
 	}
 	for (const vox::EditOp &op : ops) {
 		set_->add_edit(op);
 	}
 	return true;
+}
+
+bool VoxelRings::add_ops_leaving(const std::vector<vox::EditOp> &ops) {
+	if (ops.empty() || add_ops_raw(ops)) {
+		return true;
+	}
+	bool noted = set_ != nullptr;
+	for (const vox::EditOp &op : ops) {
+		noted = noted && set_->journal_only(op);
+	}
+	all_edits_ = false;  // this log is not one to come back to
+	return noted;
+}
+
+int64_t VoxelRings::debug_count_solid(Vector3i lo, Vector3i hi) const {
+	if (!set_) {
+		return 0;
+	}
+	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+	auto o = std::make_unique<vox::SectorOccupancy>();
+	int64_t n = 0;
+	for (int32_t sz = lo.z >> 6; sz <= (hi.z - 1) >> 6; ++sz) {
+		for (int32_t sy = lo.y >> 6; sy <= (hi.y - 1) >> 6; ++sy) {
+			for (int32_t sx = lo.x >> 6; sx <= (hi.x - 1) >> 6; ++sx) {
+				const vox::IVec3s s = { sx, sy, sz };
+				vox::generate_sector_occupancy(set_->generator(), ops.get(), s, *o);
+				const int b0 = std::max(lo.x - sx * 64, 0), b1 = std::min(hi.x - sx * 64, 64);
+				const uint64_t range = (b1 >= 64 ? ~uint64_t(0) : ((uint64_t(1) << b1) - 1)) & ~((uint64_t(1) << b0) - 1);
+				for (int z = std::max(lo.z - sz * 64, 0); z < std::min(hi.z - sz * 64, 64); ++z) {
+					for (int y = std::max(lo.y - sy * 64, 0); y < std::min(hi.y - sy * 64, 64); ++y) {
+						n += std::popcount(o->rows[vox::occ_row(y, z)] & range);
+					}
+				}
+			}
+		}
+	}
+	return n;
 }
 
 Array VoxelRings::take_detached() {
@@ -1072,7 +1112,7 @@ int VoxelRings::play_mask_edits(const Ref<VoxelMaskEdits> &e) {
 			continue;  // out of this grid's reach
 		}
 		const vox::EditOp &o = same ? op : moved;
-		if (set_->edits().mask_words() + o.mask->size() > vox::GEN_MASK_UINTS / 2) {
+		if (set_->edits().mask_words() + o.mask->size() > set_->mask_room()) {
 			ERR_PRINT_ONCE("VoxelRings: no room for more cut pieces in the edit log; some are not played in");
 			all_edits_ = false;
 			break;
@@ -1275,6 +1315,24 @@ Dictionary VoxelRings::get_island_stats() const {
 	d["sectors_from_region"] = int64_t(set_->detect_sectors_from_region());
 	d["sectors_generated"] = int64_t(set_->detect_sectors_generated());
 	d["mask_words"] = int64_t(set_->edits().mask_words());
+	d["mask_room"] = int64_t(set_->mask_room());
+	const vox::IslandLimits lim;
+	d["max_voxels"] = int64_t(lim.max_voxels);
+	d["max_extent"] = int64_t(lim.max_extent);
+	d["max_islands"] = int64_t(lim.max_islands);
+	// Pieces that could not leave the world (Docs/Handoff-BigPieces.md step 1), each counted once.
+	const vox::RingSet::Refused f = set_->refused();
+	d["refused_size"] = int64_t(f.size_total);
+	d["refused_size_voxels_max"] = int64_t(f.size_voxels_max);
+	d["refused_count"] = int64_t(f.count_total);
+	d["refused_mask"] = int64_t(f.mask_total);
+	d["refused_mask_never"] = int64_t(f.mask_never_total);
+	d["refused_mask_waiting"] = f.mask_waiting;
+	d["looks"] = int64_t(f.looks);
+	d["looks_pending"] = set_->looks_pending();
+	d["look_ms_last"] = f.look_ms_last;
+	d["look_fetch_ms_last"] = f.look_fetch_ms_last;
+	d["look_sectors_last"] = int64_t(f.look_sectors_last);
 	return d;
 }
 

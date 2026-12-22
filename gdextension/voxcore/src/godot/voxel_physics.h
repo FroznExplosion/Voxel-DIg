@@ -121,6 +121,7 @@ private:
 	// Specks waiting for the sectors under them (B7), with frames waited.
 	std::vector<std::pair<vox::RingSet::Detached, int>> specks_;
 	uint64_t specks_landed_ = 0, specks_voxels_ = 0;
+	uint64_t left_lost_ = 0, left_lost_voxels_ = 0;  // pieces of rings being left that nothing could take
 	double speck_ms_last_ = 0.0;
 	bool land_or_wait(vox::RingSet::Detached &d, int waited);
 	std::unique_ptr<RingSource> source_;

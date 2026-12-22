@@ -786,8 +786,9 @@ double RingSet::detach_islands(const EditOp &op, std::vector<Detached> &out, con
 	const OccupancyFetch fetch = [this](const IVec3s &s, SectorOccupancy &o) { return sector_occupancy(0, s, o); };
 	IslandResult res = find_islands(fetch, lo, hi, limits);
 	for (Island &is : res.islands) {
-		if (edits_.mask_words() + is.bits.size() > GEN_MASK_UINTS / 2) {
-			break;  // the GPU's mask buffer is full: the piece stays in the world
+		if (edits_.mask_words() + is.bits.size() > mask_room_) {
+			refused_.mask_total++;  // the GPU's mask buffer is full: the piece stays in the world
+			continue;
 		}
 		Detached d;
 		d.values.reserve(is.voxels);
@@ -839,12 +840,38 @@ bool RingSet::op_in_ring0(const EditOp &op) const {
 }
 
 void RingSet::detach_islands_far(const EditOp &op, const IslandLimits &limits) {
+	start_detect(op, limits, false);
+}
+
+struct RingSet::DetectSource {
+	RingSet *set;
+	std::shared_ptr<const EditList> ops;
+	std::unordered_map<uint64_t, std::unique_ptr<SectorOccupancy>> held;
+	// The simulation region's copy when it has seen this log (B8), else worked out here.
+	bool operator()(const IVec3s &s, SectorOccupancy &o) {
+		std::unique_ptr<SectorOccupancy> &h = held[sector_key(s)];
+		if (!h) {
+			h = std::make_unique<SectorOccupancy>();
+			if (set->region_fetch_ && set->region_fetch_(s, ops ? ops->size() : 0, *h)) {
+				set->fetch_region_++;
+			} else {
+				generate_sector_occupancy(set->gen_, ops.get(), s, *h);
+				set->fetch_generated_++;
+			}
+		}
+		o = *h;
+		return true;
+	}
+};
+
+void RingSet::start_detect(const EditOp &op, const IslandLimits &limits, bool again) {
 	const std::shared_ptr<const EditList> ops = edits_.snapshot();
 	far_pending_++;
-	pool_->push(1, [this, op, limits, ops]() {  // after ring 0's builds
+	pool_->push(1, [this, op, limits, ops, again]() {  // after ring 0's builds
 		auto d = std::make_unique<FarDetect>();
 		d->op = op;
 		d->limits = limits;
+		d->again = again;
 		d->ops_seen = ops ? ops->size() : 0;
 		int32_t lo[3], hi[3];
 		op.bounds(lo, hi);
@@ -852,18 +879,12 @@ void RingSet::detach_islands_far(const EditOp &op, const IslandLimits &limits) {
 			lo[k] -= 1;
 			hi[k] += 1;
 		}
-		const size_t need = ops ? ops->size() : 0;
-		const OccupancyFetch fetch = [this, &ops, need](const IVec3s &s, SectorOccupancy &o) {
-			// The simulation region's copy when it has seen this log (B8), else worked out here.
-			if (region_fetch_ && region_fetch_(s, need, o)) {
-				fetch_region_++;
-				return true;
-			}
-			generate_sector_occupancy(gen_, ops.get(), s, o);
-			fetch_generated_++;
-			return true;
-		};
+		auto source = std::make_shared<DetectSource>();
+		source->set = this;
+		source->ops = ops;
+		const OccupancyFetch fetch = [&source](const IVec3s &s, SectorOccupancy &o) { return (*source)(s, o); };
 		d->result = find_islands(fetch, lo, hi, limits);
+		d->look = d->result.anchored > 0 ? source : nullptr;
 		// Values brick by brick (a height column per brick, not per voxel).
 		std::unordered_map<uint64_t, std::vector<Value>> bricks;
 		auto value_at = [&](int32_t x, int32_t y, int32_t z) {
@@ -904,7 +925,117 @@ void RingSet::detach_islands_far(const EditOp &op, const IslandLimits &limits) {
 	});
 }
 
+// Was any of what a detection called ground a piece over the limits? Only to say so: after everything else.
+void RingSet::start_look(const EditOp &op, const IslandLimits &limits, std::shared_ptr<DetectSource> source) {
+	looks_pending_++;
+	pool_->push(JobPool::PRIORITIES - 1, [this, op, limits, source]() {
+		int32_t lo[3], hi[3];
+		op.bounds(lo, hi);
+		for (int k = 0; k < 3; ++k) {
+			lo[k] -= 1;
+			hi[k] += 1;
+		}
+		const OccupancyFetch fetch = [&source](const IVec3s &s, SectorOccupancy &o) { return (*source)(s, o); };
+		IslandResult seen = find_islands(fetch, lo, hi, look_limits());
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		looks_++;
+		for (const Island &is : seen.islands) {
+			bool over = is.voxels > limits.max_voxels;
+			PieceBox b;
+			for (int k = 0; k < 3; ++k) {
+				b.lo[k] = is.lo[k];
+				b.hi[k] = is.hi[k];
+				over = over || is.hi[k] - is.lo[k] > limits.max_extent;
+			}
+			b.voxels = is.voxels;
+			if (over) {
+				looked_.push_back(b);
+			}
+		}
+		seen.islands.clear();
+		look_last_ = std::move(seen);
+	});
+}
+
+namespace {
+template <typename B>
+bool boxes_meet(const B &a, const B &b) {
+	for (int k = 0; k < 3; ++k) {
+		if (a.lo[k] >= b.hi[k] || b.lo[k] >= a.hi[k]) {
+			return false;
+		}
+	}
+	return true;
+}
+} // namespace
+
+void RingSet::count_looked() {
+	std::vector<PieceBox> seen;
+	{
+		std::lock_guard<std::mutex> lock(results_mutex_);
+		seen.swap(looked_);
+		looks_pending_ -= int(looks_ - looks_counted_);
+		looks_counted_ = looks_;
+	}
+	for (const PieceBox &b : seen) {
+		bool known = false;
+		for (PieceBox &h : hanging_) {
+			if (boxes_meet(b, h)) {
+				h = b;  // dug at again
+				known = true;
+				break;
+			}
+		}
+		if (known) {
+			continue;
+		}
+		refused_.size_total++;
+		refused_.size_voxels_max = std::max(refused_.size_voxels_max, b.voxels);
+		if (hanging_.size() >= HANGING_KEPT) {
+			hanging_.erase(hanging_.begin());
+		}
+		hanging_.push_back(b);
+	}
+}
+
+RingSet::Refused RingSet::refused() const {
+	Refused r = refused_;
+	for (const NoRoom &n : no_room_) {
+		r.mask_waiting += int(n.pieces.size());
+	}
+	std::lock_guard<std::mutex> lock(results_mutex_);
+	r.look_ms_last = look_last_.ms;
+	r.look_fetch_ms_last = look_last_.fetch_ms;
+	r.look_sectors_last = look_last_.sectors_read;
+	r.looks = looks_;
+	return r;
+}
+
+void RingSet::ask_for_room(uint64_t words) {
+	// Not when it would not fit an empty log, nor once the log was too much for one Delta.
+	room_asked_ = room_asked_ || (words <= mask_room_ && compactions_failed_ == 0);
+}
+
+bool RingSet::journal_only(const EditOp &op) {
+	if (journal_on_) {
+		journal_.push_back(op);
+	}
+	return journal_on_;
+}
+
 void RingSet::take_far_islands(std::vector<Detached> &out) {
+	count_looked();
+	// Room again (a compaction landed) for pieces refused before: their cuts are looked at once more.
+	for (size_t i = 0; i < no_room_.size();) {
+		if (edits_.mask_words() + no_room_[i].words <= mask_room_) {
+			const NoRoom n = std::move(no_room_[i]);
+			no_room_.erase(no_room_.begin() + std::ptrdiff_t(i));
+			start_detect(n.op, n.limits, true);
+		} else {
+			ask_for_room(no_room_[i].words);
+			++i;
+		}
+	}
 	std::vector<std::unique_ptr<FarDetect>> done;
 	{
 		std::lock_guard<std::mutex> lock(results_mutex_);
@@ -922,13 +1053,36 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 			stale = stale || !later.empty();
 		}
 		if (stale) {
-			detach_islands_far(d->op, d->limits);  // the world changed under it: look again
+			start_detect(d->op, d->limits, d->again);  // the world changed under it: look again
 			continue;
 		}
 		last_islands_ = d->result;
+		const IslandLimits wide = look_limits();
+		if (d->look && !d->again && (d->limits.max_voxels < wide.max_voxels || d->limits.max_extent < wide.max_extent)) {
+			start_look(d->op, d->limits, std::move(d->look));
+		}
+		refused_.count_total += d->result.cut_short && !d->again ? 1 : 0;
+		NoRoom none;
 		for (Detached &det : d->found) {
-			if (edits_.mask_words() + det.shape.bits.size() > GEN_MASK_UINTS / 2) {
-				break;  // the GPU's mask buffer is full: the piece stays in the world
+			const uint64_t words = det.shape.bits.size();
+			if (edits_.mask_words() + words > mask_room_) {
+				// The GPU's mask buffer is full: the piece stays in the world, to be looked for again.
+				PieceBox b;
+				std::copy(det.shape.lo, det.shape.lo + 3, b.lo);
+				std::copy(det.shape.hi, det.shape.hi + 3, b.hi);
+				b.voxels = det.shape.voxels;
+				bool known = d->again;
+				for (const NoRoom &n : no_room_) {
+					known = known || std::any_of(n.pieces.begin(), n.pieces.end(), [&b](const PieceBox &p) { return boxes_meet(p, b); });
+				}
+				refused_.mask_total += known ? 0 : 1;
+				if (words > mask_room_) {
+					refused_.mask_never_total += known ? 0 : 1;
+					continue;
+				}
+				none.words = none.pieces.empty() ? words : std::min(none.words, words);
+				none.pieces.push_back(b);
+				continue;
 			}
 			EditOp m;
 			m.shape = EditShape::Mask;
@@ -940,6 +1094,12 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 			m.mask = std::make_shared<EditMask>(det.shape.bits);
 			add_edit(m, 0.0);  // applied within the per-frame edit budget (B8: little main-thread time)
 			out.push_back(std::move(det));
+		}
+		if (!none.pieces.empty()) {
+			none.op = d->op;
+			none.limits = d->limits;
+			ask_for_room(none.words);
+			no_room_.push_back(std::move(none));
 		}
 	}
 }
@@ -991,6 +1151,7 @@ bool RingSet::land_compaction() {
 		c = std::move(compaction_);
 	}
 	compacting_ = false;
+	room_asked_ = false;  // what still has no room asks again
 	if (!c->ok) {
 		compactions_failed_++;
 		return true;

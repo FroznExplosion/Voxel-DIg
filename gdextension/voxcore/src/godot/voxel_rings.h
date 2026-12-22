@@ -179,6 +179,17 @@ public:
 	// C++ (VoxelPhysics): settled bodies written back as Fill Mask ops (IslandPlan step 5). All or
 	// none: false when the GPU's mask buffer cannot take them.
 	bool add_ops_raw(const std::vector<vox::EditOp> &ops);
+	// The same for rings about to be left (the planet): what the log has no room for is only noted for the
+	// next rings (the mask journal). False when it is not on: those voxels are lost.
+	bool add_ops_leaving(const std::vector<vox::EditOp> &ops);
+	// PROBES: the mask words the log may hold (at most, and by default, the GPU's room).
+	void set_mask_room(int64_t words) {
+		if (set_) {
+			set_->set_mask_room(uint64_t(std::max<int64_t>(0, words)));
+		}
+	}
+	// PROBES: solid level-0 voxels in [lo, hi), from the generator and the log (any place, any size).
+	int64_t debug_count_solid(Vector3i lo, Vector3i hi) const;
 	// The planet's area switches (Docs/PlanetPlan.md section 17). While `on`, Mask ops are noted;
 	// take_mask_edits: those since the last call (null: none). play_mask_edits: into these rings, the
 	// very voxels on the chart they were made on, remapped on another. Returns the ops played.
