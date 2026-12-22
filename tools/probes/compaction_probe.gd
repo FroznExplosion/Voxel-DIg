@@ -1,6 +1,6 @@
 extends "res://tools/probes/probe.gd"
 ## Edit log compaction (Docs/BackendPlan.md B4), all rings on the CPU. Headless.
-##   - a session's ops (spheres and boxes; carve, fill, paint; an island cut loose: a Mask op) are
+##   - a session's ops (spheres and boxes; carve, fill, paint; an island cut loose: a Delta of its own) are
 ##     compacted on a worker into one Delta op that takes their place in the log;
 ##   - level 0 is exact: sampled level-0 voxels in and around every op are the same before and after
 ##     (the Delta is the voxels the ops changed);
@@ -150,7 +150,7 @@ func _run() -> void:
 		return
 	rings.islands_enabled = true
 	_dig(400, 1)
-	# An island: a tower filled up and cut (a Mask carve op).
+	# An island: a tower filled up and cut (a Delta carve op).
 	var rock := VoxelRings.make_value(Color(0.55, 0.5, 0.45), 3)
 	var t := cam + Vector3(-6.0, 0.0, 9.0)
 	t.y = rings.terrain_height(t.x, t.z)

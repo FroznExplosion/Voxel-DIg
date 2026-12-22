@@ -1,9 +1,12 @@
 #include "godot/voxel_physics.h"
 
+#include "core/far_terrain.h"
 #include "core/planet_carry.h"
+#include "core/world.h"
 
 #include <godot_cpp/core/class_db.hpp>
 
+#include <bit>
 #include <chrono>
 
 namespace godot {
@@ -39,6 +42,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
 	ClassDB::bind_method(D_METHOD("take_bodies_from", "old"), &VoxelPhysics::take_bodies_from);
 	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
+	ClassDB::bind_method(D_METHOD("debug_piece_cost", "lo", "hi", "axis", "degrees"), &VoxelPhysics::debug_piece_cost);
 	ClassDB::bind_method(D_METHOD("is_piece_at", "p"), &VoxelPhysics::is_piece_at);
 	ClassDB::bind_method(D_METHOD("walk_box", "pos", "half", "delta", "step", "delta_s"), &VoxelPhysics::walk_box);
 	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
@@ -159,7 +163,7 @@ bool VoxelPhysics::land_or_wait(vox::RingSet::Detached &d, int waited) {
 		vox::BodySet::land_speck(d, nullptr, ops, dropped);
 	}
 	if (!ops.empty() && !rings_->add_ops_raw(ops)) {
-		bodies_->add(std::move(d));  // no room for more Mask ops: a body after all
+		bodies_->add(std::move(d));  // no room for another op: a body after all
 		return true;
 	}
 	specks_landed_++;
@@ -287,6 +291,14 @@ int VoxelPhysics::take_bodies_from(const Ref<VoxelPhysics> &old) {
 		if (vox::planet_remap_pose(from, to, c.pose, c.vel, c.spin)) {
 			bodies_->add(std::move(c));
 			n++;
+			continue;
+		}
+		// Past the new grid's reach: it stays where it is.
+		std::vector<vox::EditOp> ops;
+		vox::BodySet::write_carried(c, ops);
+		if (!old->rings_->add_ops_leaving(ops)) {
+			left_lost_++;
+			left_lost_voxels_ += c.grid->voxels;
 		}
 	}
 	// Specks still waiting for the ground under them stay where they were cut.
@@ -294,10 +306,88 @@ int VoxelPhysics::take_bodies_from(const Ref<VoxelPhysics> &old) {
 		std::vector<vox::EditOp> ops;
 		int32_t dropped = 0;
 		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
-		old->rings_->add_ops_raw(ops);
+		if (!old->rings_->add_ops_leaving(ops)) {
+			left_lost_++;
+			left_lost_voxels_ += s.first.shape.voxels;
+		}
 	}
 	old->specks_.clear();
 	return n;
+}
+
+Dictionary VoxelPhysics::debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis, double degrees) const {
+	Dictionary d;
+	if (rings_.is_null()) {
+		return d;
+	}
+	using Clock = std::chrono::steady_clock;
+	auto ms_since = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+	const std::shared_ptr<const vox::EditList> ops = rings_->ring_set()->edits().snapshot();
+	auto g = std::make_shared<vox::BodyGrid>();
+	const int32_t a[3] = { lo.x, lo.y, lo.z }, b[3] = { hi.x, hi.y, hi.z };
+	for (int k = 0; k < 3; ++k) {
+		g->dims[k] = b[k] - a[k];
+	}
+	g->words_per_row = uint32_t((g->dims[0] + 63) / 64);
+	g->bits.assign(size_t(g->dims[1]) * size_t(g->dims[2]) * g->words_per_row, 0);
+	std::vector<vox::Value> all(size_t(g->dims[0]) * size_t(g->dims[1]) * size_t(g->dims[2]), 0);
+	std::vector<vox::Value> dense(vox::BRICK_VOXELS);
+	for (int32_t bz = a[2] >> 4; bz <= (b[2] - 1) >> 4; ++bz) {
+		for (int32_t by = a[1] >> 4; by <= (b[1] - 1) >> 4; ++by) {
+			for (int32_t bx = a[0] >> 4; bx <= (b[0] - 1) >> 4; ++bx) {
+				vox::generate_brick_values(rings_->ring_set()->generator(), ops.get(), bx, by, bz, dense.data());
+				for (int i = 0; i < vox::BRICK_VOXELS; ++i) {
+					const int32_t x = bx * 16 + (i & 15) - a[0], y = by * 16 + ((i >> 4) & 15) - a[1], z = bz * 16 + (i >> 8) - a[2];
+					if (dense[i] != 0 && x >= 0 && y >= 0 && z >= 0 && x < g->dims[0] && y < g->dims[1] && z < g->dims[2]) {
+						const size_t row = size_t(z) * size_t(g->dims[1]) + size_t(y);
+						g->bits[row * g->words_per_row + size_t(x >> 6)] |= uint64_t(1) << (x & 63);
+						all[row * size_t(g->dims[0]) + size_t(x)] = dense[i];
+					}
+				}
+			}
+		}
+	}
+	for (size_t i = 0; i < all.size(); ++i) {
+		if (i % size_t(g->dims[0]) == 0) {
+			g->prefix.push_back(uint32_t(g->values.size()));
+		}
+		if (all[i] != 0) {
+			g->values.push_back(all[i]);
+		}
+	}
+	g->voxels = uint32_t(g->values.size());
+	auto t = Clock::now();
+	const vox::EditOp carve = vox::bits_op(a, b, g->bits.data(), vox::EditMode::Carve, 0);
+	d["carve_ms"] = ms_since(t);
+	d["carve_uints"] = int64_t(carve.piece_uints());
+	vox::BodySet::Carried c;
+	c.grid = g;
+	const Quaternion q(axis.normalized(), float(Math::deg_to_rad(degrees)));
+	const float rot[4] = { float(q.x), float(q.y), float(q.z), float(q.w) };
+	for (int k = 0; k < 4; ++k) {
+		c.pose.rot[k] = rot[k];
+	}
+	for (int k = 0; k < 3; ++k) {
+		c.pose.pos[k] = double(a[k]) * double(vox::VOXEL_SIZE_M);
+	}
+	std::vector<vox::EditOp> fill;
+	t = Clock::now();
+	vox::BodySet::write_carried(c, fill);
+	d["settle_ms"] = ms_since(t);
+	d["settle_uints"] = fill.empty() ? int64_t(0) : int64_t(fill[0].piece_uints());
+	int64_t n = 0;
+	uint32_t words[vox::BRICK_VOXELS / 32];
+	for (uint32_t i = 0; !fill.empty() && i < fill[0].delta->bricks(); ++i) {
+		fill[0].delta->brick_bits(i, words);
+		for (const uint32_t w : words) {
+			n += std::popcount(w);
+		}
+	}
+	d["ops"] = int64_t(fill.size());
+	d["voxels"] = int64_t(g->voxels);
+	d["settle_voxels"] = n;
+	d["pool_uints"] = int64_t(g->gpu_uints());
+	return d;
 }
 
 int VoxelPhysics::write_bodies() {
@@ -305,16 +395,27 @@ int VoxelPhysics::write_bodies() {
 		return 0;
 	}
 	const int n = bodies_->stats().bodies;
-	std::vector<vox::EditOp> ops;
-	bodies_->write_all(ops);
+	// One by one: a big one the log has no room for does not take the others with it.
+	std::vector<vox::BodySet::Carried> all;
+	bodies_->take_all(all);
+	auto put = [this](const std::vector<vox::EditOp> &ops, uint32_t voxels) {
+		if (!rings_->add_ops_leaving(ops)) {
+			left_lost_++;
+			left_lost_voxels_ += voxels;
+		}
+	};
+	for (const vox::BodySet::Carried &c : all) {
+		std::vector<vox::EditOp> ops;
+		vox::BodySet::write_carried(c, ops);
+		put(ops, c.grid->voxels);
+	}
 	for (auto &s : specks_) {
+		std::vector<vox::EditOp> ops;
 		int32_t dropped = 0;
 		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
+		put(ops, s.first.shape.voxels);
 	}
 	specks_.clear();
-	if (!ops.empty()) {
-		rings_->add_ops_raw(ops);
-	}
 	return n;
 }
 
@@ -405,6 +506,12 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["awake"] = s.awake;
 	d["added_total"] = int64_t(s.added_total);
 	d["dropped_total"] = int64_t(s.dropped_total);
+	// Voxels gone for good, and pieces waiting for room in the edit log (Docs/Handoff-BigPieces.md step 1).
+	d["lost_total"] = int64_t(s.dropped_total + left_lost_);
+	d["lost_voxels"] = int64_t(s.dropped_voxels + left_lost_voxels_);
+	d["refused_write"] = int64_t(s.refused_total);
+	d["refused_write_waiting"] = s.refused_waiting;
+	d["pool_uints"] = int64_t(vox::OBJECT_POOL_UINTS);
 	d["evicted_total"] = int64_t(s.evicted_total);
 	d["specks_landed"] = int64_t(specks_landed_);
 	d["specks_voxels"] = int64_t(specks_voxels_);
@@ -441,6 +548,7 @@ Array VoxelPhysics::get_bodies() const {
 		e["rotation"] = Quaternion(o.pose.rot[0], o.pose.rot[1], o.pose.rot[2], o.pose.rot[3]);
 		e["size"] = Vector3i(o.grid->dims[0], o.grid->dims[1], o.grid->dims[2]);
 		e["voxels"] = int64_t(o.grid->voxels);
+		e["gpu_uints"] = int64_t(o.grid->gpu_uints());  // what the objects pass's pool must hold of it
 		out.push_back(e);
 	}
 	return out;

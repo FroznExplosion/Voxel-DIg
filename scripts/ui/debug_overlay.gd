@@ -66,6 +66,29 @@ func _process(delta: float) -> void:
 	_label.text = text()
 
 
+## What went wrong with loose pieces since the world was made ("" when nothing did): each is counted once.
+## Too big or cut past the count: they hang in the air. No room in the edit log: they wait for a
+## compaction. Unseen: solid, but the objects pass has no room for them. Lost: their voxels are gone.
+static func piece_trouble(world: VoxelRings, physics: VoxelPhysics, renderer: VoxelRenderer) -> String:
+	var i: Dictionary = world.get_island_stats()
+	var b: Dictionary = physics.get_body_stats()
+	var r: Dictionary = renderer.get_stats()
+	var out := PackedStringArray()
+	if int(i.get("refused_size", 0)) > 0:
+		out.append("%d too big to fall (largest %.2f M voxels, limit %.2f M)" % [i.refused_size, int(i.refused_size_voxels_max) / 1e6, int(i.max_voxels) / 1e6])
+	if int(i.get("refused_count", 0)) > 0:
+		out.append("%d cuts into more than %d pieces" % [i.refused_count, i.max_islands])
+	if int(i.get("refused_room", 0)) > 0:
+		out.append("%d with no room in the edit log (%d waiting, %d never fit)" % [i.refused_room, i.refused_room_waiting, i.refused_room_never])
+	if int(b.get("refused_write", 0)) > 0:
+		out.append("%d could not settle at once (%d waiting)" % [b.refused_write, b.refused_write_waiting])
+	if int(r.get("objects_unseen_total", 0)) > 0:
+		out.append("%d not drawn (%d now)" % [r.objects_unseen_total, r.objects_unseen])
+	if int(b.get("lost_total", 0)) > 0:
+		out.append("%d LOST (%d voxels)" % [b.lost_total, b.lost_voxels])
+	return "" if out.is_empty() else "PIECES REFUSED: " + ", ".join(out)
+
+
 func text() -> String:
 	var vp := get_viewport().get_viewport_rid()
 	var r: Dictionary = scene.renderer.get_stats()
@@ -107,6 +130,11 @@ func text() -> String:
 		var cst: Dictionary = scene.world.get_compaction_stats()
 		lines.append("edit log: %d live ops (of %d), %d compactions%s" % [cst.live_ops, cst.ops, cst.done,
 				(", Delta %.1f MB" % (int(cst.delta_uints) * 4 / 1e6)) if int(cst.delta_uints) > 0 else ""])
+		if "physics" in scene and scene.physics != null:
+			var bs: Dictionary = scene.physics.get_body_stats()
+			var trouble := piece_trouble(scene.world, scene.physics, scene.renderer)
+			lines.append("loose pieces: %d (%d awake), step %.2f ms, %d settled%s" % [bs.get("bodies", 0), bs.get("awake", 0),
+					bs.get("step_ms_last", 0.0), bs.get("settled_total", 0), "; none refused or lost" if trouble == "" else "; " + trouble])
 	if "water" in scene and scene.water != null:
 		var ws: Dictionary = scene.water.get_stats()
 		if not ws.busy:

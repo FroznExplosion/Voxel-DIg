@@ -15,7 +15,9 @@ int32_t floor_div(int32_t a, int32_t b) {
 }
 
 constexpr uint32_t SAVE_MAGIC = 0x44455856u;  // "VXED"
-constexpr uint32_t SAVE_VERSION = 3;  // 3: Delta ops (their uints follow the masks); 2: Mask ops; 1 and 2 still load
+// 4: pieces are Delta ops (EditOp::r tells the compacted head from them), kind 2 has a value. Before: 3 had one
+// Delta, the head, and 2 and 3 a Mask op per value of a piece (its words after the ops). 1 to 3 still load.
+constexpr uint32_t SAVE_VERSION = 4;
 constexpr size_t SAVE_OP_BYTES = 36;
 
 } // namespace
@@ -42,16 +44,6 @@ void EditOp::bounds_at(int level, int32_t lo[3], int32_t hi[3]) const {
 	}
 }
 
-bool EditOp::mask_bit(int32_t x, int32_t y, int32_t z) const {
-	if (!mask) {
-		return false;
-	}
-	const uint32_t dx = uint32_t(x - a[0]);
-	const size_t row = size_t(z - a[2]) * size_t(b[1] - a[1]) + size_t(y - a[1]);
-	const size_t w = row * mask_words_per_row() + (dx >> 6);
-	return w < mask->size() && (((*mask)[w] >> (dx & 63)) & 1u) != 0;
-}
-
 bool EditOp::contains(int level, int32_t x, int32_t y, int32_t z) const {
 	const int64_t s = int64_t(1) << level;
 	// Doubled level-0 coordinates: the voxel's centre is (2x + 1) s / 2.
@@ -69,17 +61,6 @@ bool EditOp::contains(int level, int32_t x, int32_t y, int32_t z) const {
 		}
 		Value unused;
 		return delta->lookup(v[0], v[1], v[2], unused);
-	}
-	if (shape == EditShape::Mask) {
-		// The level-0 voxel holding the centre (floor of p / 2), inside the box, with its bit set.
-		int32_t v[3];
-		for (int k = 0; k < 3; ++k) {
-			v[k] = int32_t(p[k] >> 1);
-			if (v[k] < a[k] || v[k] >= b[k]) {
-				return false;
-			}
-		}
-		return mask_bit(v[0], v[1], v[2]);
 	}
 	if (shape == EditShape::Sphere) {
 		int64_t d2 = 0;
@@ -164,28 +145,50 @@ int64_t EditDelta::find(int32_t bx, int32_t by, int32_t bz) const {
 	return -1;
 }
 
-bool EditDelta::lookup(int32_t x, int32_t y, int32_t z, Value &v) const {
-	const int64_t i = find(x >> 4, y >> 4, z >> 4);
-	if (i < 0) {
+void EditDelta::brick_at(uint32_t i, int32_t b[3]) const {
+	const uint64_t k = uint64_t(gpu[8 + 2 * size_t(i)]) | (uint64_t(gpu[9 + 2 * size_t(i)]) << 32);
+	b[0] = int32_t((k >> 42) & 0x1FFFFFu) - (1 << 20);
+	b[1] = int32_t((k >> 21) & 0x1FFFFFu) - (1 << 20);
+	b[2] = int32_t(k & 0x1FFFFFu) - (1 << 20);
+}
+
+void EditDelta::brick_bits(uint32_t i, uint32_t words[128]) const {
+	const uint32_t *rec = gpu.data() + 8 + 2 * size_t(bricks()) + 4 * size_t(i);
+	if (rec[0] == 0) {
+		std::fill(words, words + BRICK_VOXELS / 32, ~0u);
+	} else {
+		std::copy(gpu.data() + rec[2], gpu.data() + rec[2] + BRICK_VOXELS / 32, words);
+	}
+}
+
+EditDelta::Brick EditDelta::brick(int32_t bx, int32_t by, int32_t bz) const {
+	const int64_t i = find(bx, by, bz);
+	return i < 0 ? Brick() : Brick{ gpu.data(), gpu.data() + 8 + 2 * size_t(bricks()) + 4 * size_t(i) };
+}
+
+bool EditDelta::Brick::get(uint32_t bit, Value &v) const {
+	if (!rec) {
 		return false;
 	}
-	const uint32_t *rec = gpu.data() + 8 + 2 * size_t(bricks()) + 4 * size_t(i);
 	if (rec[0] == 0) {
 		v = rec[1];
 		return true;
 	}
-	const uint32_t bit = uint32_t(dense_index(x & 15, y & 15, z & 15));
-	const uint32_t word = gpu[rec[2] + (bit >> 5)];
+	const uint32_t word = base[rec[2] + (bit >> 5)];
 	if (((word >> (bit & 31)) & 1u) == 0) {
 		return false;
 	}
 	if (rec[0] == 2) {
-		v = 0;
+		v = rec[1];
 		return true;
 	}
-	const uint32_t idx = gpu[rec[3] + (bit >> 5)] + uint32_t(std::popcount(word & ((1u << (bit & 31)) - 1u)));
-	v = rec[0] == 1 ? gpu[rec[1] + idx] : gpu[rec[1] + 1 + ((gpu[rec[1] + 17 + (idx >> 3)] >> ((idx & 7) * 4)) & 15u)];
+	const uint32_t idx = base[rec[3] + (bit >> 5)] + uint32_t(std::popcount(word & ((1u << (bit & 31)) - 1u)));
+	v = rec[0] == 1 ? base[rec[1] + idx] : base[rec[1] + 1 + ((base[rec[1] + 17 + (idx >> 3)] >> ((idx & 7) * 4)) & 15u)];
 	return true;
+}
+
+bool EditDelta::lookup(int32_t x, int32_t y, int32_t z, Value &v) const {
+	return brick(x >> 4, y >> 4, z >> 4).get(uint32_t(dense_index(x & 15, y & 15, z & 15)), v);
 }
 
 bool EditDelta::touches_sector(int level, int32_t sx, int32_t sy, int32_t sz) const {
@@ -199,8 +202,8 @@ void EditDelta::build_sectors() {
 	sectors.assign(8, {});
 	const uint32_t n = bricks();
 	for (uint32_t i = 0; i < n; ++i) {
-		const uint64_t k = uint64_t(gpu[8 + 2 * i]) | (uint64_t(gpu[9 + 2 * i]) << 32);
-		const int32_t b[3] = { int32_t((k >> 42) & 0x1FFFFFu) - (1 << 20), int32_t((k >> 21) & 0x1FFFFFu) - (1 << 20), int32_t(k & 0x1FFFFFu) - (1 << 20) };
+		int32_t b[3];
+		brick_at(i, b);
 		for (int L = 0; L < 8; ++L) {
 			sectors[L].push_back(key(b[0] >> (2 + L), b[1] >> (2 + L), b[2] >> (2 + L)));
 		}
@@ -211,18 +214,166 @@ void EditDelta::build_sectors() {
 	}
 }
 
+void DeltaWriter::add(int32_t bx, int32_t by, int32_t bz, const uint32_t *words, const Value *dense) {
+	const int32_t o[3] = { bx * BRICK_VOX, by * BRICK_VOX, bz * BRICK_VOX };
+	uint32_t n = 0;
+	bool same = true;
+	Value first = 0;
+	Value pal[16];
+	uint32_t n_pal = 0;  // 17: too many
+	for (int row = 0; row < BRICK_VOX * BRICK_VOX; ++row) {
+		uint32_t m = (words[row >> 1] >> ((row & 1) * 16)) & 0xFFFFu;
+		if (m == 0) {
+			continue;
+		}
+		const int32_t y = o[1] + (row & 15), z = o[2] + (row >> 4);
+		auto grow = [&](int32_t lo[3], int32_t hi[3], uint32_t bits) {
+			lo[0] = std::min(lo[0], o[0] + std::countr_zero(bits));
+			hi[0] = std::max(hi[0], o[0] + 32 - std::countl_zero(bits));
+			lo[1] = std::min(lo[1], y);
+			hi[1] = std::max(hi[1], y + 1);
+			lo[2] = std::min(lo[2], z);
+			hi[2] = std::max(hi[2], z + 1);
+		};
+		grow(lo_, hi_, m);
+		uint32_t solid = 0;
+		while (m) {
+			const int x = std::countr_zero(m);
+			m &= m - 1;
+			const Value v = dense[row * BRICK_VOX + x];
+			solid |= (v != 0 ? 1u : 0u) << x;
+			if (n++ == 0) {
+				first = v;
+			}
+			same = same && v == first;
+			if (n_pal <= 16 && std::find(pal, pal + n_pal, v) == pal + n_pal) {
+				if (n_pal < 16) {
+					pal[n_pal] = v;
+				}
+				n_pal++;
+			}
+		}
+		if (solid) {
+			grow(solid_lo_, solid_hi_, solid);
+		}
+	}
+	if (n == 0) {
+		return;
+	}
+	voxels_ += n;
+	keys_.push_back(EditDelta::key(bx, by, bz));
+	if (n == uint32_t(BRICK_VOXELS) && same) {
+		recs_.insert(recs_.end(), { 0u, first, 0u, 0u });
+		return;
+	}
+	const uint32_t at_words = uint32_t(data_.size());
+	data_.insert(data_.end(), words, words + BRICK_VOXELS / 32);
+	if (same) {
+		recs_.insert(recs_.end(), { 2u, first, at_words, 0u });
+		return;
+	}
+	const uint32_t at_prefix = uint32_t(data_.size());
+	uint32_t before = 0;
+	for (int w = 0; w < BRICK_VOXELS / 32; ++w) {
+		data_.push_back(before);
+		before += uint32_t(std::popcount(words[w]));
+	}
+	const uint32_t at_values = uint32_t(data_.size());
+	// Few values (a fill, paint, natural ground): a palette and 4-bit indices.
+	const bool packed = n_pal <= 16;
+	if (packed) {
+		data_.resize(data_.size() + 1 + 16 + (n + 7) / 8, 0u);
+		data_[at_values] = n_pal;
+		std::copy(pal, pal + n_pal, data_.begin() + at_values + 1);
+	}
+	uint32_t k = 0;
+	for (int w = 0; w < BRICK_VOXELS / 32; ++w) {
+		uint32_t m = words[w];
+		while (m) {
+			const Value v = dense[w * 32 + std::countr_zero(m)];
+			m &= m - 1;
+			if (packed) {
+				data_[at_values + 17 + (k >> 3)] |= uint32_t(std::find(pal, pal + n_pal, v) - pal) << ((k & 7) * 4);
+			} else {
+				data_.push_back(v);
+			}
+			k++;
+		}
+	}
+	recs_.insert(recs_.end(), { packed ? 3u : 1u, at_values, at_words, at_prefix });
+}
+
+EditOp DeltaWriter::finish(EditMode mode) {
+	const uint32_t n = bricks();
+	const uint32_t head = 8 + 6 * n;
+	auto d = std::make_shared<EditDelta>();
+	d->gpu.reserve(uints());
+	d->gpu.assign(8 + 2 * size_t(n), 0u);
+	d->gpu[0] = n;
+	EditOp op;
+	op.shape = EditShape::Delta;
+	op.mode = mode;
+	for (int k = 0; k < 3; ++k) {
+		d->gpu[1 + k] = uint32_t(solid_lo_[k]);
+		d->gpu[4 + k] = uint32_t(solid_hi_[k]);
+		op.a[k] = n ? lo_[k] : 0;
+		op.b[k] = n ? hi_[k] : 0;
+	}
+	for (uint32_t i = 0; i < n; ++i) {
+		d->gpu[8 + 2 * i] = uint32_t(keys_[i]);
+		d->gpu[9 + 2 * i] = uint32_t(keys_[i] >> 32);
+		uint32_t *rec = &recs_[4 * size_t(i)];
+		rec[1] += rec[0] == 1 || rec[0] == 3 ? head : 0;  // where the values are, not a value
+		rec[2] += rec[0] != 0 ? head : 0;
+		rec[3] += rec[0] == 1 || rec[0] == 3 ? head : 0;
+	}
+	d->gpu.insert(d->gpu.end(), recs_.begin(), recs_.end());
+	d->gpu.insert(d->gpu.end(), data_.begin(), data_.end());
+	d->build_sectors();
+	op.delta = std::move(d);
+	return op;
+}
+
+uint32_t row_bits16(const uint64_t *row, int32_t n, int32_t at) {
+	const int32_t lo = std::max(at, 0), hi = std::min(at + 16, n);
+	if (lo >= hi) {
+		return 0;
+	}
+	const int32_t w = lo >> 6, s = lo & 63;
+	uint64_t v = row[w] >> s;
+	if (s > 48 && (w + 1) * 64 < n) {
+		v |= row[w + 1] << (64 - s);
+	}
+	return uint32_t(v & ((uint64_t(1) << (hi - lo)) - 1)) << (lo - at);
+}
+
+EditOp bits_op(const int32_t a[3], const int32_t b[3], const uint64_t *bits, EditMode mode, Value value) {
+	const int32_t nx = b[0] - a[0], ny = b[1] - a[1];
+	const size_t wpr = size_t((nx + 63) / 64);
+	std::vector<Value> dense(BRICK_VOXELS, mode == EditMode::Carve ? Value(0) : value);
+	uint32_t words[BRICK_VOXELS / 32];
+	DeltaWriter w;
+	for (int32_t bx = a[0] >> 4; bx <= (b[0] - 1) >> 4; ++bx) {
+		for (int32_t by = a[1] >> 4; by <= (b[1] - 1) >> 4; ++by) {
+			for (int32_t bz = a[2] >> 4; bz <= (b[2] - 1) >> 4; ++bz) {
+				std::fill(words, words + BRICK_VOXELS / 32, 0u);
+				for (int32_t z = std::max(a[2], bz * 16); z < std::min(b[2], bz * 16 + 16); ++z) {
+					for (int32_t y = std::max(a[1], by * 16); y < std::min(b[1], by * 16 + 16); ++y) {
+						const uint64_t *row = bits + (size_t(z - a[2]) * size_t(ny) + size_t(y - a[1])) * wpr;
+						const int r = (y & 15) + 16 * (z & 15);
+						words[r >> 1] |= row_bits16(row, nx, bx * 16 - a[0]) << ((r & 1) * 16);
+					}
+				}
+				w.add(bx, by, bz, words, dense.data());  // (nothing when none is set)
+			}
+		}
+	}
+	return w.finish(mode);
+}
+
 uint64_t EditOp::volume() const {
 	if (shape == EditShape::Delta) {
 		return delta ? uint64_t(delta->bricks()) * BRICK_VOXELS : 0;
-	}
-	if (shape == EditShape::Mask) {
-		uint64_t n = 0;
-		if (mask) {
-			for (uint64_t w : *mask) {
-				n += uint64_t(std::popcount(w));
-			}
-		}
-		return n;
 	}
 	if (shape == EditShape::Sphere) {
 		const double rr = double(r);
@@ -307,9 +458,7 @@ void EditLog::append(const EditOp &op) {
 		ch.all = l.tail_chunk_;
 	}
 	snap_ = std::make_shared<const EditList>(l);
-	if (op.shape == EditShape::Mask && op.mask) {
-		mask_words_ += op.mask->size();
-	}
+	piece_uints_ += op.piece_uints();
 }
 
 void EditLog::compact(size_t n, const EditOp &delta) {
@@ -317,6 +466,8 @@ void EditLog::compact(size_t n, const EditOp &delta) {
 		return;
 	}
 	EditList next = cur_;
+	EditOp head = delta;
+	head.r = 1;
 	EditOp empty;
 	empty.shape = EditShape::Box;  // a = b = 0: touches nothing
 	const size_t last_c = (n - 1) / EditList::CHUNK;
@@ -327,7 +478,7 @@ void EditLog::compact(size_t n, const EditOp &delta) {
 		const size_t c0 = c * EditList::CHUNK;
 		for (size_t k = 0; k < EditList::CHUNK; ++k) {
 			const size_t i = c0 + k;
-			ch->ops[k] = i + 1 < n ? empty : (i + 1 == n ? delta : (i < cur_.n_ ? cur_[i] : EditOp()));
+			ch->ops[k] = i + 1 < n ? empty : (i + 1 == n ? head : (i < cur_.n_ ? cur_[i] : EditOp()));
 		}
 		// Boxes of the ops written so far (blocks and the chunk when complete; else the tails).
 		const size_t end = std::min(cur_.n_, c0 + EditList::CHUNK);
@@ -356,11 +507,9 @@ void EditLog::compact(size_t n, const EditOp &delta) {
 		}
 		next.chunks_[c] = std::move(ch);
 	}
-	mask_words_ = 0;
+	piece_uints_ = 0;
 	for (size_t i = n; i < next.n_; ++i) {
-		if (next[i].shape == EditShape::Mask && next[i].mask) {
-			mask_words_ += next[i].mask->size();
-		}
+		piece_uints_ += next[i].piece_uints();
 	}
 	base_ = n - 1;
 	cur_ = std::move(next);
@@ -388,14 +537,11 @@ std::vector<uint8_t> EditLog::save() const {
 	const size_t first = base_;
 	const size_t n = size() - first;
 	std::vector<uint8_t> out(12 + n * SAVE_OP_BYTES);
-	// Mask ops: then, per Mask op in order, its word count and its words; then per Delta op its uint
-	// count and its uints.
+	// Then per Delta op in order its uint count and its uints.
 	size_t extra = 0;
 	for (size_t i = 0; i < n; ++i) {
 		const EditOp &op = cur_[first + i];
-		if (op.shape == EditShape::Mask) {
-			extra += 4 + (op.mask ? op.mask->size() * 8 : 0);
-		} else if (op.shape == EditShape::Delta) {
+		if (op.shape == EditShape::Delta) {
 			extra += 4 + (op.delta ? op.delta->gpu.size() * 4 : 0);
 		}
 	}
@@ -416,18 +562,6 @@ std::vector<uint8_t> EditLog::save() const {
 		put(at + 32, uint32_t(op.r));
 	}
 	size_t at = 12 + n * SAVE_OP_BYTES;
-	for (size_t i = 0; i < n; ++i) {
-		const EditOp &op = cur_[first + i];
-		if (op.shape != EditShape::Mask) {
-			continue;
-		}
-		const size_t words = op.mask ? op.mask->size() : 0;
-		put(at, uint32_t(words));
-		if (words) {
-			std::memcpy(out.data() + at + 4, op.mask->data(), words * 8);
-		}
-		at += 4 + words * 8;
-	}
 	for (size_t i = 0; i < n; ++i) {
 		const EditOp &op = cur_[first + i];
 		if (op.shape != EditShape::Delta) {
@@ -452,6 +586,7 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 	if (size < 12 || get(0) != SAVE_MAGIC || get(4) < 1 || get(4) > SAVE_VERSION) {
 		return false;
 	}
+	const uint32_t version = get(4);
 	const size_t n = get(8);
 	if (size < 12 + n * SAVE_OP_BYTES) {
 		return false;
@@ -472,9 +607,11 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 			op.b[k] = int32_t(get(at + 20 + 4 * k));
 		}
 		op.r = int32_t(get(at + 32));
+		if (op.shape == EditShape::Delta && version < 4) {
+			op.r = 1;  // the only one there was
+		}
 	}
 	size_t at = 12 + n * SAVE_OP_BYTES;
-	uint64_t mask_words = 0;
 	for (size_t i = 0; i < n; ++i) {
 		EditOp &op = list[i];
 		if (op.shape != EditShape::Mask) {
@@ -484,20 +621,22 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 			return false;
 		}
 		const size_t words = get(at);
-		const size_t want = size_t(op.b[1] - op.a[1]) * size_t(op.b[2] - op.a[2]) * op.mask_words_per_row();
-		if (words != want || at + 4 + words * 8 > size || op.b[0] <= op.a[0] || op.b[1] <= op.a[1] || op.b[2] <= op.a[2]) {
+		if (version >= 4 || op.mode == EditMode::Paint || op.b[0] <= op.a[0] || op.b[1] <= op.a[1] || op.b[2] <= op.a[2]) {
 			return false;
 		}
-		auto m = std::make_shared<EditMask>(words);
-		std::memcpy(m->data(), data + at + 4, words * 8);
-		op.mask = std::move(m);
-		mask_words += words;
+		const size_t want = size_t(op.b[1] - op.a[1]) * size_t(op.b[2] - op.a[2]) * size_t((op.b[0] - op.a[0] + 63) / 64);
+		if (words != want || at + 4 + words * 8 > size) {
+			return false;
+		}
+		std::vector<uint64_t> bits(words);
+		std::memcpy(bits.data(), data + at + 4, words * 8);
+		op = bits_op(op.a, op.b, bits.data(), op.mode, op.value);
 		at += 4 + words * 8;
 	}
 	for (size_t i = 0; i < n; ++i) {
 		EditOp &op = list[i];
-		if (op.shape != EditShape::Delta) {
-			continue;
+		if (op.shape != EditShape::Delta || op.delta) {
+			continue;  // (one with its data was a Mask op above)
 		}
 		if (at + 4 > size) {
 			return false;
@@ -520,7 +659,6 @@ bool EditLog::load(const uint8_t *data, size_t size) {
 	for (const EditOp &op : list) {
 		append(op);
 	}
-	(void)mask_words;
 	return true;
 }
 
@@ -543,7 +681,7 @@ bool apply_op_brick(const EditOp &op, int level, const int32_t origin[3], Value 
 			while (m) {
 				const uint32_t b = uint32_t(std::countr_zero(m));
 				m &= m - 1;
-				dense[w * 32 + b] = rec[0] == 2 ? Value(0) : (rec[0] == 1 ? d.gpu[rec[1] + at] : d.gpu[rec[1] + 1 + ((d.gpu[rec[1] + 17 + (at >> 3)] >> ((at & 7) * 4)) & 15u)]);
+				dense[w * 32 + b] = rec[0] == 2 ? Value(rec[1]) : (rec[0] == 1 ? d.gpu[rec[1] + at] : d.gpu[rec[1] + 1 + ((d.gpu[rec[1] + 17 + (at >> 3)] >> ((at & 7) * 4)) & 15u)]);
 				at++;
 			}
 		}

@@ -27,7 +27,7 @@ namespace godot {
 
 // The ring world: generation on worker threads, commits and packing on the main thread under a time
 // and byte budget (D4, D6), uploads applied by the renderer on its next frame (no read-backs).
-// Edits only the simulations made (Mask ops: pieces cut loose, bodies written back), with the chart
+// Edits only the simulations made (a Delta op each: pieces cut loose, bodies written back), with the chart
 // they were made on, for the next area's rings (VoxelRings.take_mask_edits / play_mask_edits).
 class VoxelMaskEdits : public RefCounted {
 	GDCLASS(VoxelMaskEdits, RefCounted)
@@ -37,7 +37,7 @@ protected:
 
 public:
 	int get_count() const { return int(ops.size()); }
-	static Ref<VoxelMaskEdits> debug_box(const Quaternion &chart, Vector3i lo, Vector3i size, int mode, int value);
+	static Ref<VoxelMaskEdits> debug_box(const Quaternion &chart, Vector3i lo, Vector3i size, int mode, int value, int values);
 	std::vector<vox::EditOp> ops;
 	float chart[4] = { 0, 0, 0, 1 };
 };
@@ -176,10 +176,21 @@ public:
 		}
 		detached_.clear();
 	}
-	// C++ (VoxelPhysics): settled bodies written back as Fill Mask ops (IslandPlan step 5). All or
-	// none: false when the GPU's mask buffer cannot take them.
+	// C++ (VoxelPhysics): settled bodies written back, a Fill op each (IslandPlan step 5). All or
+	// none: false when the GPU's room for pieces cannot take them.
 	bool add_ops_raw(const std::vector<vox::EditOp> &ops);
-	// The planet's area switches (Docs/PlanetPlan.md section 17). While `on`, Mask ops are noted;
+	// The same for rings about to be left (the planet): what the log has no room for is only noted for the
+	// next rings (the mask journal). False when it is not on: those voxels are lost.
+	bool add_ops_leaving(const std::vector<vox::EditOp> &ops);
+	// PROBES: the uints of pieces the log may hold (at most, and by default, the GPU's room).
+	void set_log_room(int64_t uints) {
+		if (set_) {
+			set_->set_log_room(uint64_t(std::max<int64_t>(0, uints)));
+		}
+	}
+	// PROBES: solid level-0 voxels in [lo, hi), from the generator and the log (any place, any size).
+	int64_t debug_count_solid(Vector3i lo, Vector3i hi) const;
+	// The planet's area switches (Docs/PlanetPlan.md section 17). While `on`, pieces' ops are noted;
 	// take_mask_edits: those since the last call (null: none). play_mask_edits: into these rings, the
 	// very voxels on the chart they were made on, remapped on another. Returns the ops played.
 	void set_mask_journal(bool on);
@@ -285,7 +296,9 @@ private:
 	void run_detach();
 	double edit_apply_ms_last_ = 0.0;
 	size_t ops_uploaded_ = 0;  // edit ops already sent to BUF_GEN_OPS
-	size_t mask_uints_uploaded_ = 0;  // words of Mask ops in BUF_GEN_MASKS
+	size_t piece_uints_uploaded_ = 0;  // the pieces' data in BUF_GEN_DELTAS
+	size_t piece_sent_ = 0;            // ... of the next one, part of it so far
+	bool ops_held_ = false;            // the next op's data is still on its way: nothing is generated without it
 	// Log compaction on the GPU (B4): op i of the log is GPU op i - gpu_base_; the Delta at gpu_base_
 	// reads half delta_half_ of the delta area. A new Delta is uploaded into the other half
 	// (delta_sent_ uints so far) before the log switches to it.

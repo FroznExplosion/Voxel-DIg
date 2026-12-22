@@ -13,8 +13,8 @@
 //
 //   - A body asleep for SETTLE_FRAMES is written back into the world (IslandPlan step 5): a worker
 //     voxelizes it at its pose (every level-0 voxel whose centre falls in one of its voxels, so no
-//     holes when rotated) into Fill Mask ops, one per distinct value; the main thread hands them to
-//     `write` and removes the body once they are applied. If it woke meanwhile, the result is dropped.
+//     holes when rotated) into one Fill op with all its values; the main thread hands it to
+//     `write` and removes the body once it is applied. If it woke meanwhile, the result is dropped.
 //
 // Units: metres, Y up. A body's pose is the transform of its grid's corner (the island's lo corner,
 // voxel (0, 0, 0)), in world space.
@@ -86,12 +86,14 @@ public:
 	// Every body, out of this set (its Jolt bodies removed).
 	void take_all(std::vector<Carried> &out);
 	void add(Carried &&c);
-	// Every body voxelized where it is now, as Fill Mask ops, and out of this set.
+	// Every body voxelized where it is now, as Fill ops, and out of this set.
 	void write_all(std::vector<EditOp> &ops);
+	// One body so, out of any set.
+	static void write_carried(const Carried &c, std::vector<EditOp> &ops);
 
 	// Specks (B7): pieces under SPECK_VOXELS (voxels left touching only at an edge or a corner, crumbs)
 	// are not bodies. They drop straight down until a voxel would meet the ground and are written there
-	// at once (Fill Mask ops, one per value). `known` false: a sector below is not available yet
+	// at once (one Fill op). `known` false: a sector below is not available yet
 	// (try again next frame). At most MAX_DROP voxels down; past that they stay where they were cut.
 	// `src` null: written where it was cut (no drop).
 	static constexpr uint32_t SPECK_VOXELS = 64;
@@ -101,7 +103,7 @@ public:
 	void add_focus(TerrainCollision &tc) const;
 	// Main thread, once a frame after TerrainCollision::update: add bodies that are ready, step the
 	// world by `dt`, read the poses, drop bodies that fell out of the world or are over the cap.
-	// `write` (may be empty: no write-back) applies a settled body's Fill Mask ops to the world and
+	// `write` (may be empty: no write-back) applies a settled body's Fill op to the world and
 	// returns false when it cannot (the body then stays).
 	using WriteBack = std::function<bool(const std::vector<EditOp> &ops)>;
 	void update(const TerrainCollision &tc, float dt, const WriteBack &write = WriteBack());
@@ -156,7 +158,10 @@ public:
 		int live = 0;            // in the Jolt world
 		int awake = 0;
 		uint64_t added_total = 0;
-		uint64_t dropped_total = 0;
+		uint64_t dropped_total = 0;   // gone and not written: fell out of the world, or over the cap with no write-back
+		uint64_t dropped_voxels = 0;  // ... their voxels: lost
+		uint64_t refused_total = 0;   // the world had no room for them when they were to be written
+		int refused_waiting = 0;      // ... still waiting for it (they stay where they are)
 		int boxes_last = 0;      // boxes of the last shape built
 		double shape_ms_last = 0; // worker ms of the last shape
 		double step_ms_last = 0;
@@ -177,9 +182,10 @@ private:
 	struct Entry {
 		uint32_t id = 0;
 		std::shared_ptr<const BodyGrid> grid;
-		// FROZEN: over the cap, out of the Jolt world, being written back where it stopped.
+		// FROZEN: over the cap, static in the Jolt world until it is written back where it stopped.
 		enum State : uint8_t { BUILDING, WAITING, LIVE, FROZEN } state = BUILDING;
-		uint32_t body = 0;        // JPH::BodyID index+sequence (LIVE)
+		uint32_t body = 0;        // JPH::BodyID index+sequence (in_jolt)
+		bool in_jolt = false;     // LIVE or FROZEN
 		BodyPose pose, prev;
 		double lo[3] = {}, hi[3] = {};  // world bounds (metres) for the collision focus
 		double spawn_y = 0;
@@ -187,7 +193,10 @@ private:
 		uint64_t order = 0;       // arrival order (the oldest go first over the cap)
 		bool on_walker = false;   // touching the walker's box at the last update
 		int asleep = 0;           // frames asleep in a row
-		bool settling = false;    // a voxelization is on a worker
+		bool settling = false;    // a voxelization is on a worker, or done and held
+		std::shared_ptr<Settle> held;  // voxelized, not written yet
+		int retry = 0;            // frames until it is offered again
+		bool refused = false;     // counted in refused_total
 		float density = 2000.f;   // kg/m^3 it was made with
 		float wet = 0.f;          // the share of it under water at the last update
 		float wet_slept = 0.f;    // ... when it was last seen asleep (the water moving wakes it)

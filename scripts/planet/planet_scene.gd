@@ -642,6 +642,7 @@ func _process(delta: float) -> void:
 		_update_corner_labels()
 	_hud.visible = not TestWindow.hands_off
 	var st: Dictionary = renderer.get_stats()
+	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position
 	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else "flying %.0f m/s" % camera.speed
 	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring%s" % [
@@ -651,4 +652,4 @@ func _process(delta: float) -> void:
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0)),
 			"" if int(physics.get_body_stats().get("bodies", 0)) == 0 else ", %d loose pieces" % int(physics.get_body_stats().bodies),
-			tool.bucket_units * water.get_unit_m3(), "" if tool.last_action == "" else "\n" + tool.last_action]
+			tool.bucket_units * water.get_unit_m3(), ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble)]

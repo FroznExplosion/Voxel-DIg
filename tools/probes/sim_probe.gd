@@ -87,7 +87,7 @@ func _run() -> void:
 	for f in 600:
 		rings.update(cam, 8.0, 64 << 20)
 		det.append_array(rings.take_detached())
-		# Held again after the last op (the cut, then the island's Mask op): worked out from the log.
+		# Held again after the last op (the cut, then the island's op): worked out from the log.
 		if det.size() > 0 and rings.debug_sim_mismatch(ts) >= 0:
 			back = Time.get_ticks_msec() - t0
 			break

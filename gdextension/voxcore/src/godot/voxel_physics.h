@@ -72,6 +72,10 @@ public:
 	// write_bodies: every body into the voxels where it is (before a jump). Return how many.
 	int take_bodies_from(const Ref<VoxelPhysics> &old);
 	int write_bodies();
+	// PROBES: the solid voxels of [lo, hi) as a piece, turned by `degrees` about `axis` at its corner: what taking it
+	// out of the world and writing it back cost (uints of the log's room, ms here), and how many voxels are written.
+	// The world is not changed.
+	Dictionary debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis, double degrees) const;
 	// VoxelRings.move_box (cells of the rings' grid) among the loose bodies, for the planet's walker: they stop
 	// it, it stands on them and goes with them, those that come into it push it aside, and it pushes light ones
 	// (`delta_s`: the step's seconds). `base` in the result: where its own move started.
@@ -121,6 +125,7 @@ private:
 	// Specks waiting for the sectors under them (B7), with frames waited.
 	std::vector<std::pair<vox::RingSet::Detached, int>> specks_;
 	uint64_t specks_landed_ = 0, specks_voxels_ = 0;
+	uint64_t left_lost_ = 0, left_lost_voxels_ = 0;  // pieces of rings being left that nothing could take
 	double speck_ms_last_ = 0.0;
 	bool land_or_wait(vox::RingSet::Detached &d, int waited);
 	std::unique_ptr<RingSource> source_;

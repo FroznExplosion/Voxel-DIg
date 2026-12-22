@@ -48,12 +48,18 @@ limit: the pool holds 16 MB, the log 1,048,576 mask words (`GEN_MASK_UINTS / 2`)
 
 ## Steps (each probed, measured and merged alone)
 
-**1. Say when it fails.** Counters for pieces refused by size, by mask room, by pool room, and lost;
+**1. Say when it fails.** *(Done 2026-12-22, see Status.md. `big_piece_probe` follows `IslandLimits`: a piece within
+them must land with every voxel, one past them must be refused and counted, so raising them in step 5 turns the
+same table into the gate. The look for pieces over the limits, `RingSet::start_look`, stops by itself once
+the limits reach `look_limits()`.)* Counters for pieces refused by size, by mask room, by pool room, and lost;
 show them on F1. New `big_piece_probe` (headless, CPU rings) with the pieces above, first with today's
 limits so it records the failures. Refusals from (2) are kept and tried again after a compaction; (3)
 keeps the body frozen until it is written.
 
-**2. One Delta op per piece.** Cutting loose and settling both become one `EditShape::Delta`: carve is
+**2. One Delta op per piece.** *(Done 2026-12-22, see Status.md for what each piece takes. `GEN_PIECE_UINTS` is 2^22:
+the 45 m tower needs 2.3 M of its 4.2 M uints, and a piece without room waits for a compaction. Still open for step 5:
+the compacted head holds 8.4 M uints (`GEN_DELTA_UINTS`), about four such towers lying at a slant; past that
+compaction fails and pieces stay refused.)* Cutting loose and settling both become one `EditShape::Delta`: carve is
 kind 2 (or kind 0 with value 0 for a whole brick), settling kinds 0, 1 and 3. That ends the one-op-per-value
 masks and the 16-value limit. The lookup is already general (`eop_delta_lookup(base, ...)`,
 `EditDelta::lookup`), but these assume one Delta at the log's base, or Mask ops only:

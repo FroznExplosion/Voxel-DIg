@@ -19,29 +19,26 @@ namespace vox {
 enum class EditShape : uint8_t {
 	Sphere = 0,  // a = centre (a level-0 voxel corner point), r = radius, in level-0 voxels
 	Box = 1,     // [a, b) in level-0 voxels
-	Mask = 2,    // [a, b) (a < b) and one bit per level-0 voxel (`mask`): an island (Docs/IslandPlan.md)
-	Delta = 3,   // [a, b) and `delta`: level-0 voxels that differ from the generator, with their values
-	             // (the log's head compacted, Docs/BackendPlan.md B4). Replaces those voxels outright.
+	Mask = 2,    // only in saves before version 4 (a box of bits, one value): read as a Delta
+	Delta = 3,   // [a, b) and `delta`: level-0 voxels with the values they take. A loose piece (cut out,
+	             // or written back where it settled), or the log's head compacted (r = 1).
 };
 
-// A Mask op's bits: row (y, z) of the box at ((z - a.z) * (b.y - a.y) + (y - a.y)) * words_per_row,
-// bit x - a.x (as core/islands.h Island).
-using EditMask = std::vector<uint64_t>;
-
-// A compacted stretch of the log (B4): per level-0 brick (16^3) whose voxels differ from the
-// generator, which voxels and their values (and, near the surface, the air that was carved where the
-// generator has air too: a coarser ring may have ground there). The GPU gets `gpu` as is (gen_common.glslinc
-// eop_delta), so the layout is uints, offsets relative to its start:
+// Level-0 voxels and the value each takes, by 16^3 brick. A loose piece's own (Docs/Handoff-BigPieces.md
+// step 2), or a compacted stretch of the log (Docs/BackendPlan.md B4): the voxels that differ from the
+// generator (and, near the surface, the air that was carved where the generator has air too: a coarser ring
+// may have ground there). The GPU gets `gpu` as is (gen_common.glslinc eop_delta_lookup), so the layout is
+// uints, offsets relative to its start:
 //   [0] n bricks, [1..3] solid lo, [4..6] solid hi (level-0 voxels: where it places solid voxels,
 //   for the heights pyramid; lo > hi when none), [7] 0,
 //   [8 .. 8 + 2n) keys (uint64 as lo, hi; ascending), then n records of 4 uints
 //   {kind, value or values offset, words offset, prefix offset}, then the data.
 //   kind 0: every voxel of the brick is `value`; kind 1: the voxels whose bit is set (128 words,
 //   bit dense_index) take values[prefix[w] + popcount below the bit] (prefix: 128 uints);
-//   kind 2: the voxels whose bit is set are carved (air);
+//   kind 2: the voxels whose bit is set are all `value` (0: carved);
 //   kind 3: as kind 1 with a palette: value offset -> {count, up to 16 values}, the values 4-bit
 //   indices, 8 to a uint, at values offset + 1 + 16.
-// A coarser voxel takes the delta by the level-0 voxel holding its centre (as Mask ops).
+// A coarser voxel takes the delta by the level-0 voxel holding its centre. DeltaWriter makes them.
 struct EditDelta {
 	std::vector<uint32_t> gpu;
 	// Level-L sectors (L = 0..7) holding any of its bricks: a sector the delta cannot touch is ruled
@@ -54,6 +51,14 @@ struct EditDelta {
 	}
 	// The record of brick (bx, by, bz), or -1.
 	int64_t find(int32_t bx, int32_t by, int32_t bz) const;
+	void brick_at(uint32_t i, int32_t b[3]) const;       // record i's brick
+	void brick_bits(uint32_t i, uint32_t words[128]) const;  // ... which of its voxels it sets (bit dense_index)
+	// One brick's record, found once for many of its voxels.
+	struct Brick {
+		const uint32_t *base = nullptr, *rec = nullptr;
+		bool get(uint32_t bit, Value &v) const;  // bit dense_index: is it set; its value then
+	};
+	Brick brick(int32_t bx, int32_t by, int32_t bz) const;
 	// Is the level-0 voxel in the delta; its value then.
 	bool lookup(int32_t x, int32_t y, int32_t z, Value &v) const;
 	bool touches_sector(int level, int32_t sx, int32_t sy, int32_t sz) const;
@@ -72,12 +77,13 @@ struct EditOp {
 	Value value = 0;
 	int32_t a[3] = { 0, 0, 0 };
 	int32_t b[3] = { 0, 0, 0 };  // box: hi corner
-	int32_t r = 0;               // sphere: radius
-	std::shared_ptr<const EditMask> mask;  // Mask only
+	int32_t r = 0;               // sphere: radius; Delta: 1 for the log's compacted head, 0 for a piece
 	std::shared_ptr<const EditDelta> delta;  // Delta only
 
-	uint32_t mask_words_per_row() const { return uint32_t((b[0] - a[0] + 63) / 64); }
-	bool mask_bit(int32_t x, int32_t y, int32_t z) const;  // level-0 voxel inside the box
+	bool is_head() const { return shape == EditShape::Delta && r != 0; }
+	bool is_piece() const { return shape == EditShape::Delta && r == 0; }
+	// What a piece takes of the log's room for them (the GPU's: gpu_layout.h GEN_PIECE_UINTS).
+	uint64_t piece_uints() const { return is_piece() && delta ? delta->gpu.size() : 0; }
 
 	// The op's bounds in level-0 voxels, [lo, hi).
 	void bounds(int32_t lo[3], int32_t hi[3]) const;
@@ -100,6 +106,31 @@ struct EditOp {
 	// Level-0 voxels it may change (for budgets and the gate's count).
 	uint64_t volume() const;
 };
+
+// Makes a Delta brick by brick, in the order of their keys (x, then y, then z).
+class DeltaWriter {
+public:
+	// The brick's voxels whose bit (dense_index) is set in `words` (128) take their value in `dense` (4096).
+	void add(int32_t bx, int32_t by, int32_t bz, const uint32_t *words, const Value *dense);
+	uint32_t bricks() const { return uint32_t(keys_.size()); }
+	uint64_t voxels() const { return voxels_; }
+	size_t uints() const { return 8 + 6 * keys_.size() + data_.size(); }
+	// A piece's op, its box tight around its voxels (empty when it has none). The writer is done then.
+	EditOp finish(EditMode mode);
+
+private:
+	std::vector<uint64_t> keys_;
+	std::vector<uint32_t> recs_, data_;  // offsets in recs_ from the start of data_
+	uint64_t voxels_ = 0;
+	int32_t lo_[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, hi_[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+	int32_t solid_lo_[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, solid_hi_[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+};
+
+// 16 bits of a row of `n` bits from bit `at` on (0 where that is outside it).
+uint32_t row_bits16(const uint64_t *row, int32_t n, int32_t at);
+// The set bits of the box [a, b), all of one value, as a piece's op. Row (y, z) at
+// ((z - a.z) * (b.y - a.y) + (y - a.y)) * ((b.x - a.x + 63) / 64), bit x - a.x (as core/islands.h Island).
+EditOp bits_op(const int32_t a[3], const int32_t b[3], const uint64_t *bits, EditMode mode, Value value);
 
 // A snapshot of the log: ops [0, size()). Snapshots share the log's storage: fixed chunks of
 // CHUNK ops that never move, written once each (an op slot is written before any snapshot that
@@ -149,19 +180,21 @@ public:
 	void clear() {
 		cur_ = EditList();
 		snap_.reset();
-		mask_words_ = 0;
+		piece_uints_ = 0;
 		base_ = 0;
 	}
-	// uint64 words of every Mask op so far (the GPU's mask buffer must hold them).
-	uint64_t mask_words() const { return mask_words_; }
-	// Replace ops [0, n) (n a multiple of EditList::CHUNK, at most size()) with one op at n - 1 (a
-	// Delta: the world those ops made), the rest with empty ops (B4). Snapshots taken before keep
+	// uints of every live piece (the GPU's room for them must hold them).
+	uint64_t piece_uints() const { return piece_uints_; }
+	// Is there anything live but a compacted head?
+	bool can_compact() const { return size() > base_ + (size() > base_ && cur_[base_].is_head() ? 1 : 0); }
+	// Replace ops [0, n) (at most size()) with one op at n - 1 (a Delta: the world those ops made, the
+	// log's head from then on), the rest with empty ops (B4). Snapshots taken before keep
 	// the old ops. Indices do not move.
 	void compact(size_t n, const EditOp &delta);
 	// A log of the same live ops (from base() on, so it starts at 0) that can be appended to whatever
 	// becomes of this one: they share no storage still being written.
 	EditLog fork() const;
-	// The first op that is not an empty one left by compact (the Delta's index), 0 before any.
+	// The first op that is not an empty one left by compact (the head's index), 0 before any.
 	size_t base() const { return base_; }
 	// Serialised form (save files): a small header and the ops, little-endian.
 	std::vector<uint8_t> save() const;
@@ -170,7 +203,7 @@ public:
 private:
 	EditList cur_;
 	std::shared_ptr<const EditList> snap_;
-	uint64_t mask_words_ = 0;
+	uint64_t piece_uints_ = 0;
 	size_t base_ = 0;
 };
 

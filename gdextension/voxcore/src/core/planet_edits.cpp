@@ -38,14 +38,14 @@ bool planet_sphere_op(const PlanetFace &chart, const double centre[3], double ra
 }
 
 bool planet_edit_op(const PlanetEdit &e, const float to[4], EditOp &out) {
-	if (e.op.shape != EditShape::Mask) {
+	if (!e.op.is_piece()) {
 		return planet_sphere_op(planet_chart(to), e.centre, e.radius_m, e.op.mode, e.op.value, out);
 	}
 	if (std::equal(e.chart, e.chart + 4, to)) {
 		out = e.op;
 		return true;
 	}
-	return planet_remap_mask(e.op, planet_chart(e.chart), planet_chart(to), out);
+	return planet_remap_piece(e.op, planet_chart(e.chart), planet_chart(to), out);
 }
 
 void PlanetEdits::add_area(const double dir[3], const float chart[4]) {
@@ -136,7 +136,7 @@ bool planet_play(const std::vector<const PlanetEdit *> &edits, const TerrainGen 
 	bool whole = true;
 	bool packable = true;
 	auto pack = [&]() {
-		if (!packable || log.size() <= log.base() + 1) {
+		if (!packable || !log.can_compact()) {
 			return;
 		}
 		DeltaBuild b;
@@ -155,11 +155,11 @@ bool planet_play(const std::vector<const PlanetEdit *> &edits, const TerrainGen 
 		if (!planet_edit_op(*e, chart, op)) {
 			continue;  // past this grid's reach
 		}
-		const uint64_t words = op.mask ? op.mask->size() : 0;
-		if (log.size() - log.base() >= PLANET_LOG_OPS || (words && log.mask_words() + words > PLANET_LOG_MASK_WORDS)) {
+		const uint64_t uints = op.piece_uints();
+		if (log.size() - log.base() >= PLANET_LOG_OPS || (uints && log.piece_uints() + uints > PLANET_LOG_PIECE_UINTS)) {
 			pack();
 		}
-		if (log.mask_words() + words > GEN_MASK_UINTS / 2) {
+		if (log.piece_uints() + uints > GEN_PIECE_UINTS) {
 			whole = false;
 			continue;
 		}

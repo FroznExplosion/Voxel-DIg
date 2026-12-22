@@ -7,7 +7,8 @@ extends SceneTree
 ##  3. Left (its log compacted or not) and come back to, edits made meanwhile included: the same voxels.
 ##  4. Big pieces, more than one log can hold: none is lost (the plain way loses some).
 ##  5. A dropped set of rings and its successor from one kept log do not disturb each other.
-##  6. What a switch costs the main thread with 100,000 edits over the whole planet (printed).
+##  6. A piece of 8 mixed values made on one area's grid keeps each value where it was on another's.
+##  7. What a switch costs the main thread with 100,000 edits over the whole planet (printed).
 ##     godot --headless --path . --script res://tools/probes/planet_store_probe.gd
 
 const SEED := 7
@@ -201,15 +202,16 @@ func _run() -> void:
 	check("two sets of rings from one kept log are apart", dp[0] + dq[0] == 0 and dp[1] > 300 and dq[1] > 300,
 			"%d and %d differ, %d and %d edited" % [dp[0], dq[0], dp[1], dq[1]])
 
-	# 4. 24 solid slabs in the air, each 12.8 x 3.2 x 12.8 m: 65,536 words each, and a log takes a million.
+	# 4. 7 solid slabs of 8 values in the air, each 12.8 x 3.2 x 12.8 m: over 0.8 M uints each, and a log takes 4.2 M
+	# (once a piece's op was a box of bits, 24 of one value were enough).
 	var big := _store()
 	var slabs := []
 	var tops := []
 	var probe := _rings(12)
-	for k in 24:
-		var d := _at(12, 15.0 * k)
+	for k in 7:
+		var d := _at(12, 40.0 * k)
 		var g: Vector3 = probe.world_to_grid(d * (planet.surface_radius(d) + 30.0))
-		slabs.append(VoxelMaskEdits.debug_box(charts[12], Vector3i(g), Vector3i(256, 64, 256), 1, 777 + k))
+		slabs.append(VoxelMaskEdits.debug_box(charts[12], Vector3i(g), Vector3i(256, 64, 256), 1, 777 + 10 * k, 8))
 		tops.append(Vector3i(g) + Vector3i(128, 32, 128))
 	_add(big, slabs)
 	var t0 := Time.get_ticks_msec()
@@ -219,13 +221,38 @@ func _run() -> void:
 	_play(plain, slabs)
 	var lost := 0
 	var lost_plain := 0
-	for k in 24:
+	for k in 7:
 		lost += 1 if held.expected_voxel(0, tops[k]) == 0 else 0
 		lost_plain += 1 if plain.expected_voxel(0, tops[k]) == 0 else 0
 	check("no big piece is lost where they are more than a log can hold", lost == 0 and lost_plain > 0 and held.has_all_edits(),
-			"%d of 24 lost, the plain way %d; ready after %d ms: %s" % [lost, lost_plain, took, held.get_start_stats()])
+			"%d of 7 lost, the plain way %d; ready after %d ms: %s" % [lost, lost_plain, took, held.get_start_stats()])
 
 	# 6.
+	var here := _rings(12)
+	var there := _rings(_nearest(12))
+	# Between the two, and well off the line from one to the other, where the grids lie turned and stretched.
+	var mid := dirs[12].slerp(dirs[_nearest(12)], 0.4).rotated(dirs[12], 0.35)
+	var at: Vector3 = here.world_to_grid(mid * (planet.surface_radius(mid) + 30.0))
+	var box := VoxelMaskEdits.debug_box(charts[12], Vector3i(at), Vector3i(70, 40, 50), 1, 5000, 8)
+	here.play_mask_edits(box)
+	there.play_mask_edits(box)
+	var c: Vector3 = there.world_to_grid(here.grid_to_world(at + Vector3(35, 20, 25)))
+	var wrong := 0
+	var seen := {}
+	var looked := 0
+	for k in 20000:
+		var v := Vector3i(c) + Vector3i(rng.randi_range(-45, 45), rng.randi_range(-22, 22), rng.randi_range(-45, 45))
+		var g: Vector3 = here.world_to_grid(there.grid_to_world(Vector3(v) + Vector3.ONE * 0.5))
+		var f := g - g.floor()
+		if minf(f.x, minf(f.z, minf(1.0 - f.x, 1.0 - f.z))) < 0.02:
+			continue  # too near a voxel's edge for these floats
+		var is_: int = there.expected_voxel(0, v)
+		wrong += 1 if is_ != here.expected_voxel(0, Vector3i(g.floor())) else 0
+		seen[is_] = true
+		looked += 1
+	check("a piece's values stay in place on another area's grid", wrong == 0 and seen.size() == 9, "%d of %d wrong, %d values and air" % [wrong, looked, seen.size() - 1])
+
+	# 7. Last: closing waits for the compaction of so many, once it has begun.
 	var lots := _store()
 	var many := []
 	for i in 100000:

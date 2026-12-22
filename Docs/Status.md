@@ -20,6 +20,58 @@ Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). No shadows yet, and nothin
   (0.015-0.018); the new pass 0.008-0.012 ms when on (`shadow_gpu_ms`).
 - `--fall` 5/5, `--planet-shots --part=fall` 4/4.
 
+## 2026-12-22: One compact edit per loose piece (big pieces, step 2)
+
+Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as they were: nothing bigger falls yet.
+
+- **A piece cut loose is one Delta op, and so is one written back**, with all its values (`core/edit_ops.h`
+  `DeltaWriter`, `EditDelta`). Before, each was a box of bits, and settling took one per value, up to 16, the rarer values
+  changed into the commonest. A brick of one value takes 6 uints when full and 134 when not.
+- Room in the log is counted in uints: 4.2 M (`GEN_PIECE_UINTS`, 16 MB; it was 8). GPU memory for edits: 84 MB, was 76.
+  A compaction starts at a quarter of it. What the handoff's pieces take, cut out and written back, in M uints:
+
+  | Piece | Out | Back, square | Back, at 45 degrees | Writing back at 45 (worker) |
+  |---|---|---|---|---|
+  | 5 m cube | 0.04 | 0.11 | 0.19 | 45 ms |
+  | 8 m cube | 0.07 | 0.21 | 0.76 | 120 ms |
+  | 10 m cube | 0.16 | 0.39 | 1.38 | 207 ms |
+  | 6 x 30 x 6 m | 0.17 | 0.24 | 1.43 | 192 ms |
+  | 6 x 45 x 6 m | 0.25 | 0.32 | 2.08 | 294 ms |
+
+  The 45 m tower takes 9.3 MB both ways, over half the room: a second one waits for the compaction after the first.
+- A piece's data goes to the GPU at most 4 MB a frame; ops after it, and sectors to generate, wait for it.
+- **Saves are version 4. Versions 1 to 3 still load**, their boxes of bits read as Deltas: new `edit_save_probe` 10/10
+  on two saves made with the build before (`tools/probes/data/edits_v3.bin`). A build before this one refuses new saves.
+- A crumb of a few voxels takes more room than it did (at least 142 uints): 400 digs with 329 crumbs save 333 kB, was 125.
+- Probes: `gpu_ring_probe` 56 (pieces of one, 8 and 40 values, one of 6 MB, and a loaded save on the GPU),
+  `planet_store_probe` 7, `big_piece_probe` 42, `compaction_probe` 12 (the same bricks as before). A piece carried to another
+  area's grid is the same voxel for voxel as the old build made it (800,000 looked at, 40 pieces).
+- **Known, not from this:** `player_probe` freezes in the player's step on this PC, with the build before too.
+- `big_piece_probe` 2 failed once on a busy machine: it looked for the small piece's body after it had landed and been
+  written back whole. It now catches the body as it comes loose.
+- Windowed: `gpu_gen_probe` 12, `--fall` 5, `--planet-shots` parts fall 4 and bodies 6, all pass.
+- Other programs were running: the times are for scale.
+
+## 2026-12-22: Loose pieces that cannot fall say so, and none is lost (big pieces, step 1)
+
+Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are as they were: a solid piece over 3.2 m
+across still hangs. Now it is counted.
+
+- F1 (and the planet's text, when there is something to say) names pieces too big to fall, cuts into more than
+  16 pieces, pieces with no room in the edit log, pieces solid but not drawn, and voxels lost. Each piece counts once.
+- **A piece the edit log has no room for is kept**, a compaction is asked for, and it falls after it. Before, it and the
+  rest of its cut hung for good.
+- **A body over the 32 cap is no longer deleted when it cannot be written.** It stays where it stopped, drawn and solid
+  (it used to leave the physics at once), until there is room. On the planet, pieces written back as an area is left are
+  noted for the next rings when the log is full.
+- Finding out that a piece is too big takes a second fill with wide limits, on a worker at the lowest priority, after
+  the pieces that do fall are handed over. After a 1 m dig: 4.3 ms median, 22 ms at most with the simulation region (32 and
+  175 ms without). The main thread takes the finds in under 0.2 ms.
+- New `big_piece_probe` (parts `table`, `room`, `cap`): the handoff's six pieces, 0.36 to 13.2 M voxels, are each
+  refused once, with their exact voxel count and nothing else changed; a 1 x 2 x 1 m piece lands with every voxel.
+- Other programs were running: the times are for scale. `edit_probe` 3 (6 ms a frame) fails now and then on a busy
+  machine with and without this; run side by side ten times, main's worst was 4.66 ms and this 4.72.
+
 ## 2026-12-22: The planet's edits kept per area
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 19.
