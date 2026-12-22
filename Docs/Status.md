@@ -3,6 +3,23 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Sun shadows, step 1: the sun's part apart
+
+Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). No shadows yet, and nothing looks different.
+
+- `VoxelRenderer.sun_shadows` = 1: the marches (flat and planet) and the objects pass write colour without the
+  direct sun and the sun's part into its own image; a new pass (`voxel_shadow.glsl`) adds it, before the water.
+  0, the default: as before. No setting leads there until the pass walks rays. The debug views never split.
+- New `--sun` pass (`tools/shots/sun_pass.gd`, both scenes) and `VoxelWater.hold_clock` (tests: the sea stands
+  still, so two pictures can be compared to the byte).
+- Picture, 9 views, bilinear, the sea held: split against not at most 1 of 255 apart (0.4-2.0% of the pixels:
+  16-bit floats rounded twice). Off against the build before: at most 2 pixels of a million apart, by 1 (the
+  planet's loose piece aside: it does not hang in the same place in every run).
+- GPU time, uncapped, no other window, builds in turn, two rounds of medians: planet march unchanged (0.54-1.12 ms,
+  +-0.003); flat march 0.002-0.013 ms slower (of 0.29-0.66, about 1%, split or not); the objects pass unchanged
+  (0.015-0.018); the new pass 0.008-0.012 ms when on (`shadow_gpu_ms`).
+- `--fall` 5/5, `--planet-shots --part=fall` 4/4.
+
 ## 2026-12-22: One compact edit per loose piece (big pieces, step 2)
 
 Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as they were: nothing bigger falls yet.

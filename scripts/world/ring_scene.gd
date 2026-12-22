@@ -135,6 +135,8 @@ func _ready() -> void:
 		_start_pass("res://tools/shots/water_pass.gd")
 	elif "--flood" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/flood_pass.gd")
+	elif "--sun" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/sun_pass.gd")
 	elif "--options" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/options_shot.gd")
 

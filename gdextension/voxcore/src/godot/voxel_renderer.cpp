@@ -88,6 +88,7 @@ struct RingsPush {
 	uint32_t flags;
 };
 static_assert(sizeof(RingsPush) == 112, "push constant layout");
+constexpr uint32_t RINGS_FLAG_SUN_SPLIT = 2u;  // FLAG_SUN_SPLIT in the march and objects shaders
 
 // The planet's march (shaders/voxel_planet_march.glsl): RingsPush and the rings' chart (core/planet.h:
 // a rotation quaternion x, y, z, w).
@@ -266,6 +267,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_debug_view"), &VoxelRenderer::get_debug_view);
 	ClassDB::bind_method(D_METHOD("set_march_flags", "flags"), &VoxelRenderer::set_march_flags);
 	ClassDB::bind_method(D_METHOD("get_march_flags"), &VoxelRenderer::get_march_flags);
+	ClassDB::bind_method(D_METHOD("set_sun_shadows", "mode"), &VoxelRenderer::set_sun_shadows);
+	ClassDB::bind_method(D_METHOD("get_sun_shadows"), &VoxelRenderer::get_sun_shadows);
 	ClassDB::bind_method(D_METHOD("set_lod_distance", "metres"), &VoxelRenderer::set_lod_distance);
 	ClassDB::bind_method(D_METHOD("get_lod_distance"), &VoxelRenderer::get_lod_distance);
 	ClassDB::bind_method(D_METHOD("set_gather_stats", "on"), &VoxelRenderer::set_gather_stats);
@@ -293,7 +296,7 @@ void VoxelRenderer::_notification(int p_what) {
 		return;
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, stats_buf_,
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, img_sun_, shadow_pipeline_, shadow_shader_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
 				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_ }) {
@@ -382,6 +385,7 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["march_gpu_ms"] = march_gpu_ms_;
 	d["composite_gpu_ms"] = composite_gpu_ms_;
 	d["objects_gpu_ms"] = objects_gpu_ms_;
+	d["shadow_gpu_ms"] = shadow_gpu_ms_;
 	d["objects_drawn"] = int64_t(objects_drawn_);
 	d["objects_skipped"] = int64_t(objects_skipped_);
 	d["objects_unseen"] = int64_t(objects_unseen_);
@@ -602,6 +606,10 @@ bool VoxelRenderer::ensure_init() {
 		pool_buf_ = rd_->storage_buffer_create(POOL_UINTS * 4u);
 		pool_free_.push_back({ 0, POOL_UINTS });
 	}
+	shadow_shader_ = compile("res://shaders/voxel_shadow.glsl", "VoxelShadow");
+	if (shadow_shader_.is_valid()) {
+		shadow_pipeline_ = rd_->compute_pipeline_create(shadow_shader_);
+	}
 	water_shader_ = compile("res://shaders/voxel_water.glsl", "VoxelWater");
 	if (water_shader_.is_valid()) {
 		water_pipeline_ = rd_->compute_pipeline_create(water_shader_);
@@ -633,7 +641,7 @@ bool VoxelRenderer::ensure_init() {
 }
 
 void VoxelRenderer::free_images() {
-	for (RID *r : { &img_color_, &img_depth_, &img_normal_, &img_velocity_ }) {
+	for (RID *r : { &img_color_, &img_depth_, &img_normal_, &img_velocity_, &img_sun_ }) {
 		if (r->is_valid()) {
 			rd_->free_rid(*r);
 			*r = RID();
@@ -662,6 +670,7 @@ void VoxelRenderer::ensure_images(Vector2i size) {
 	img_depth_ = make(RenderingDevice::DATA_FORMAT_R32_SFLOAT);
 	img_normal_ = make(RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM);
 	img_velocity_ = make(RenderingDevice::DATA_FORMAT_R16G16_SFLOAT);
+	img_sun_ = make(RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT);
 	img_size_ = size;
 }
 
@@ -1008,7 +1017,7 @@ void VoxelRenderer::on_samples(const PackedByteArray &data) {
 
 void VoxelRenderer::read_timestamps() {
 	const uint32_t n = rd_->get_captured_timestamps_count();
-	uint64_t t_begin = 0, t_march = 0, t_obj = 0, t_water = 0, t_comp = 0, g_begin = 0, g_end = 0, p_begin = 0, p_end = 0;
+	uint64_t t_begin = 0, t_march = 0, t_obj = 0, t_shadow = 0, t_water = 0, t_comp = 0, g_begin = 0, g_end = 0, p_begin = 0, p_end = 0;
 	int64_t g_sectors = 0;
 	double pass_ms[8] = {};
 	uint64_t prev = 0;
@@ -1042,6 +1051,8 @@ void VoxelRenderer::read_timestamps() {
 			p_end = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelObjects end") {
 			t_obj = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == "VoxelShadow end") {
+			t_shadow = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelWater end") {
 			t_water = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelComposite end") {
@@ -1073,7 +1084,9 @@ void VoxelRenderer::read_timestamps() {
 	if (t_begin && t_march >= t_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
 		march_gpu_ms_ = double(t_march - t_begin) / 1.0e6;  // nanoseconds
-		const uint64_t t_before_water = t_obj >= t_march ? t_obj : t_march;
+		const uint64_t t_before_shadow = t_obj >= t_march ? t_obj : t_march;
+		shadow_gpu_ms_ = t_shadow >= t_before_shadow ? double(t_shadow - t_before_shadow) / 1.0e6 : 0.0;
+		const uint64_t t_before_water = std::max(t_before_shadow, t_shadow);
 		water_gpu_ms_ = t_water >= t_before_water ? double(t_water - t_before_water) / 1.0e6 : 0.0;
 		const uint64_t t_before_comp = std::max(p_end, t_water >= t_before_water ? t_water : t_before_water);
 		objects_gpu_ms_ = t_obj >= t_march ? double(t_obj - t_march) / 1.0e6 : 0.0;
@@ -1202,6 +1215,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	if (rings_mode) {
 		w = Ref<VoxelWorld>();
 	}
+	bool sun_split = false;  // the march and the objects keep the sun's part apart, run_shadow adds it
 	PackedByteArray push;
 	PackedByteArray march_push;  // what the march gets (the planet's: push and the chart)
 	RID shader, pipeline;
@@ -1231,7 +1245,10 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		rp.size[0] = size.x;
 		rp.size[1] = size.y;
 		rp.frame = frame_++;
-		rp.flags = uint32_t(int(march_flags_));
+		// The debug views draw what they show whole: nothing is kept apart for them.
+		const bool split = sun_shadows_ != 0 && debug_view_ == 0 && shadow_pipeline_.is_valid();
+		rp.flags = (uint32_t(int(march_flags_)) & ~RINGS_FLAG_SUN_SPLIT) | (split ? RINGS_FLAG_SUN_SPLIT : 0u);
+		sun_split = split;
 		push.resize(sizeof(RingsPush));
 		shader = rings_shader_;
 		pipeline = rings_pipeline_;
@@ -1295,6 +1312,9 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 3, img_normal_));
 	frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
 	frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, stats_buf_));
+	if (rings_mode) {
+		frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_sun_));
+	}
 	TypedArray<Ref<RDUniform>> world_uniforms;
 	for (int b = 0; b < nbufs; ++b) {
 		world_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, b, bufs_[b]));
@@ -1329,6 +1349,9 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		const uint32_t drawn = run_objects(sd, push, size, chart);
 		if (drawn > 0) {
 			rd_->capture_timestamp("VoxelObjects end");
+		}
+		if (sun_split && run_shadow(size)) {
+			rd_->capture_timestamp("VoxelShadow end");
 		}
 		if (run_water(sd, push, size, chart)) {
 			rd_->capture_timestamp("VoxelWater end");
@@ -1600,6 +1623,29 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	return true;
 }
 
+// The sun pass (Docs/Handoff-SunShadows.md): the sun's part, kept apart by the march and the objects
+// pass, added to the colour.
+bool VoxelRenderer::run_shadow(Vector2i size) {
+	if (!shadow_pipeline_.is_valid()) {
+		return false;
+	}
+	PackedByteArray push;
+	push.resize(16);
+	const int32_t p[4] = { size.x, size.y, 0, 0 };
+	std::memcpy(push.ptrw(), p, 16);
+	TypedArray<Ref<RDUniform>> u;
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 0, img_color_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_sun_));
+	const RID set0 = UniformSetCacheRD::get_cache(shadow_shader_, 0, u);
+	const int64_t cl = rd_->compute_list_begin();
+	rd_->compute_list_bind_compute_pipeline(cl, shadow_pipeline_);
+	rd_->compute_list_bind_uniform_set(cl, set0, 0);
+	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
+	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
+	rd_->compute_list_end();
+	return true;
+}
+
 bool VoxelRenderer::pool_alloc(uint32_t len, uint32_t &off) {
 	for (size_t i = 0; i < pool_free_.size(); ++i) {
 		PoolRange &r = pool_free_[i];
@@ -1752,6 +1798,7 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, objects_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_sun_));
 	const RID set0 = UniformSetCacheRD::get_cache(objects_shader_, 0, u);
 	const int64_t cl = rd_->compute_list_begin();
 	rd_->compute_list_bind_compute_pipeline(cl, objects_pipeline_);

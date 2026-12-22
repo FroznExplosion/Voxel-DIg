@@ -63,6 +63,7 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_flow_keep_graph"), &VoxelWater::get_flow_keep_graph);
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
+	ClassDB::bind_static_method("VoxelWater", D_METHOD("hold_clock", "seconds"), &VoxelWater::hold_clock);
 }
 
 VoxelWater::VoxelWater() {
@@ -1023,7 +1024,17 @@ float VoxelWater::get_sea_surface(double x, double z) const {
 	return float(double(L) * vox::VOXEL_SIZE_M + double(wave_at(x, z, nullptr)));
 }
 
+static std::atomic<float> held_clock{ -1.0f };
+
+void VoxelWater::hold_clock(float seconds) {
+	held_clock = seconds;
+}
+
 float VoxelWater::pass_time() {
+	const float held = held_clock;
+	if (held >= 0.0f) {
+		return held;
+	}
 	return float(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 3600.0));
 }
 

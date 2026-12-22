@@ -179,6 +179,10 @@ func _ready() -> void:
 		var close_node: Node = load("res://tools/shots/planet_closeups.gd").new()
 		close_node.set("scene", self)
 		add_child(close_node)
+	if "--sun" in OS.get_cmdline_user_args():
+		var sun_node: Node = load("res://tools/shots/sun_pass.gd").new()
+		sun_node.set("scene", self)
+		add_child(sun_node)
 	if "--planet-shots" in OS.get_cmdline_user_args():
 		var pass_node: Node = load("res://tools/shots/planet_pass.gd").new()
 		pass_node.set("scene", self)

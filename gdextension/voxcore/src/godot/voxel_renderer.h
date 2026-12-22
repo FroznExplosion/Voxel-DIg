@@ -33,6 +33,7 @@ namespace godot {
 //      VoxelWorld.pack_uploads; no read-backs),
 //   2. dispatches the primary march (shaders/voxel_march.glsl) into its own storage images,
 //   2b. draws the voxel bodies of `physics` over it (shaders/voxel_objects.glsl, run_objects),
+//   2c. with sun_shadows on, adds the direct sun, which 2 and 2b then keep apart (run_shadow),
 //   3. draws a full-screen triangle into Godot's colour + velocity + depth framebuffer
 //      (shaders/voxel_composite.glsl) with gl_FragDepth and a GREATER_OR_EQUAL depth test, so
 //      Godot's meshes and voxels occlude each other, and FSR2/TAA get voxel motion vectors.
@@ -75,6 +76,12 @@ public:
 	// pipelines (switches, debug view and stats compiled in; one compile per combination).
 	void set_march_flags(int v) { march_flags_ = v; }
 	int get_march_flags() const { return march_flags_; }
+	// Sun shadows (Docs/Handoff-SunShadows.md), rings only: 0 off, the march and the objects pass light
+	// everything themselves; 1 they keep the sun's part apart (img_sun_) and the sun pass
+	// (shaders/voxel_shadow.glsl) adds it. No rays yet (step 1): both give the same picture, so no
+	// setting leads here.
+	void set_sun_shadows(int v) { sun_shadows_ = v; }
+	int get_sun_shadows() const { return sun_shadows_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
 	float get_lod_distance() const { return lod_distance_; }
 	// The GPU sector pass: false (default) = one workgroup per sector (gen_sectors.glsl); true =
@@ -122,6 +129,7 @@ private:
 	std::atomic<bool> gather_stats_{ false };
 	std::atomic<bool> hidden_{ false };
 	std::atomic<int> march_flags_{ 0 };
+	std::atomic<int> sun_shadows_{ 0 };
 	std::atomic<float> lod_distance_{ 40.0f };
 	Vector3 sun_dir_ = Vector3(0.4f, 0.8f, 0.3f);
 	Color sun_color_ = Color(1.0f, 0.95f, 0.85f);
@@ -157,6 +165,9 @@ private:
 	uint64_t objects_unseen_total_ = 0;        // ... each counted once
 	// chart: the planet's (the bodies are in its grid's metres, drawn where that lies in the world), or null.
 	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart);
+	// The sun pass: adds img_sun_ to img_color_. False without its pipeline.
+	RID shadow_shader_, shadow_pipeline_;
+	bool run_shadow(Vector2i size);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
 	Ref<VoxelWater> water_;
 	Ref<VoxelPlanet> planet_;
@@ -206,6 +217,7 @@ private:
 	vox::GpuCapacity cap_;
 	uint64_t world_generation_ = 0;
 	RID img_color_, img_depth_, img_normal_, img_velocity_;
+	RID img_sun_;  // rgba16f: the sun's part while it is kept apart (RINGS_FLAG_SUN_SPLIT)
 	Vector2i img_size_;
 	RID stats_buf_;
 	bool stats_in_flight_ = false;
@@ -214,7 +226,7 @@ private:
 
 	// Results.
 	mutable std::mutex stats_mutex_;
-	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, shadow_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
 	double gen_gpu_ms_ = 0.0;
 	double gen_cost_ms_ = 0.0;        // render thread: the last measured generation frame, for the rings' budget
 	uint32_t gen_cost_sectors_ = 0;
