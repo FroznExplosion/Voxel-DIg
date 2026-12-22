@@ -3,6 +3,13 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Water touches the voxels
+- Water is drawn into every open voxel it touches along a bank and down to a rough floor: no more dry gaps
+  up to 15 cm wide beside its 20 cm columns, on the planet and in the flat world. The flow is unchanged.
+- No white surf squares along a channel dug in from the sea.
+- `--flood` 8/8 on a quiet machine, before and after: the earlier 7/8 runs were other programs' load.
+Details: [WaterPlan.md](WaterPlan.md) section 23.
+
 ## 2026-12-22: Loose pieces on the planet's far map
 
 [PlanetPlan.md](PlanetPlan.md) section 21. A piece cut loose leaves the far map, one set down is on it (before, a tower that

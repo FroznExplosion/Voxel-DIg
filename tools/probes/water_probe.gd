@@ -21,6 +21,8 @@ extends "res://tools/probes/probe.gd"
 ##     pouring off a 2 m ledge marks the column below as falling in over that edge, as high as the
 ##     drop, with foam, and the water below runs away from the ledge; a stream from a spring on the
 ##     ledge does the same; calm water has no motion word;
+##   - section 23, the banks: in a pit whose sides slant across the columns in steps of a voxel, every open
+##     voxel touching drawn water at its surface is drawn too; none is behind a wall one voxel thick;
 ##   - ticks on the worker: start_tick returns at once, commands given meanwhile are queued, and the
 ##     result is the same water as ticking here.
 ##     godot --headless --path . --script res://tools/probes/water_probe.gd
@@ -460,6 +462,77 @@ func _worker(c: int) -> void:
 			hashes[0] == hashes[1] and queued_ok and starts < 1.0, "max start %.3f ms, queued %s" % [starts, queued_ok])
 
 
+## The banks (WaterPlan section 23): a pit turned 27 degrees whose floor rises outward a voxel at a time.
+func _banks(c: int) -> void:
+	const R := 60
+	var cm := c * 5
+	var dir := Vector2(cos(0.47), sin(0.47))
+	# The ground's height at every column of voxels (the first open y); a wall of one voxel along x = 80,
+	# a dry pit behind it.
+	var floor_of := func(x: int, z: int) -> int:
+		if x == 80:
+			return 0
+		if x > 80:
+			return -30 if x < 100 and absi(z) < 20 else 0
+		if x >= 70:
+			return -30 if absi(z) < 20 else 0
+		var p := Vector2(x + 0.5, z + 0.5)
+		var d := maxf(absf(p.dot(dir)), absf(p.dot(dir.orthogonal())))
+		return clampi(floori((d - 26.0) * 1.3) - 24, -24, 0) if d < 44.0 and x < 66 else 0
+	w.ground_reset(0)
+	for z in range(-R, R):
+		var x := -R
+		while x < 110:
+			var f: int = floor_of.call(x, z)
+			var x1 := x + 1
+			while x1 < 110 and floor_of.call(x1, z) == f:
+				x1 += 1
+			if f < 0:
+				w.ground_box(Vector3i(x, f, z), Vector3i(x1, 0, z + 1), false)
+			x = x1
+	# The same pour without and with them, tick by tick: they are only drawn.
+	var hashes: Array[PackedInt64Array] = []
+	var t := 0
+	for on: bool in [false, true]:
+		w.set_banks(on)
+		w.create(c, 20000)
+		vol_err = 0
+		w.add_finite(Vector3i(-8, -10, -8), Vector3i(16, 100, 16))
+		w.add_finite(Vector3i(72, -20, -16), Vector3i(8, 12, 32))
+		var h := PackedInt64Array()
+		for i in 60:
+			_tick_checked()
+			h.append(w.state_hash())
+		t = _settle(4000)
+		h.append(w.state_hash())
+		hashes.append(h)
+	check("%d cm: the banks: the water itself moves the same with and without them" % cm, hashes[0] == hashes[1], "60 ticks and calm at %d" % t)
+	var beside := [Vector3i(1, 0, 0), Vector3i(-1, 0, 0), Vector3i(0, 0, 1), Vector3i(0, 0, -1)]
+	var gaps := 0
+	var dry := 0  # open voxels touching the simulation's own water at its surface: what was seen as gaps
+	var through := 0
+	for s in _spans(-R, -R, 110, R):
+		var y: int = s.bottom + s.depth - 1
+		for z in range(s.cz * c - c, s.cz * c + 2 * c):
+			for x in range(s.cx * c - c, s.cx * c + 2 * c):
+				var open: bool = y >= floor_of.call(x, z)
+				if x > 80:
+					through += 1 if w.debug_drawn(Vector3i(x, y, z)) else 0
+				if not open or not _spans(x, z, x + 1, z + 1).is_empty():
+					continue  # ground, or over water of its own (a calm pond is level within a voxel)
+				if w.debug_drawn(Vector3i(x, y, z)):
+					dry += 1
+					continue
+				for o in beside:
+					if w.debug_drawn(Vector3i(x, y, z) + o):
+						gaps += 1
+						break
+	check("%d cm: the banks: every open voxel touching the water's surface is drawn wet" % cm, t > 0 and dry > 0 and gaps == 0,
+			"calm tick %d; %d gaps, %d voxels filled in beside the columns" % [t, gaps, dry])
+	check("%d cm: the banks: no water behind a wall one voxel thick, and the volume is kept" % cm, through == 0 and vol_err == 0,
+			"%d voxels, error %d" % [through, vol_err])
+
+
 func _run() -> void:
 	w = VoxelWater.new()
 	for c in SIZES:
@@ -472,5 +545,6 @@ func _run() -> void:
 		_sea(c)
 		_falls(c)
 		_worker(c)
+		_banks(c)
 	var st: Dictionary = w.get_stats()
 	note("columns refused for want of a third span (last run): %d" % st.overflow_refused)
