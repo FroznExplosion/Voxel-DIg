@@ -60,7 +60,12 @@ Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as t
 - Probes: `gpu_ring_probe` 56 (pieces of one, 8 and 40 values, one of 6 MB, and a loaded save on the GPU),
   `planet_store_probe` 7, `big_piece_probe` 42, `compaction_probe` 12 (the same bricks as before). A piece carried to another
   area's grid is the same voxel for voxel as the old build made it (800,000 looked at, 40 pieces).
-- **Known, not from this:** `player_probe` freezes in the player's step on this PC, with the build before too.
+- `player_probe` took over 3 minutes, 177 s of it in its box check, which generated a whole brick for each voxel it compared
+  (it was first taken for a freeze in the player's step: there is none). It generates each brick once now, compares every
+  voxel rather than every third layer, and takes about 15 s.
+- `player_probe` 5 took a walk into a cave for a fall through the ground (1 run in 10: the path shifts with the frames the
+  player waits for collision). It now looks for solid voxels in the body, and a new check walks into that cave and
+  stands on its floor. In 85 other walks near the start the body was never in the ground.
 - `big_piece_probe` 2 failed once on a busy machine: it looked for the small piece's body after it had landed and been
   written back whole. It now catches the body as it comes loose.
 - Windowed: `gpu_gen_probe` 12, `--fall` 5, `--planet-shots` parts fall 4 and bodies 6, all pass.
