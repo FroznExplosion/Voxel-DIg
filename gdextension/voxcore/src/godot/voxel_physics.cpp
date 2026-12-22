@@ -39,6 +39,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
 	ClassDB::bind_method(D_METHOD("take_bodies_from", "old"), &VoxelPhysics::take_bodies_from);
 	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
+	ClassDB::bind_method(D_METHOD("is_piece_at", "p"), &VoxelPhysics::is_piece_at);
 	ClassDB::bind_method(D_METHOD("walk_box", "pos", "half", "delta", "step", "delta_s"), &VoxelPhysics::walk_box);
 	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
 	ClassDB::bind_method(D_METHOD("get_write_back"), &VoxelPhysics::get_write_back);
@@ -344,6 +345,16 @@ Dictionary VoxelPhysics::walk_box(Vector3 pos, Vector3 half, Vector3 delta, floa
 	}
 	near_.clear();
 	bodies_->near(lo, hi, near_);
+	constexpr double FORCE_N = 600.0;  // a hard shove
+	constexpr double LIGHT_KG = 75.0;  // what that slides along the ground (friction 0.8)
+	constexpr float SHOVE_S = 0.4f;
+	for (vox::BodySet::Near &n : near_) {
+		// A light one is shoved along, not climbed, unless it does not budge.
+		n.climb = n.mass > LIGHT_KG || (n.id == shove_id_ && shove_s_ > SHOVE_S);
+		if (n.id == shove_id_ && n.speed > 0.2) {
+			shove_s_ = 0.0f;
+		}
+	}
 	VoxelRings::WalkContact c;
 	const Dictionary out = rings_->walk_box(pos, half, delta, step, carry, &near_, &c);
 	stand_ = false;
@@ -353,17 +364,34 @@ Dictionary VoxelPhysics::walk_box(Vector3 pos, Vector3 half, Vector3 delta, floa
 	stand_ = c.standing && bodies_->pose_of(c.stand_id, stand_pose_);
 	stand_id_ = c.stand_id;
 	if (c.blocked && delta_s > 0.0f) {
-		constexpr double FORCE_N = 600.0;  // a hard shove
 		const double len = std::hypot(double(delta.x), double(delta.z));
 		if (len > 1e-6) {
 			const double impulse[2] = { delta.x / len * FORCE_N * delta_s, delta.z / len * FORCE_N * delta_s };
 			bodies_->push(c.block_id, c.at, impulse, 1.5);
+			shove_s_ = c.block_id == shove_id_ ? shove_s_ + delta_s : 0.0f;
+			shove_id_ = c.block_id;
 		}
 	}
 	const Vector3 p = out["position"];
 	const double centre[3] = { p.x * vs, p.y * vs, p.z * vs }, h[3] = { half.x * vs, half.y * vs, half.z * vs };
 	bodies_->set_walker(centre, h);
 	return out;
+}
+
+bool VoxelPhysics::is_piece_at(Vector3 p) const {
+	if (!bodies_ || rings_.is_null()) {
+		return false;
+	}
+	const Vector3 g = rings_->world_to_grid_v(p);
+	const double m[3] = { g.x * double(vox::VOXEL_SIZE_M), g.y * double(vox::VOXEL_SIZE_M), g.z * double(vox::VOXEL_SIZE_M) };
+	std::vector<vox::BodySet::Near> near;
+	bodies_->near(m, m, near);
+	for (const vox::BodySet::Near &n : near) {
+		if (n.solid(m)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 Dictionary VoxelPhysics::get_body_stats() const {

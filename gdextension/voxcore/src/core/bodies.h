@@ -138,12 +138,14 @@ public:
 		double pos[3];
 		double inv[9];  // rows: world -> grid axes
 		double lo[3], hi[3];
+		double mass = 0.0, speed = 0.0;  // kg, m/s
+		bool climb = true;  // the walker may step up onto it (VoxelPhysics::walk_box)
 		bool solid(const double m[3]) const;  // at a point (metres)?
 	};
 	// Those whose bounds reach into [lo, hi] (metres). Valid until the next add, update or take. Main thread.
 	void near(const double lo[3], const double hi[3], std::vector<Near> &out) const;
 	bool pose_of(uint32_t id, BodyPose &out) const;
-	// A push (N s, x and z) at a point, at most what brings the body to `speed` m/s that way.
+	// A push (N s, x and z, and a third of it up: over the ground's steps) at a point, at most what brings the body to `speed` m/s that way.
 	void push(uint32_t id, const double at[3], const double impulse[2], double speed);
 	// The walker's box (centre, half sizes, metres), once a step of it: bodies meet it and do not come to
 	// rest for good on it. Gone when not told for a quarter of a second.

@@ -502,7 +502,12 @@ void BodySet::near(const double lo[3], const double hi[3], std::vector<Near> &ou
 			in = e.lo[k] <= hi[k] && e.hi[k] >= lo[k];
 		}
 		if (in) {
-			out.push_back(near_of(e.id, e.grid.get(), e.pose, e.lo, e.hi));
+			Near n = near_of(e.id, e.grid.get(), e.pose, e.lo, e.hi);
+			n.mass = double(e.density) * double(e.grid->voxels) * std::pow(double(VOXEL_SIZE_M), 3.0);
+			if (e.state == Entry::LIVE) {
+				n.speed = double(world_.impl().system.GetBodyInterfaceNoLock().GetLinearVelocity(JPH::BodyID(e.body)).Length());
+			}
+			out.push_back(n);
 		}
 	}
 }
@@ -529,7 +534,7 @@ void BodySet::push(uint32_t id, const double at[3], const double impulse[2], dou
 		const double mass = double(e.density) * double(e.grid->voxels) * std::pow(double(VOXEL_SIZE_M), 3.0);
 		const double room = (speed - double(bi.GetLinearVelocity(body).Dot(dir))) * mass;
 		if (room > 0.0) {
-			bi.AddImpulse(body, dir * float(std::min(size, room)), JPH::RVec3(JPH::Real(at[0]), JPH::Real(at[1]), JPH::Real(at[2])));
+			bi.AddImpulse(body, (dir + JPH::Vec3(0.f, 0.33f, 0.f)) * float(std::min(size, room)), JPH::RVec3(JPH::Real(at[0]), JPH::Real(at[1]), JPH::Real(at[2])));
 		}
 		return;
 	}
@@ -561,8 +566,9 @@ void BodySet::walker_drop() {
 	}
 }
 
-// The walker in the Jolt world: a kinematic box a little inside its own at the sides and the feet (its walk
-// is stopped by the voxels there, not by pushing with a kinematic body's endless force), over it at the top.
+// The walker in the Jolt world: a kinematic box, inside its own at the sides and the feet and over it at the
+// top. Its walk is stopped by voxels whose centres are in a piece, and a turned piece's corners stand out up
+// to 4.3 cm past those: closer to its sides, the box would push at them with a kinematic body's endless force.
 void BodySet::walker_step(float dt) {
 	walker_.age += dt;
 	if (walker_.age > 0.25f) {
@@ -572,7 +578,7 @@ void BodySet::walker_step(float dt) {
 		walker_drop();
 		return;
 	}
-	constexpr double SIDE = 0.01, FEET = 0.05, HEAD = 0.01;
+	constexpr double SIDE = 0.06, FEET = 0.08, HEAD = 0.045;
 	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
 	const JPH::RVec3 want(JPH::Real(walker_.centre[0]), JPH::Real(walker_.centre[1] + 0.5 * (FEET + HEAD)), JPH::Real(walker_.centre[2]));
 	if (!walker_.has_body) {
@@ -586,16 +592,8 @@ void BodySet::walker_step(float dt) {
 		}
 		return;
 	}
-	const JPH::BodyID id(walker_.body);
-	const JPH::Vec3 d(want - bi.GetPosition(id));
-	if (d.LengthSq() > 1.0f) {
-		bi.SetPositionAndRotation(id, want, JPH::Quat::sIdentity(), JPH::EActivation::Activate);
-		bi.SetLinearVelocity(id, JPH::Vec3::sZero());
-	} else {
-		// It walks at 60 steps a second, frames may be shorter: spread over a sixtieth, or it would hit at many
-		// times its speed.
-		bi.SetLinearVelocity(id, d / std::max(dt, 1.0f / 60.0f));
-	}
+	// Moved, never given a speed: at a walk it would strike a piece of any weight up to that speed.
+	bi.SetPositionAndRotationWhenChanged(JPH::BodyID(walker_.body), want, JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
 }
 
 // Any of its voxels against the walker's head or sides (a shell 4 cm out, points 5 cm apart)?

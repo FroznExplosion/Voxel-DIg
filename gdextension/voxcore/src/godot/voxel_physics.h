@@ -76,6 +76,7 @@ public:
 	// it, it stands on them and goes with them, those that come into it push it aside, and it pushes light ones
 	// (`delta_s`: the step's seconds). `base` in the result: where its own move started.
 	Dictionary walk_box(Vector3 pos, Vector3 half, Vector3 delta, float step, float delta_s);
+	bool is_piece_at(Vector3 p) const;  // is a loose piece's voxel at world point p?
 	void set_write_back(bool on) { write_back_ = on; }
 	bool get_write_back() const { return write_back_; }
 	Dictionary get_body_stats() const;
@@ -129,6 +130,9 @@ private:
 	uint32_t stand_id_ = 0;
 	vox::BodyPose stand_pose_;
 	std::vector<vox::BodySet::Near> near_;
+	// The light piece it shoves, for how long without moving it (then it climbs it).
+	uint32_t shove_id_ = 0;
+	float shove_s_ = 0.0f;
 	double last_update_ms_ = 0.0;
 	bool last_step_ran_ = false;
 	bool write_back_ = true;
