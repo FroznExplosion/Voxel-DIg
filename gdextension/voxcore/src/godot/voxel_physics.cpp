@@ -287,6 +287,14 @@ int VoxelPhysics::take_bodies_from(const Ref<VoxelPhysics> &old) {
 		if (vox::planet_remap_pose(from, to, c.pose, c.vel, c.spin)) {
 			bodies_->add(std::move(c));
 			n++;
+			continue;
+		}
+		// Past the new grid's reach: it stays where it is.
+		std::vector<vox::EditOp> ops;
+		vox::BodySet::write_carried(c, ops);
+		if (!old->rings_->add_ops_leaving(ops)) {
+			left_lost_++;
+			left_lost_voxels_ += c.grid->voxels;
 		}
 	}
 	// Specks still waiting for the ground under them stay where they were cut.
@@ -294,7 +302,10 @@ int VoxelPhysics::take_bodies_from(const Ref<VoxelPhysics> &old) {
 		std::vector<vox::EditOp> ops;
 		int32_t dropped = 0;
 		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
-		old->rings_->add_ops_raw(ops);
+		if (!old->rings_->add_ops_leaving(ops)) {
+			left_lost_++;
+			left_lost_voxels_ += s.first.shape.voxels;
+		}
 	}
 	old->specks_.clear();
 	return n;
@@ -305,16 +316,27 @@ int VoxelPhysics::write_bodies() {
 		return 0;
 	}
 	const int n = bodies_->stats().bodies;
-	std::vector<vox::EditOp> ops;
-	bodies_->write_all(ops);
+	// One by one: a big one the log has no room for does not take the others with it.
+	std::vector<vox::BodySet::Carried> all;
+	bodies_->take_all(all);
+	auto put = [this](const std::vector<vox::EditOp> &ops, uint32_t voxels) {
+		if (!rings_->add_ops_leaving(ops)) {
+			left_lost_++;
+			left_lost_voxels_ += voxels;
+		}
+	};
+	for (const vox::BodySet::Carried &c : all) {
+		std::vector<vox::EditOp> ops;
+		vox::BodySet::write_carried(c, ops);
+		put(ops, c.grid->voxels);
+	}
 	for (auto &s : specks_) {
+		std::vector<vox::EditOp> ops;
 		int32_t dropped = 0;
 		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
+		put(ops, s.first.shape.voxels);
 	}
 	specks_.clear();
-	if (!ops.empty()) {
-		rings_->add_ops_raw(ops);
-	}
 	return n;
 }
 
@@ -405,6 +427,12 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["awake"] = s.awake;
 	d["added_total"] = int64_t(s.added_total);
 	d["dropped_total"] = int64_t(s.dropped_total);
+	// Voxels gone for good, and pieces waiting for room in the edit log (Docs/Handoff-BigPieces.md step 1).
+	d["lost_total"] = int64_t(s.dropped_total + left_lost_);
+	d["lost_voxels"] = int64_t(s.dropped_voxels + left_lost_voxels_);
+	d["refused_write"] = int64_t(s.refused_total);
+	d["refused_write_waiting"] = s.refused_waiting;
+	d["pool_uints"] = int64_t(vox::OBJECT_POOL_UINTS);
 	d["evicted_total"] = int64_t(s.evicted_total);
 	d["specks_landed"] = int64_t(specks_landed_);
 	d["specks_voxels"] = int64_t(specks_voxels_);
@@ -441,6 +469,7 @@ Array VoxelPhysics::get_bodies() const {
 		e["rotation"] = Quaternion(o.pose.rot[0], o.pose.rot[1], o.pose.rot[2], o.pose.rot[3]);
 		e["size"] = Vector3i(o.grid->dims[0], o.grid->dims[1], o.grid->dims[2]);
 		e["voxels"] = int64_t(o.grid->voxels);
+		e["gpu_uints"] = int64_t(o.grid->gpu_uints());  // what the objects pass's pool must hold of it
 		out.push_back(e);
 	}
 	return out;

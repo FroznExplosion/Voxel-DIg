@@ -28,6 +28,16 @@ struct IslandLimits {
 	uint32_t max_islands = 16;       // per detection: later components are left for a later edit
 };
 
+// A second look at what the limits called anchored (Docs/Handoff-BigPieces.md step 1), only to say when a
+// piece hangs because it is too big: ground passes these too, within a fraction of a ms.
+inline IslandLimits look_limits() {
+	IslandLimits l;
+	l.max_voxels = 1u << 24;
+	l.max_extent = 1024;
+	l.max_islands = 64;
+	return l;
+}
+
 // One island: its box [lo, hi) in absolute level-0 voxels and its occupancy as rows over that box,
 // row (y, z) at (z - lo.z) * (hi.y - lo.y) + (y - lo.y), words_per_row uint64 per row (bit x - lo.x).
 struct Island {
@@ -44,6 +54,7 @@ struct IslandResult {
 	std::vector<Island> islands;
 	uint32_t components = 0;     // components seeded (islands + anchored)
 	uint32_t anchored = 0;
+	bool cut_short = false;      // stopped at max_islands: there may be more
 	uint64_t voxels_visited = 0; // the fill's work
 	uint32_t sectors_read = 0;   // occupancy snapshots taken
 	double ms = 0;               // all of it, fetches included
