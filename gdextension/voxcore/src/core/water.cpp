@@ -499,6 +499,29 @@ bool WaterSim::add_source(int32_t x, int32_t z, int32_t top) {
 	return true;
 }
 
+bool WaterSim::put_span(int32_t cx, int32_t cz, const WaterSpan &v) {
+	if (v.depth == 0) {
+		return false;
+	}
+	Col c = col(cx, cz);
+	const WaterSpan *s = c.spans();
+	for (int k = 0; s && k < WATER_SPANS; ++k) {
+		if (s[k].depth > 0 && s[k].bottom < v.top() && v.bottom < s[k].top()) {
+			return false;  // water there already
+		}
+	}
+	if (!add_span(c, v)) {
+		st_.overflow_refused++;
+		return false;
+	}
+	if (v.kind == WATER_FINITE) {
+		st_.units_added += v.depth;
+		st_.units_finite += v.depth;
+	}
+	mark_changed(c);
+	return true;
+}
+
 int WaterSim::remove_source(int32_t x, int32_t z) {
 	Col c = col(floor_div(x, C_), floor_div(z, C_));
 	int n = 0;

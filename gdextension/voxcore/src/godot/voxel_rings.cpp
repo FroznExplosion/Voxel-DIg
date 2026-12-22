@@ -1,5 +1,6 @@
 #include "godot/voxel_rings.h"
 
+#include "core/planet_carry.h"
 #include "core/far_terrain.h"
 #include "core/planet.h"
 
@@ -65,6 +66,10 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("load_edits", "data"), &VoxelRings::load_edits);
 	ClassDB::bind_method(D_METHOD("set_sim_sectors", "sectors"), &VoxelRings::set_sim_sectors);
 	ClassDB::bind_method(D_METHOD("get_sim_sectors"), &VoxelRings::get_sim_sectors);
+	ClassDB::bind_method(D_METHOD("set_mask_journal", "on"), &VoxelRings::set_mask_journal);
+	ClassDB::bind_method(D_METHOD("take_mask_edits"), &VoxelRings::take_mask_edits);
+	ClassDB::bind_method(D_METHOD("play_mask_edits", "edits"), &VoxelRings::play_mask_edits);
+	ClassDB::bind_method(D_METHOD("are_islands_idle"), &VoxelRings::are_islands_idle);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sim_sectors"), "set_sim_sectors", "get_sim_sectors");
 	ClassDB::bind_method(D_METHOD("get_sim_stats"), &VoxelRings::get_sim_stats);
 	ClassDB::bind_method(D_METHOD("debug_sim_mismatch", "sector"), &VoxelRings::debug_sim_mismatch);
@@ -889,6 +894,58 @@ Array VoxelRings::take_detached() {
 	}
 	detached_.clear();
 	return out;
+}
+
+void VoxelMaskEdits::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_count"), &VoxelMaskEdits::get_count);
+}
+
+void VoxelRings::set_mask_journal(bool on) {
+	if (set_) {
+		set_->set_mask_journal(on);
+	}
+}
+
+Ref<VoxelMaskEdits> VoxelRings::take_mask_edits() {
+	std::vector<vox::EditOp> ops;
+	if (set_) {
+		set_->take_mask_journal(ops);
+	}
+	if (ops.empty()) {
+		return Ref<VoxelMaskEdits>();
+	}
+	Ref<VoxelMaskEdits> e;
+	e.instantiate();
+	e->ops = std::move(ops);
+	std::memcpy(e->chart, chart_q_, sizeof(chart_q_));
+	return e;
+}
+
+int VoxelRings::play_mask_edits(const Ref<VoxelMaskEdits> &e) {
+	if (!set_ || e.is_null()) {
+		return 0;
+	}
+	const bool same = std::memcmp(e->chart, chart_q_, sizeof(chart_q_)) == 0;
+	const vox::PlanetFace from = vox::planet_chart(e->chart);
+	int n = 0;
+	for (const vox::EditOp &op : e->ops) {
+		vox::EditOp moved;
+		if (!same && !vox::planet_remap_mask(op, from, chart_, moved)) {
+			continue;  // out of this grid's reach
+		}
+		const vox::EditOp &o = same ? op : moved;
+		if (set_->edits().mask_words() + o.mask->size() > vox::GEN_MASK_UINTS / 2) {
+			ERR_PRINT_ONCE("VoxelRings: no room for more cut pieces in the edit log; some are not played in");
+			break;
+		}
+		set_->add_edit(o, 0.0);
+		n++;
+	}
+	return n;
+}
+
+bool VoxelRings::are_islands_idle() const {
+	return !set_ || (detach_waiting_.empty() && set_->far_islands_pending() == 0 && detached_.empty());
 }
 
 Dictionary VoxelRings::get_island_stats() const {

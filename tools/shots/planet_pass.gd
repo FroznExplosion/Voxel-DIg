@@ -7,7 +7,7 @@ extends Node
 ## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|water` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -110,6 +110,10 @@ func _run() -> void:
 		await _map_edits()
 	if part == "" or part == "caves":
 		await _caves()
+	if part == "" or part == "fall":
+		await _fall()
+	if part == "" or part == "water":
+		await _water()
 	print("[planet] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -732,3 +736,332 @@ func _shot_here(name: String) -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://shots"))
 	get_viewport().get_texture().get_image().save_png("res://shots/planet_%s.png" % name)
 	print("[planet] shots/planet_%s.png" % name)
+
+
+func _wait_settled() -> void:
+	await _frames(5)
+	var t0 := Time.get_ticks_msec()
+	while not scene.is_settled() and Time.get_ticks_msec() - t0 < 30000:
+		await get_tree().process_frame
+
+
+func _wait(cond: Callable, ms: int) -> bool:
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < ms:
+		if cond.call():
+			return true
+		await get_tree().process_frame
+	return false
+
+
+## The voxels' height over the sea's radius under `d`, from 30 m over the generated ground.
+func _voxel_top(d: Vector3) -> float:
+	var h: Dictionary = scene.world.raycast(d * (scene.planet.surface_radius(d) + 30.0), -d, 100.0)
+	return h.position.length() - scene.planet.get_radius() if not h.is_empty() else -INF
+
+
+## A place on flat dry land and the way to look along it, 60 m from the boundary with another area when
+## `border` (its rings are not asked for yet: the camera moves on across it).
+func _site(border: bool) -> Array:
+	var best := Vector3.ZERO
+	var best_rough := INF
+	for i in 4000:
+		var y := 1.0 - (float(i) + 0.5) / 2000.0
+		var rr := sqrt(maxf(0.0, 1.0 - y * y))
+		var phi := float(i) * 2.39996323
+		var d := Vector3(cos(phi) * rr, y, sin(phi) * rr)
+		if d.dot(scene.SUN_DIR.normalized()) < 0.5:
+			continue
+		var r := scene.planet.get_radius()
+		var h := scene.planet.surface_radius(d) - r
+		if h < 12.0 or h > 100.0:
+			continue
+		if border:
+			var ds: Array = scene.areas.map(func(a): return d.angle_to(a[0]) * r)
+			ds.sort()
+			if ds[1] - ds[0] < 5.0 or ds[1] - ds[0] > 35.0:
+				continue
+		var e1 := d.cross(Vector3.UP).normalized()
+		var e2 := d.cross(e1)
+		var rough := 0.0
+		for k in 12:
+			var a := float(k) * TAU / 12.0
+			var q := (d * r + (e1 * cos(a) + e2 * sin(a)) * (4.0 if k % 2 == 0 else 9.0)).normalized()
+			rough = maxf(rough, absf(scene.planet.surface_radius(q) - r - h))
+		if rough < best_rough:
+			best_rough = rough
+			best = d
+	return [best, best.cross(Vector3.UP).normalized()]
+
+
+## Dug through at its foot, a pillar with a ball on it falls (toward the planet's centre), rests and is
+## voxels again; the area's rings built anew and the next area's have it lying there, not standing.
+func _fall() -> void:
+	var cam := scene.camera
+	var site := _site(true)
+	var d: Vector3 = site[0]
+	var east: Vector3 = site[1]
+	var g := scene.planet.surface_radius(d)
+	cam.scripted = true
+	cam.look_from(d * (g + 4.0) - east * 11.0, d * (g + 2.5))
+	await _wait_settled()
+	var dirt := VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
+	for k in 10:
+		scene.edit_sphere(d * (g + 0.4 * k), 0.45, 1, dirt)
+	scene.edit_sphere(d * (g + 4.6) + d.cross(east) * 0.8, 1.2, 1, dirt)  # to one side: it topples
+	await _frames(20)
+	await _shot_here("pillar")
+	var top0 := _voxel_top(d)
+	scene.edit_sphere(d * (g + 0.9), 0.75, 0, 0)
+	var fell: bool = await _wait(func(): return int(scene.physics.get_body_stats().bodies) > 0, 5000)
+	var c0 := Vector3.ZERO
+	var c1 := Vector3.ZERO
+	if fell:
+		c0 = scene.physics.get_bodies()[0].centre
+		await get_tree().create_timer(0.45).timeout
+		await _shot_here("falling")
+		if not scene.physics.get_bodies().is_empty():
+			c1 = scene.physics.get_bodies()[0].centre
+	check("a pillar dug through comes loose and falls toward the planet's centre", fell and c0.distance_to(d * c0.length()) < 1.2 and c1.length() < c0.length() - 0.2,
+			"its middle %.2f m from the pillar's line, then %.2f m lower" % [c0.distance_to(d * c0.length()), c0.length() - c1.length()])
+	var rested: bool = await _wait(func(): return int(scene.physics.get_body_stats().bodies) == 0, 30000)
+	await _frames(20)
+	await _shot_here("fallen")
+	var top1 := _voxel_top(d)
+	var masks := scene.edits.filter(func(e): return e is VoxelMaskEdits).size()
+	check("it comes to rest and is voxels again", rested and top1 < top0 - 2.0 and masks >= 2,
+			"the highest voxel on the pillar's line %.2f m lower; %d entries of the pieces' edits kept" % [top0 - top1, masks])
+	# Rebuilt on the same grid, and on the next area's.
+	var fan0 := _fan(cam.global_position, d * g)
+	scene._build_rings(cam.global_position)
+	await _wait_settled()
+	await _frames(20)
+	var same := _apart(fan0, _fan(cam.global_position, d * g))
+	var area0 := scene.area
+	scene.edit_sphere(d * (g + 3.5) + east * 3.5, 0.6, 1, dirt)  # in the air: looked at when it is made, falls
+	var next: Vector3 = _next_area(d)
+	scene.switch_margin_m = 0.0
+	var away := d.slerp(next, 45.0 / (d.angle_to(next) * scene.planet.get_radius()))
+	cam.look_from(away * (maxf(scene.planet.surface_radius(away), scene.planet.surface_radius(d)) + 8.0), d * g)
+	var switched: bool = await _wait(func(): return scene.area != area0 and scene.pending == null, 30000)
+	scene.switch_margin_m = 500.0  # stay on the next area's rings
+	await _wait(func(): return int(scene.physics.get_body_stats().bodies) == 0, 20000)
+	await _wait_settled()
+	cam.look_from(d * (g + 4.0) - east * 11.0, d * (g + 2.5))
+	await _wait_settled()
+	await _frames(20)
+	await _shot_here("fallen_next_area")
+	var top2 := _voxel_top(d)
+	scene.switch_margin_m = 40.0
+	check("it lies there after the rings are built anew, and in the next area's rings", same < 0.02 and switched and absf(top2 - top1) < 0.25,
+			"%.3f m apart on the same grid; highest voxel %.2f m from where it was on the next area's" % [same, absf(top2 - top1)])
+
+
+## The centre of the area nearest `d` after the one it is in.
+func _next_area(d: Vector3) -> Vector3:
+	var own := scene.nearest_area(d)
+	var best := Vector3.UP
+	for k in scene.areas.size():
+		if k != own and d.angle_to(scene.areas[k][0]) < d.angle_to(best):
+			best = scene.areas[k][0]
+	return best
+
+
+## The mean distance between two fans' points.
+func _apart(a: Array, b: Array) -> float:
+	var sum := 0.0
+	var n := 0
+	for i in a.size():
+		if a[i] is Vector3 and b[i] is Vector3 and a[i] != Vector3.INF and b[i] != Vector3.INF:
+			sum += (a[i] as Vector3).distance_to(b[i])
+			n += 1
+	return sum / maxf(1.0, n)
+
+
+func _finite_m3() -> float:
+	return float(scene.water.get_stats().get("units_finite", 0)) * scene.water.get_unit_m3()
+
+
+## The sea moves and carries a swimmer; water poured in a pit stays, level, through an area switch; a spring
+## runs down a slope; a channel dug in from the sea fills.
+func _water() -> void:
+	var cam := scene.camera
+	var r := scene.planet.get_radius()
+	cam.scripted = true
+	# The sea: from 3 m over it, a second apart.
+	var shore := _shore()
+	var s: Vector3 = shore[0]
+	var out: Vector3 = shore[1]
+	cam.look_from(s * (r + 3.0) - out * 4.0, s * r + out * 14.0)
+	await _wait_settled()
+	await _frames(30)
+	await _shot_here("sea_0")
+	var a := get_viewport().get_texture().get_image()
+	await get_tree().create_timer(1.0).timeout
+	await _shot_here("sea_1")
+	var b := get_viewport().get_texture().get_image()
+	var size := a.get_size()
+	var moved := _differing(a, b, Rect2i(0, size.y / 2, size.x, size.y / 2))
+	check("the sea moves", moved > 0.15, "%.0f%% of the lower half of the view changed in a second" % (moved * 100.0))
+	# A swimmer in water deeper than it is tall.
+	var deep := s
+	for k in 200:
+		deep = (s * r + out * float(k)).normalized()
+		if scene.planet.surface_radius(deep) < r - 4.0:
+			break
+	cam.look_from(deep * (r + 2.0), deep * r + out * 20.0)
+	await _wait_settled()
+	scene.walker.place(deep * (r - 1.0))
+	cam.move_enabled = false
+	await get_tree().create_timer(4.0).timeout
+	var lo := INF
+	var hi := -INF
+	for i in 240:
+		await get_tree().process_frame
+		var eye := cam.global_position.length() - r
+		lo = minf(lo, eye)
+		hi = maxf(hi, eye)
+	await _shot_here("swimming")
+	check("in deep water the walker floats, rising and falling with the waves", lo > -0.6 and hi < 1.2 and hi - lo > 0.03,
+			"its eyes %.2f to %.2f m over the sea's level" % [lo, hi])
+	scene.set_walking(false)
+	cam.look_from(deep * (r - 2.0), deep * (r - 2.2) + out * 10.0)
+	await _frames(20)
+	await _shot_here("under_sea")
+	check("under the surface the view is the sea's", scene.water.camera_in_sea(), "2 m down")
+	# A channel in from the sea, 1 m under its level.
+	var inland := (s * r - out * 7.0).normalized()
+	cam.look_from(s * (r + 5.0) + out * 6.0, inland * r)
+	await _wait_settled()
+	for k in 18:
+		var q := (s * r + out * (3.0 - 0.6 * k)).normalized()
+		for j in 8:
+			scene.edit_sphere(q * (r - 0.6 + 0.7 * j), 1.0, 0, 0)
+	var full := func(): return absf(scene.water.water_over(inland * (r - 0.9), 1.5) - 0.9) < 0.6
+	var filled: bool = await _wait(full, 20000)
+	await _frames(20)
+	await _shot_here("channel")
+	check("a channel dug in from the sea fills to its level", filled, "%.2f m of water at its end, dug 1.6 m under the level" % scene.water.water_over(inland * (r - 0.9), 1.5))
+	# A pit with water, near a boundary; a switch.
+	var site := _site(true)
+	var d: Vector3 = site[0]
+	var east: Vector3 = site[1]
+	var g := scene.planet.surface_radius(d)
+	cam.look_from(d * (g + 4.0) - east * 7.0, d * g)
+	await _wait_settled()
+	scene.edit_sphere(d * g, 2.5, 0, 0)
+	await get_tree().create_timer(1.0).timeout
+	var poured := 0
+	for i in 10:
+		await _wait(scene.tool.water_ready, 3000)
+		poured += maxi(0, scene.water.pour_units(d * (g - 0.8), scene.water.get_bucket_units()))
+		await get_tree().create_timer(0.25).timeout
+	await get_tree().create_timer(3.0).timeout
+	await _wait(scene.tool.water_ready, 3000)
+	var m3 := _finite_m3()
+	var bed := d * (g - 2.3)
+	var deep0: float = scene.water.water_over(bed, 2.0)
+	await _shot_here("pond")
+	var want := poured * scene.water.get_unit_m3()
+	check("water poured into a pit lies in it", want > 9.0 and absf(m3 - want) < 0.05 * want and deep0 > 0.4,
+			"%.2f m3 poured, %.2f there, %.2f m deep" % [want, m3, deep0])
+	var area0 := scene.area
+	scene.switch_margin_m = 0.0
+	var next := _next_area(d)
+	var away := d.slerp(next, 40.0 / (d.angle_to(next) * r))
+	cam.look_from(away * (maxf(scene.planet.surface_radius(away), g) + 8.0), d * g)
+	var switched: bool = await _wait(func(): return scene.area != area0 and scene.pending == null, 30000)
+	scene.switch_margin_m = 500.0  # stay on the next area's rings
+	cam.look_from(d * (g + 4.0) - east * 7.0, d * g)
+	await _wait_settled()
+	await get_tree().create_timer(3.0).timeout
+	await _wait(scene.tool.water_ready, 3000)
+	var deep1: float = scene.water.water_over(bed, 2.0)
+	await _shot_here("pond_next_area")
+	check("it is there after an area switch, as much and as deep", switched and absf(_finite_m3() - want) < 0.12 * want and absf(deep1 - deep0) < 0.12,
+			"%.2f m3 (cells differ in size), %.2f m deep" % [_finite_m3(), deep1])
+	scene._build_rings(cam.global_position)
+	await _wait_settled()
+	await get_tree().create_timer(3.0).timeout
+	await _wait(scene.tool.water_ready, 3000)
+	scene.switch_margin_m = 40.0
+	var deep2: float = scene.water.water_over(bed, 2.0)
+	check("and after the rings are built anew at once", absf(deep2 - deep1) < 0.1, "%.2f m deep" % deep2)
+	# A spring on a slope runs down it.
+	var hill := _hill()
+	var h0: Vector3 = hill[0]
+	var down: Vector3 = hill[1]
+	var hg := scene.planet.surface_radius(h0)
+	cam.look_from(h0 * (hg + 5.0) + down * 12.0 + h0.cross(down) * 5.0, h0 * (hg - 1.0) + down * 3.0)
+	await _wait_settled()
+	await get_tree().create_timer(1.0).timeout
+	await _wait(scene.tool.water_ready, 3000)
+	var hit: Dictionary = scene.world.raycast(h0 * (hg + 5.0), -h0, 20.0)
+	var c: Vector3i = hit.before
+	var placed: bool = scene.water.add_source(c.x, c.z, c.y + 5)
+	await get_tree().create_timer(12.0).timeout
+	var reach := 0.0
+	for k in range(1, 40):
+		for j in range(-8, 9):
+			var q := (h0 * hg + down * 0.5 * k + h0.cross(down) * 0.25 * j).normalized()
+			var ground := _voxel_top(q) + r
+			if not is_nan(scene.water.water_over(q * (ground + 0.02), 0.6)):
+				reach = 0.5 * k
+	await _shot_here("spring")
+	check("a spring runs down the hill", placed and reach > 3.0, "water %.1f m down the slope after 12 s" % reach)
+
+
+## A shore: a direction on the sea's edge and the level way out to sea, with land behind it.
+func _shore() -> Array:
+	var r := scene.planet.get_radius()
+	for i in 4000:
+		var y := 1.0 - (float(i) + 0.5) / 2000.0
+		var rr := sqrt(maxf(0.0, 1.0 - y * y))
+		var phi := float(i) * 2.39996323
+		var d := Vector3(cos(phi) * rr, y, sin(phi) * rr)
+		var h := scene.planet.surface_radius(d) - r
+		if absf(h) > 3.0 or d.dot(scene.SUN_DIR.normalized()) < 0.5:
+			continue
+		var e1 := d.cross(Vector3.UP).normalized()
+		var e2 := d.cross(e1)
+		for k in 16:
+			var a := float(k) * TAU / 16.0
+			var out := e1 * cos(a) + e2 * sin(a)
+			var prev := scene.planet.surface_radius((d * r - out * 40.0).normalized()) - r
+			for m in range(-39, 40):
+				var q := (d * r + out * float(m)).normalized()
+				var hq := scene.planet.surface_radius(q) - r
+				if prev >= 0.0 and hq < 0.0:
+					var sea := scene.planet.surface_radius((q * r + out * 25.0).normalized()) - r
+					var land := scene.planet.surface_radius((q * r - out * 7.0).normalized()) - r
+					if sea < -4.0 and land > 0.6 and land < 3.0:
+						return [q, (out - q * out.dot(q)).normalized()]
+				prev = hq
+	return [Vector3.UP, Vector3.RIGHT]
+
+
+## A steady slope on dry land, and the way down it.
+func _hill() -> Array:
+	var r := scene.planet.get_radius()
+	for i in 4000:
+		var y := 1.0 - (float(i) + 0.5) / 2000.0
+		var rr := sqrt(maxf(0.0, 1.0 - y * y))
+		var phi := float(i) * 2.39996323
+		var d := Vector3(cos(phi) * rr, y, sin(phi) * rr)
+		var h := scene.planet.surface_radius(d) - r
+		if h < 25.0 or h > 90.0 or d.dot(scene.SUN_DIR.normalized()) < 0.5:
+			continue
+		var e1 := d.cross(Vector3.UP).normalized()
+		var e2 := d.cross(e1)
+		for k in 8:
+			var a := float(k) * TAU / 8.0
+			var down := e1 * cos(a) + e2 * sin(a)
+			var ok := true
+			var prev := h
+			for m in range(1, 11):
+				var hq := scene.planet.surface_radius((d * r + down * 2.0 * m).normalized()) - r
+				ok = ok and prev - hq > 0.5 and prev - hq < 1.6
+				prev = hq
+			if ok:
+				return [d, down]
+	return [Vector3.UP, Vector3.RIGHT]

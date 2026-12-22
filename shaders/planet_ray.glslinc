@@ -1,0 +1,129 @@
+// A ray through the planet's curved grid (Docs/PlanetPlan.md section 5), shared by the march
+// (voxel_planet_march.glsl) and the water pass (voxel_planet_water.glsl). The includer has planet.glslinc and
+// push constants pc.cam (the camera's level-0 cell) and pc.cam_frac (its fraction), and sets g_N, g_U, g_V
+// (pl_chart) before pray_make.
+
+// The ray, as the planet's grid sees it (planet.glslinc). All in metres, planet-centred.
+struct PRay {
+	vec3 o;          // the camera
+	vec3 d;          // unit direction
+	float oN;        // o . N (the face's normal)
+	float dN, dU, dV;
+	float od;        // o . d
+	float r_cam;     // |o| = R0 + y_cam * voxel
+	// Along a straight ray a face coordinate x = (oU + t dU) / (oN + t dN) only ever grows or only
+	// shrinks (the sign of dU oN - oU dN): a box is left through one a side and one b side at most.
+	int sa, sb;      // +1: a (b) grows along the ray
+	float ka, kb;    // dU - x_cam dN, dV - x_cam' dN: how fast the ray leaves the camera's a (b) plane
+	float xa_cam, xb_cam;  // the camera's warped face coordinates (oU / oN, oV / oN)
+	float cos_ta, cos_tb;  // cos(THETA t) at the camera, for warp_diff
+};
+
+vec3 g_N, g_U, g_V;  // the rings' chart (core/planet.h, PlanetPlan section 12): its normal and axes
+
+// The level-0 grid coordinate of the camera along an axis: its cell plus its fraction.
+float cam_g(int axis) {
+	return float(pc.cam[axis]) + pc.cam_frac[axis];
+}
+
+// Where the ray crosses the plane of level-0 coordinate A on grid axis 0 (a) or 2 (b); 1e30 if never.
+// The plane is p.U = x_A p.N: t = -oN (x_cam - x_A) / (dU - x_A dN). Both differences are taken apart
+// so neither loses its digits: x_cam - x_A (the camera's warped face coordinate less the plane's) from
+// tan(u) - tan(v) = sin(u - v) / (cos u cos v), u - v from the grid difference; and the denominator as
+// k + (x_cam - x_A) dN with k = dU - x_cam dN worked out once a ray. Taken directly, dU - x_A dN for a
+// ray near the camera's own plane is two numbers ~0.7 apart by ~1e-5: a crossing a voxel off (a line
+// through the view, on that plane).
+float plane_t(PRay r, int axis, int A) {
+	float ca = cos(PL_THETA * float(A) / PL_FACE_HALF);
+	float dt = (float(pc.cam[axis] - A) + pc.cam_frac[axis]) / PL_FACE_HALF;
+	float diff = sin(PL_THETA * dt) / ((axis == 0 ? r.cos_ta : r.cos_tb) * ca * PL_TAN_THETA);  // x_cam - x_A
+	float den = (axis == 0 ? r.ka : r.kb) + diff * r.dN;
+	if (abs(den) < 1e-12) {
+		return 1e30;
+	}
+	return -r.oN * diff / den;
+}
+
+// The ray against the sphere of level-0 radial coordinate Y: both roots (stable form), or 1e30s.
+vec2 sphere_t(PRay r, int Y) {
+	float dy = (float(pc.cam[1] - Y) + pc.cam_frac[1]) * PL_VOXEL_M;  // |o| - rho, exactly
+	float rho = r.r_cam - dy;
+	float c = dy * (r.r_cam + rho);  // |o|^2 - rho^2
+	float disc = r.od * r.od - c;
+	if (disc < 0.0) {
+		return vec2(1e30);
+	}
+	float q = -(r.od + (r.od >= 0.0 ? 1.0 : -1.0) * sqrt(disc));
+	float t1 = q;
+	float t2 = abs(q) > 1e-20 ? c / q : 1e30;
+	return vec2(min(t1, t2), max(t1, t2));
+}
+
+// The ring-L cell of the ray's point at t, worked out from the camera's own grid position: each axis as
+// the camera's coordinate plus how far the ray has moved along it, that difference taken directly (no
+// world position: at 2 km from the centre a float32 point is ~0.002 voxel off sideways, and a ray
+// crossing a plane at a shallow angle then lands in the next column up to ~10 cm early or late along
+// itself, not where plane_t says: a voxel met through its side, lines through the view).
+//   a: x(t) - x_cam = t k / (oN + t dN), then atan(T x) - atan(T x_cam) = atan(T dx / (1 + T^2 x x_cam));
+//   y: |p| - |o| = (2 t o.d + t^2) / (|p| + |o|).
+// Axis `skip` is left 0 (the caller sets it).
+ivec3 cell_at_t(int L, PRay r, float t, int skip) {
+	ivec3 c = ivec3(0);
+	float den = r.oN + t * r.dN;
+	for (int axis = 0; axis < 3; axis += 2) {
+		if (axis == skip) {
+			continue;
+		}
+		float xc = axis == 0 ? r.xa_cam : r.xb_cam;
+		float dx = t * (axis == 0 ? r.ka : r.kb) / den;
+		float du = atan(PL_TAN_THETA * dx / (1.0 + PL_TAN_THETA * PL_TAN_THETA * xc * (xc + dx))) / PL_THETA;
+		float w = pc.cam_frac[axis] + du * PL_FACE_HALF;
+		c[axis] = (pc.cam[axis] + int(floor(w))) >> L;
+	}
+	if (skip != 1) {
+		float q = t * (2.0 * r.od + t);
+		float dr = q / (sqrt(max(r.r_cam * r.r_cam + q, 0.0)) + r.r_cam);
+		float w = pc.cam_frac[1] + dr / PL_VOXEL_M;
+		c[1] = (pc.cam[1] + int(floor(w))) >> L;
+	}
+	return c;
+}
+
+// The ray's point at t less pc.cam, in level-0 cells (cell_at_t before the rounding).
+vec3 grid_rel(PRay r, float t) {
+	float den = r.oN + t * r.dN;
+	vec3 g;
+	for (int axis = 0; axis < 3; axis += 2) {
+		float xc = axis == 0 ? r.xa_cam : r.xb_cam;
+		float dx = t * (axis == 0 ? r.ka : r.kb) / den;
+		float du = atan(PL_TAN_THETA * dx / (1.0 + PL_TAN_THETA * PL_TAN_THETA * xc * (xc + dx))) / PL_THETA;
+		g[axis] = pc.cam_frac[axis] + du * PL_FACE_HALF;
+	}
+	float q = t * (2.0 * r.od + t);
+	g.y = pc.cam_frac[1] + q / (sqrt(max(r.r_cam * r.r_cam + q, 0.0)) + r.r_cam) / PL_VOXEL_M;
+	return g;
+}
+
+// The ray from the camera (cam, planet-centred metres) along rd.
+PRay pray_make(vec3 cam, vec3 rd) {
+	PRay ray;
+	ray.o = cam;
+	ray.d = rd;
+	ray.oN = dot(cam, g_N);
+	ray.dN = dot(rd, g_N);
+	ray.dU = dot(rd, g_U);
+	ray.dV = dot(rd, g_V);
+	ray.od = dot(cam, rd);
+	ray.r_cam = PL_R0_M + cam_g(1) * PL_VOXEL_M;
+	float oU = dot(cam, g_U), oV = dot(cam, g_V);
+	// x = (oU + t dU) / (oN + t dN): dx/dt = oN k / (oN + t dN)^2, so k's sign is a's way.
+	ray.xa_cam = oU / ray.oN;
+	ray.xb_cam = oV / ray.oN;
+	ray.ka = ray.dU - ray.xa_cam * ray.dN;
+	ray.kb = ray.dV - ray.xb_cam * ray.dN;
+	ray.sa = ray.ka >= 0.0 ? 1 : -1;
+	ray.sb = ray.kb >= 0.0 ? 1 : -1;
+	ray.cos_ta = cos(PL_THETA * cam_g(0) / PL_FACE_HALF);
+	ray.cos_tb = cos(PL_THETA * cam_g(2) / PL_FACE_HALF);
+	return ray;
+}

@@ -505,6 +505,9 @@ int RingSet::apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList 
 double RingSet::add_edit(const EditOp &op, double budget_ms) {
 	const auto t0 = std::chrono::steady_clock::now();
 	edits_.append(op);
+	if (journal_on_ && op.shape == EditShape::Mask) {
+		journal_.push_back(op);
+	}
 	const uint32_t index = uint32_t(edits_.size() - 1);
 	if (apply_queue_.size() < rings_.size()) {
 		apply_queue_.resize(rings_.size());

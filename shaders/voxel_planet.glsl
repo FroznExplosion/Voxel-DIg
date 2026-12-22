@@ -4,9 +4,10 @@
 #define TG_PLANET
 #define TG_CAVE_MAX_LEVEL 0
 
-// The planet pass (Docs/PlanetPlan.md section 4): after the voxel march, every pixel the voxels did
+// The planet pass (Docs/PlanetPlan.md section 4): after the voxel march, the bodies and the ponds, every pixel the voxels did
 // not draw is traced against the planet's height map (six faces of heights, VoxelPlanet), and the sea
-// (a sphere at the sea's radius) is drawn over whatever is behind it, voxels included. Then the
+// (waves near the camera, a sphere at the sea's radius past 300 m; section 17) is drawn over whatever is
+// behind it, voxels, bodies and ponds included. Then the
 // atmosphere's haze along the ray (the same model as shaders/planet_sky.gdshader). From orbit this pass
 // is the whole planet; on the ground it is the land past the voxel rings and the sea.
 
@@ -27,6 +28,9 @@ layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_veloc
 // Heights (15 bits, signed: y, level-0 voxels; bit 15: generated land, whatever was dug), two a uint: face f, texel (i, j) at f S S + j S + i; then the max of
 // each 16 x 16 tile (VoxelPlanet::map_data).
 layout(set = 0, binding = 5, std430) restrict readonly buffer Map { uint map[]; };
+// The simulated water (voxel_water.glsl): the sea let into a channel is drawn here too, splashes, the waves' height.
+layout(set = 0, binding = 6, std430) restrict readonly buffer Tiles { uvec4 tiles[]; };
+layout(set = 0, binding = 7, std430) restrict readonly buffer Cols { uint cols[]; };
 
 layout(push_constant, std430) uniform Params {
 	vec4 sun_dir;       // towards the sun; w: time (s)
@@ -35,8 +39,14 @@ layout(push_constant, std430) uniform Params {
 	vec4 ground_color;  // ambient from below; w: the highest ground's radius (m)
 	ivec2 size;
 	uint seed;
-	uint debug;
+	uint water;         // bits 0-7: the water columns' width (voxels); bit 8: simulated water in the slots,
+	                    // 9: the camera is in the sea, 10: splashes, 11: the sea has waves
+	vec4 chart;         // the rings' chart (core/planet.h): the water columns' grid
 } pc;
+
+#include "planet_water.glslinc"
+
+vec3 g_N, g_U, g_V;  // the chart's axes
 
 // The atmosphere (as planet_sky.gdshader): density exp(-h / H) over the sea's radius, to ATM_TOP.
 #define ATM_TOP 600.0
@@ -56,22 +66,48 @@ int map_h(int f, int i, int j) {
 
 // Is there sea at unit direction d: is the generated ground there under the sea's level (Docs/
 // PlanetPlan.md section 16; terrain_gen.h)? What was dug, and a cave, under the level inland is dry. From
-// the map's land bits; at a shore, where they differ or are nearly level with the sea, the exact height.
-bool sea_at(vec3 d) {
+// the map's land bits; at a shore, where they differ or are nearly level with the sea (`close`: within 3 m of
+// it, for the surf), the exact height. bed: the ground's y there.
+bool sea_at(vec3 d, bool close, out float bed) {
 	int S = int(pc.sky_color.w);
 	int f = pl_face_of(d);
 	ivec2 i0 = ivec2(floor(clamp((pl_ts(f, d) * 0.5 + 0.5) * float(S) - 0.5, vec2(0.0), vec2(float(S) - 1.001))));
 	uint land = 0u;
 	bool near = false;
+	int band = close ? 70 : 30;
 	for (int k = 0; k < 4; k++) {
 		uint r = map_raw(f, i0.x + (k & 1), i0.y + (k >> 1));
 		land += r >> 15u;
-		near = near || abs(bitfieldExtract(int(r), 0, 15) - PL_SEA_Y) < 30;
+		near = near || abs(bitfieldExtract(int(r), 0, 15) - PL_SEA_Y) < band;
 	}
+	bed = land == 0u ? float(PL_SEA_Y) - 100.0 : 1e6;
 	if (!near && (land == 0u || land == 4u)) {
 		return land == 0u;
 	}
-	return tg_planet_height(pc.seed, ivec3(floor(d * 160000.0 + 0.5)), 0) < PL_SEA_Y;  // planet.h PLANET_NOISE_RADIUS
+	int h = tg_planet_height(pc.seed, ivec3(floor(d * 160000.0 + 0.5)), 0);  // planet.h PLANET_NOISE_RADIUS
+	bed = float(h);
+	return h < PL_SEA_Y;
+}
+
+// Is there simulated sea (a source up to the level: a channel dug in from the sea) at direction d?
+bool sim_sea(vec3 d) {
+	if ((pc.water & 256u) == 0u || dot(d, g_N) < 0.1) {
+		return false;
+	}
+	int C = int(pc.water & 255u);
+	float dn = dot(d, g_N);
+	vec2 g = vec2(pl_unwarp(dot(d, g_U) / dn), pl_unwarp(dot(d, g_V) / dn)) * PL_FACE_HALF;
+	uint b, m;
+	if (!pw_column(ivec2(floor(g / float(C))), C, b, m)) {
+		return false;
+	}
+	for (uint k = 0u; k < 2u; k++) {
+		uint s = cols[b + k];
+		if (s != 0u && ((s >> 30u) & 3u) == 2u && pw_top(s) == PL_SEA_Y) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // The ground's y (level-0 voxels) under unit direction d, bilinear within its face.
@@ -218,6 +254,69 @@ void atmosphere(vec3 o, vec3 d, float t_end, out vec3 inscatter, out vec3 transm
 	inscatter *= pc.sun_color.rgb;
 }
 
+// How much of the swell stands up from the sphere at t metres: past ~300 m it is in the normals only.
+float wave_stand(float t) {
+	return 1.0 - smoothstep(180.0, 300.0, t);
+}
+
+// The point at t along the ray over the waves (metres; negative under them). alt: |o| less the sea's radius.
+float over_waves(vec3 o, vec3 rd, float alt, float od, float t, float amp) {
+	float q = t * (2.0 * od + t);
+	float r = PL_RADIUS_M + alt;
+	float a = alt + q / (sqrt(max(r * r + q, 0.0)) + r);
+	vec3 p = o + rd * t, g;
+	return a - pw_swell(p, normalize(p), pc.sun_dir.w, amp * wave_stand(t), t, g);
+}
+
+// The sea's surface along the ray from over it, before t_max; -1 if none. The waves near the camera are
+// a height over the sphere, stepped between their crests and troughs, then halved in on.
+float trace_sea(vec3 o, vec3 rd, float t_max, float amp) {
+	float alt = length(o) - PL_RADIUS_M;
+	float od = dot(o, rd);
+	vec2 flat_s = sphere(o, rd, PL_RADIUS_M);
+	float t_flat = flat_s.x > 0.0 && flat_s.x < t_max ? flat_s.x : -1.0;
+	if (alt < -amp) {
+		return -1.0;
+	}
+	if (amp <= 0.0) {
+		return t_flat;
+	}
+	vec2 hi = sphere(o, rd, PL_RADIUS_M + amp), lo = sphere(o, rd, PL_RADIUS_M - amp);
+	if (hi.y <= 0.0) {
+		return -1.0;
+	}
+	float t0 = max(hi.x, 0.0);
+	if (t0 > 300.0) {
+		return t_flat;
+	}
+	float t1 = min(min(lo.x > 0.0 ? lo.x : hi.y, 300.0), t_max);
+	float prev = t0;
+	if (t0 < t1) {
+		if (over_waves(o, rd, alt, od, t0, amp) <= 0.0) {
+			return t0;
+		}
+		const int N = 28;
+		for (int i = 1; i <= N; i++) {
+			float u = float(i) / float(N);
+			float t = mix(t0, t1, t0 > 0.0 ? u : u * u);
+			if (over_waves(o, rd, alt, od, t, amp) <= 0.0) {
+				float a = prev, b = t;
+				for (int k = 0; k < 6; k++) {
+					float m = 0.5 * (a + b);
+					if (over_waves(o, rd, alt, od, m, amp) > 0.0) {
+						a = m;
+					} else {
+						b = m;
+					}
+				}
+				return b;
+			}
+			prev = t;
+		}
+	}
+	return t_flat > 299.0 ? t_flat : -1.0;
+}
+
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	if (px.x >= pc.size.x || px.y >= pc.size.y) {
@@ -251,60 +350,20 @@ void main() {
 	}
 	float t_ground = vdepth > 0.0 ? -1.0 : trace_ground(o, rd, t_from);
 	float t_solid = vdepth > 0.0 ? t_vox : (t_ground >= 0.0 ? t_ground : 1e30);
-	// The sea: a sphere at the sea's radius, seen from above it.
-	float t_sea = -1.0;
-	if (length(o) > PL_RADIUS_M) {
-		vec2 s = sphere(o, rd, PL_RADIUS_M);
-		if (s.x > 0.0 && s.x < t_solid && sea_at(normalize(o + rd * s.x))) {
-			t_sea = s.x;
-		}
-	}
-	if (t_sea < 0.0 && t_ground < 0.0) {
-		if (vdepth <= 0.0) {
-			imageStore(out_depth, px, vec4(0.0));  // sky: Godot's sky pass draws it
-			imageStore(out_velocity, px, vec4(0.0));
-		} else {
-			// Voxels with nothing in front: haze only.
-			vec3 ins, tr;
-			atmosphere(o, rd, t_vox, ins, tr);
-			vec4 c = imageLoad(out_color, px);
-			imageStore(out_color, px, vec4(c.rgb * tr + ins, c.a));
-		}
-		return;
-	}
-
 	vec3 sun = normalize(pc.sun_dir.xyz);
-	vec3 color;
-	vec3 n;
-	float t_hit;
-	if (t_sea >= 0.0) {
-		t_hit = t_sea;
-		vec3 p = o + rd * t_sea;
-		vec3 up = normalize(p);
-		n = up;
-		// What lies under the water along the ray: voxels, or the map's ground.
-		vec3 below;
-		float under;
-		if (vdepth > 0.0) {
-			below = imageLoad(out_color, px).rgb;
-			under = t_vox - t_sea;
-		} else {
-			float tb = t_ground;
-			under = tb > 0.0 ? tb - t_sea : 60.0;
-			below = srgb(vec3(190, 172, 128)) * 0.4;
-		}
-		float clarity = exp(-under * 0.25);
-		vec3 deep = vec3(0.012, 0.05, 0.09);
-		vec3 water = mix(deep, below * vec3(0.45, 0.75, 0.8), clarity);
-		vec3 lit = sun_transmit(p) * pc.sun_color.rgb;
-		float fres = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
-		// The sky it reflects: the atmosphere along the reflected ray (as the sky shader draws it).
-		vec3 sky, sky_tr;
-		atmosphere(p + n * 0.5, reflect(rd, n), 1e30, sky, sky_tr);
-		float glint = pow(max(dot(reflect(rd, n), sun), 0.0), 400.0) * 6.0;
-		color = mix(water * (0.35 + 0.65 * max(dot(n, sun), 0.0)), sky, fres) + lit * glint;
-	} else {
-		t_hit = t_ground;
+	float time = pc.sun_dir.w;
+	pl_chart(pc.chart, g_N, g_U, g_V);
+	float amp = (pc.water & 2048u) != 0u ? uintBitsToFloat(tiles[PW_WAVES_AT].x) : 0.0;
+	bool in_sea = (pc.water & 512u) != 0u;
+
+	// What stands there without the sea: voxels (bodies, ponds), or the map's ground.
+	vec3 color = vec3(0.0);
+	vec3 n = -rd;
+	float t_hit = t_solid;
+	bool keep = vdepth > 0.0;  // depth, normal and velocity stay as they are
+	if (vdepth > 0.0) {
+		color = imageLoad(out_color, px).rgb;
+	} else if (t_ground >= 0.0) {
 		vec3 p = o + rd * t_ground;
 		vec3 d = normalize(p);
 		float y = (length(p) - PL_R0_M) / PL_VOXEL_M;
@@ -314,9 +373,129 @@ void main() {
 		vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * smoothstep(-0.25, 0.1, dot(d, sun));
 		color = albedo * (sun_transmit(p) * pc.sun_color.rgb * ndl + ambient);
 	}
-	vec3 ins, tr;
-	atmosphere(o, rd, t_hit, ins, tr);
-	color = color * tr + ins;
+	bool drawn = t_solid < 1e29;
+
+	if (in_sea) {
+		// Under the sea (as voxel_water.glsl): the water up to what is there, or to the surface seen from below.
+		vec3 up = normalize(o);
+		float day = smoothstep(-0.12, 0.05, dot(up, sun));
+		vec3 g;
+		float depth0 = max(pw_swell(o, up, time, amp, 0.0, g) - (length(o) - PL_RADIUS_M), 0.0);
+		float t_top = sphere(o, rd, length(o) + depth0).y;
+		bool exits = t_top < t_solid && dot(rd, normalize(o + rd * t_top)) > 0.0;
+		float t_w = min(t_solid, t_top);
+		vec3 sun_c = pc.sun_color.rgb * day, sky_c = pc.sky_color.rgb * (0.15 + 0.85 * day);
+		float sun_up = max(dot(up, sun), 0.0);
+		vec3 light = sun_c * sun_up * 0.55 + sky_c * 0.75;
+		vec3 deep = vec3(0.022, 0.11, 0.13) * light * exp(-depth0 * vec3(0.30, 0.07, 0.05)) + vec3(0.002, 0.006, 0.008) * day;
+		if (exits) {
+			vec3 wp = o + rd * t_w;
+			vec3 wu = normalize(wp);
+			pw_swell(wp, wu, time, amp, t_w, g);
+			float window = smoothstep(0.64, 0.70, dot(rd, wu) + dot(pw_ripple(wp, time) - g, rd));
+			vec3 sky_in = mix(sky_c * 1.3 + vec3(0.1) * day, sun_c, pow(max(dot(rd, sun), 0.0), 60.0) * 0.6);
+			color = mix(deep * 0.8, sky_in, window);
+			n = -wu;
+		} else {
+			vec3 gp = o + rd * t_w;
+			color += color * pw_caustic(gp, PL_RADIUS_M - length(gp), time, t_w) * sun_up * day;
+		}
+		vec3 absorb = exp(-min(t_w, 1000.0) * vec3(0.95, 0.32, 0.22));
+		color = color * absorb + deep * (1.0 - absorb);
+		keep = keep && !exits;
+		t_hit = clamp(t_w, 0.2, 1000.0);
+		drawn = true;
+	} else {
+		// The sea from over it.
+		float t_sea = trace_sea(o, rd, t_solid, amp);
+		float bed = 0.0;
+		if (t_sea > 0.0) {
+			vec3 d = normalize(o + rd * t_sea);
+			bool here = sea_at(d, t_sea < 300.0, bed);
+			// The generated sea, a channel the sea was let into, or a beach the waves run up (where the sand is
+			// higher than they are, it is in front of them).
+			if (!here && !(t_sea < 300.0 && amp > 0.0 && bed < float(PL_SEA_Y) + amp / PL_VOXEL_M) && !sim_sea(d)) {
+				t_sea = -1.0;
+			}
+		}
+		if (t_sea > 0.0) {
+			vec3 p = o + rd * t_sea;
+			vec3 up = normalize(p);
+			vec3 swell;
+			float h = pw_swell(p, up, time, amp, t_sea, swell);
+			vec3 sl = pw_ripple(p, time) / (1.0 + t_sea / 40.0) - swell;
+			float foam = 0.0;
+			if (amp > 0.0 && t_sea < 300.0) {
+				// Surf: crests breaking over shallow ground, a white edge where they run up the sand.
+				float depth_m = (float(PL_SEA_Y) - bed) * PL_VOXEL_M + h;
+				float shallow = 1.0 - smoothstep(0.3, 3.0, depth_m);
+				foam = max(shallow * (smoothstep(0.25, 0.85, h / (amp * 0.7)) * 0.95 + 0.12), (1.0 - smoothstep(0.0, 0.25, depth_m)) * 0.85);
+				foam *= 1.0 - smoothstep(200.0, 300.0, t_sea);
+			}
+			if ((pc.water & 1024u) != 0u) {
+				pw_splash_rings(p - cam, time, g_N, g_U, g_V, cam, sl, foam);
+			}
+			n = normalize(up + sl - up * dot(sl, up));
+			// What lies under the water along the ray: voxels, or the map's ground.
+			float under = drawn ? t_solid - t_sea : 60.0;
+			vec3 below = color;
+			if (vdepth <= 0.0) {
+				below = srgb(vec3(190, 172, 128)) * 0.4;
+			} else {
+				vec3 gp = o + rd * t_solid;
+				below += below * pw_caustic(gp, PL_RADIUS_M - length(gp), time, t_solid) * max(dot(up, sun), 0.0);
+			}
+			float clarity = exp(-under * 0.25);
+			vec3 water = mix(vec3(0.012, 0.05, 0.09), below * vec3(0.45, 0.75, 0.8), clarity);
+			vec3 lit = sun_transmit(p) * pc.sun_color.rgb;
+			float fres = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
+			// The sky it reflects: the atmosphere along the reflected ray (as the sky shader draws it).
+			vec3 refl = reflect(rd, n);
+			refl = normalize(refl + up * (abs(dot(refl, up)) - dot(refl, up)));  // never down into the sea
+			vec3 sky, sky_tr;
+			atmosphere(p + up * 0.5, refl, 1e30, sky, sky_tr);
+			float glint = pow(max(dot(refl, sun), 0.0), 400.0) * 6.0;
+			color = mix(water * (0.35 + 0.65 * max(dot(n, sun), 0.0)), sky, fres) + lit * glint;
+			if (foam > 0.01) {
+				float day = smoothstep(-0.12, 0.05, dot(up, sun));
+				vec3 white = 0.85 * (lit * max(dot(n, sun), 0.0) * 0.8 + (pc.sky_color.rgb * 0.9 + vec3(0.04)) * day);
+				float froth = clamp((pw_foam(p + vec3(0.21, 0.13, 0.17) * time) - (1.0 - foam)) * 3.0, 0.0, 1.0) * min(foam * 4.0, 1.0);
+				color = mix(color, white, froth * 0.9);
+			}
+			t_hit = t_sea;
+			keep = false;
+			drawn = true;
+		}
+		// Spray thrown up by splashes, over whatever is behind it.
+		if ((pc.water & 1024u) != 0u) {
+			float t_spray;
+			float spray = pw_splash_spray(rd, drawn ? t_hit + length(o - cam) : 1e30, time, g_N, g_U, g_V, cam, t_spray);
+			vec3 up = normalize(cam);
+			vec3 white = 0.9 * (pc.sun_color.rgb * max(dot(sun, up), 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04));
+			if (drawn) {
+				color = mix(color, white, spray);
+			} else if (spray > float(hash3(ivec3(px, int(time * 60.0))) & 255u) / 255.0) {
+				color = white;  // before the sky, which Godot draws later: some pixels each frame
+				t_hit = t_spray;
+				n = up;
+				drawn = true;
+			}
+		}
+		if (drawn) {
+			vec3 ins, tr;
+			atmosphere(o, rd, t_hit, ins, tr);
+			color = color * tr + ins;
+		}
+	}
+	if (!drawn) {
+		imageStore(out_depth, px, vec4(0.0));  // sky: Godot's sky pass draws it
+		imageStore(out_velocity, px, vec4(0.0));
+		return;
+	}
+	imageStore(out_color, px, vec4(color, 1.0));
+	if (keep) {
+		return;
+	}
 
 	vec3 rel = o + rd * t_hit - cam;
 	vec4 clip = proj * vec4(rot * rel, 1.0);
@@ -327,7 +506,6 @@ void main() {
 	vec2 cur_uv = (clip.xy / clip.w - scene.data.taa_jitter) * 0.5;
 	vec2 prev_uv = (prev_clip.xy / prev_clip.w - scene.prev_data.taa_jitter) * 0.5;
 
-	imageStore(out_color, px, vec4(color, 1.0));
 	imageStore(out_depth, px, vec4(depth));
 	imageStore(out_normal, px, vec4(n * 0.5 + 0.5, 1.0));
 	imageStore(out_velocity, px, vec4(prev_uv - cur_uv, 0.0, 0.0));

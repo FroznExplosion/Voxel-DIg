@@ -1,0 +1,210 @@
+// How the planet's water looks (Docs/PlanetPlan.md section 17), shared by the sea (voxel_planet.glsl) and
+// the ponds and streams (voxel_planet_water.glsl). Everything is worked out from the point in the world
+// (metres from the planet's centre), never from an area's grid, so nothing jumps at an area switch.
+// The includer declares tiles[] and cols[] (the water buffers, core/gpu_layout.h) and includes
+// planet.glslinc.
+
+#define PW_SPLASHES 8
+#define PW_SPLASH_BASE 4098
+#define PW_WAVES_AT (PW_SPLASH_BASE + 2 * PW_SPLASHES)
+
+int pw_floor_div(int a, int b) {
+	return a >= 0 ? a / b : -((-a + b - 1) / b);
+}
+
+// Column `col`'s spans and motion word in the pool; false where no water is drawn.
+bool pw_column(ivec2 col, int C, out uint base, out uint motion) {
+	int n = 64 / C;
+	ivec2 tile = ivec2(pw_floor_div(col.x, n), pw_floor_div(col.y, n));
+	uvec4 h = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
+	base = 0u;
+	motion = 0u;
+	if (int(h.x) != tile.x || int(h.y) != tile.y || (h.z & 1u) == 0u || int(h.w) != C) {
+		return false;
+	}
+	ivec2 l = col - tile * n;
+	uint slot = (h.z >> 8u) * uint(n * n * 3);
+	base = slot + uint(l.y * n + l.x) * 2u;
+	motion = cols[slot + uint(n * n * 2) + uint(l.y * n + l.x)];
+	return (cols[base] | cols[base + 1u]) != 0u;
+}
+
+int pw_bottom(uint s) {
+	return int(s << 12) >> 12;
+}
+
+int pw_top(uint s) {
+	return pw_bottom(s) + int((s >> 20u) & 0x3FFu);
+}
+
+float pw_hash(vec3 p) {
+	p = fract(p * 0.1031);
+	p += dot(p, p.zyx + 31.32);
+	return fract((p.x + p.y) * p.z);
+}
+
+float pw_noise(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	vec4 a = vec4(pw_hash(i), pw_hash(i + vec3(1, 0, 0)), pw_hash(i + vec3(0, 1, 0)), pw_hash(i + vec3(1, 1, 0)));
+	vec4 b = vec4(pw_hash(i + vec3(0, 0, 1)), pw_hash(i + vec3(1, 0, 1)), pw_hash(i + vec3(0, 1, 1)), pw_hash(i + vec3(1, 1, 1)));
+	vec4 m = mix(a, b, f.z);
+	return mix(mix(m.x, m.y, f.x), mix(m.z, m.w, f.x), f.y);
+}
+
+float pw_foam(vec3 p) {
+	return 0.65 * pw_noise(p * 7.0) + 0.35 * pw_noise(p * 19.0 + 3.1);
+}
+
+// Small ripples: the slope at p (its part along the surface is what counts).
+vec3 pw_ripple(vec3 p, float t) {
+	vec3 g = vec3(0.0);
+	g += 0.040 * vec3(0.80, 0.36, 0.48) * cos(dot(p, vec3(0.80, 0.36, 0.48)) * 2.3 + t * 1.3);
+	g += 0.040 * vec3(-0.48, 0.80, 0.36) * cos(dot(p, vec3(-0.48, 0.80, 0.36)) * 2.7 - t * 1.1);
+	g += 0.040 * vec3(0.36, -0.48, 0.80) * cos(dot(p, vec3(0.36, -0.48, 0.80)) * 3.1 + t * 1.6);
+	g += 0.025 * vec3(0.60, 0.64, -0.48) * cos(dot(p, vec3(0.60, 0.64, -0.48)) * 7.3 - t * 2.1);
+	g += 0.025 * vec3(-0.60, 0.00, 0.80) * cos(dot(p, vec3(-0.60, 0.00, 0.80)) * 8.1 + t * 2.4);
+	return g;
+}
+
+// The sea's waves (core/water.h planet_sea_wave and PLANET_SWELLS: change both together): the height
+// over the level (m) at p, and its slope. A swell too small to see at `dist` metres is left out.
+float pw_swell(vec3 p, vec3 up, float time, float amp, float dist, out vec3 grad) {
+	const float TAU = 6.283185307;
+	const float LEN[5] = float[5](31.0, 23.0, 15.0, 9.0, 6.0);
+	const float SHARE[5] = float[5](0.34, 0.26, 0.18, 0.13, 0.09);
+	const float PHASE[5] = float[5](0.0, 1.7, 4.1, 2.9, 5.3);
+	const vec3 DIR[5] = vec3[5](vec3(0.8, 0.36, 0.48), vec3(-0.48, 0.8, 0.36), vec3(0.36, -0.48, 0.8), vec3(0.6, 0.64, -0.48), vec3(-0.6, 0.0, 0.8));
+	float h = 0.0;
+	grad = vec3(0.0);
+	for (int i = 0; i < 5; i++) {
+		float seen = clamp(2.0 - dist / (LEN[i] * 25.0), 0.0, 1.0);
+		if (seen <= 0.0) {
+			continue;
+		}
+		float k = TAU / LEN[i];
+		float omega = TAU * round(sqrt(9.81 * k) * 3600.0 / TAU) / 3600.0;  // whole cycles an hour
+		float u = dot(DIR[i], up);
+		float a = amp * SHARE[i] * (1.0 - u * u) * seen;
+		float th = mod(k * dot(DIR[i], p), TAU) - mod(omega * time, TAU) + PHASE[i];
+		h += a * sin(th);
+		grad += a * k * cos(th) * (DIR[i] - u * up);
+	}
+	return h;
+}
+
+// Splash i (gpu_layout.h WATER_SPLASH_BASE), its centre relative to the camera in world metres.
+bool pw_splash(int i, float time, vec3 N, vec3 U, vec3 V, vec3 cam, out vec3 c, out vec3 up, out float strength, out float age, out float radius) {
+	uvec4 a = tiles[PW_SPLASH_BASE + 2 * i];
+	uvec4 b = tiles[PW_SPLASH_BASE + 2 * i + 1];
+	strength = uintBitsToFloat(a.w);
+	age = time - uintBitsToFloat(b.x);
+	age += age < 0.0 ? 3600.0 : 0.0;  // the clock wraps each hour
+	radius = uintBitsToFloat(b.y) * PL_VOXEL_M;
+	c = up = vec3(0.0);
+	if (!(strength > 0.0 && age < 4.0)) {
+		return false;
+	}
+	up = pl_dir_chart(N, U, V, (float(int(a.x)) + 0.5) / PL_FACE_HALF, (float(int(a.z)) + 0.5) / PL_FACE_HALF);
+	c = up * pl_radius_at(float(int(a.y))) - cam;
+	return true;
+}
+
+// The rings running out over the top at rel (metres from the camera): slopes and foam added.
+void pw_splash_rings(vec3 rel, float time, vec3 N, vec3 U, vec3 V, vec3 cam, inout vec3 sl, inout float foam) {
+	for (int i = 0; i < PW_SPLASHES; i++) {
+		vec3 c, up;
+		float strength, age, r0;
+		if (!pw_splash(i, time, N, U, V, cam, c, up, strength, age, r0)) {
+			continue;
+		}
+		vec3 d = rel - c;
+		float y = dot(d, up);
+		if (abs(y) > 2.0) {
+			continue;
+		}
+		d -= up * y;
+		float dist = length(d);
+		float R = r0 + 1.4 * age;
+		float w = 0.15 + 0.12 * age;
+		float amp = strength * exp(-0.8 * age) / (1.0 + 0.4 * R);
+		float x1 = (dist - R) / w;
+		float x2 = (dist - 0.6 * R) / w;
+		float g1 = exp(-x1 * x1);
+		float g2 = exp(-x2 * x2);
+		vec3 dir = dist > 1e-3 ? d / dist : vec3(0.0);
+		sl += dir * amp * (-1.4 * x1 * g1 - 0.7 * x2 * g2);
+		foam = max(foam, clamp(g1 * amp * 2.6, 0.0, 1.0));
+		foam = max(foam, clamp((1.0 - dist / (r0 * 1.3 + 0.2)) * 2.0, 0.0, 1.0) * min(strength, 1.0) * exp(-2.0 * age));
+	}
+}
+
+// The spray along the ray from the camera before t_max (m): a crown and a jet. Its opacity, and where.
+float pw_splash_spray(vec3 rd, float t_max, float time, vec3 N, vec3 U, vec3 V, vec3 cam, out float t_spray) {
+	float alpha = 0.0;
+	t_spray = 1e30;
+	for (int i = 0; i < PW_SPLASHES; i++) {
+		vec3 c, up;
+		float strength, age, r0;
+		if (!pw_splash(i, time, N, U, V, cam, c, up, strength, age, r0)) {
+			continue;
+		}
+		vec3 e1 = normalize(cross(up, abs(up.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
+		vec3 e2 = cross(up, e1);
+		vec2 oc = -vec2(dot(c, e1), dot(c, e2));
+		vec2 dd = vec2(dot(rd, e1), dot(rd, e2));
+		float oy = -dot(c, up), dy = dot(rd, up);
+		float life = 0.9 + 0.3 * strength;
+		for (int part = 0; part < 2; part++) {
+			float a, H, R;
+			if (part == 0) {
+				a = age / life;
+				H = (0.25 + 0.55 * strength) * 4.0 * a * (1.0 - a);
+				R = r0 * 1.1 + 0.9 * age * (0.6 + strength);
+			} else {
+				a = (age - 0.25) / 0.8;
+				H = (0.3 + 0.7 * strength) * 4.0 * a * (1.0 - a);
+				R = 0.05 + 0.05 * strength;
+				if (strength < 0.3) {
+					continue;
+				}
+			}
+			float A = dot(dd, dd);
+			float B = dot(oc, dd);
+			float disc = B * B - A * (dot(oc, oc) - R * R);
+			if (a <= 0.0 || a >= 1.0 || H < 0.05 || disc <= 0.0 || A < 1e-8) {
+				continue;
+			}
+			float sq = sqrt(disc);
+			for (int k = 0; k < 2; k++) {
+				float t = (-B + (k == 0 ? -sq : sq)) / A;
+				float y = oy + dy * t;
+				if (t <= 0.0 || t >= t_max || y < 0.0 || y > H) {
+					continue;
+				}
+				vec2 hp = oc + dd * t;
+				float ang = atan(hp.y, hp.x);
+				float u = y / H;
+				float s = float(i) * 3.1;
+				float dens = part == 0
+						? 0.6 * pw_noise(vec3(ang * 9.0 + s, y * 14.0 - age * 6.0, s)) + 0.4 * pw_noise(vec3(ang * 23.0, y * 31.0 + s, s))
+						: pw_noise(vec3(ang * 4.0 + s, y * 20.0 - age * 8.0, s));
+				float drop = smoothstep(0.42, 0.72, dens) * (1.0 - u * u) * (1.0 - 0.6 * a) * min(strength * 1.5, 1.0);
+				alpha += (1.0 - alpha) * drop * 0.85;
+				t_spray = min(t_spray, t);
+			}
+		}
+	}
+	return alpha;
+}
+
+// Sunlight focused by the ripples onto ground `depth_m` under water, as a share added to its light.
+float pw_caustic(vec3 p, float depth_m, float time, float dist) {
+	if (depth_m <= 0.0) {
+		return 0.0;
+	}
+	float c1 = 1.0 - abs(pw_noise(p * 2.6 + time * vec3(0.35, 0.21, 0.28)) * 2.0 - 1.0);
+	float c2 = 1.0 - abs(pw_noise(p * 3.4 - time * vec3(0.27, -0.31, 0.22) + 7.0) * 2.0 - 1.0);
+	return pow(c1 * c2, 6.0) * 2.5 * exp(-depth_m * 0.35) * (1.0 - exp(-depth_m * 4.0)) / (1.0 + dist / 30.0);
+}

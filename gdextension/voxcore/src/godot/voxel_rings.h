@@ -5,6 +5,7 @@
 #include "core/rings.h"
 #include "core/sim_region.h"
 
+#include <godot_cpp/classes/ref.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/color.hpp>
@@ -22,6 +23,20 @@ namespace godot {
 
 // The ring world: generation on worker threads, commits and packing on the main thread under a time
 // and byte budget (D4, D6), uploads applied by the renderer on its next frame (no read-backs).
+// Edits only the simulations made (Mask ops: pieces cut loose, bodies written back), with the chart
+// they were made on, for the next area's rings (VoxelRings.take_mask_edits / play_mask_edits).
+class VoxelMaskEdits : public RefCounted {
+	GDCLASS(VoxelMaskEdits, RefCounted)
+
+protected:
+	static void _bind_methods();
+
+public:
+	int get_count() const { return int(ops.size()); }
+	std::vector<vox::EditOp> ops;
+	float chart[4] = { 0, 0, 0, 1 };
+};
+
 class VoxelRings : public RefCounted {
 	GDCLASS(VoxelRings, RefCounted)
 
@@ -120,6 +135,14 @@ public:
 	// C++ (VoxelPhysics): settled bodies written back as Fill Mask ops (IslandPlan step 5). All or
 	// none: false when the GPU's mask buffer cannot take them.
 	bool add_ops_raw(const std::vector<vox::EditOp> &ops);
+	// The planet's area switches (Docs/PlanetPlan.md section 17). While `on`, Mask ops are noted;
+	// take_mask_edits: those since the last call (null: none). play_mask_edits: into these rings, the
+	// very voxels on the chart they were made on, remapped on another. Returns the ops played.
+	void set_mask_journal(bool on);
+	Ref<VoxelMaskEdits> take_mask_edits();
+	int play_mask_edits(const Ref<VoxelMaskEdits> &e);
+	// No cut waits to be looked at for loose pieces, and none found waits to be taken.
+	bool are_islands_idle() const;
 	Dictionary get_island_stats() const;
 	// A voxel value: colour (RGB565) and material id.
 	static int make_value(Color color, int material);

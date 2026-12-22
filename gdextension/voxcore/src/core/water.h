@@ -126,6 +126,48 @@ inline float sea_wave(double x, double z, float t, float amp, float *vel = nullp
 	return h;
 }
 
+// The planet's waves (Docs/PlanetPlan.md section 17; mirrored in shaders/planet_water.glslinc): five
+// swells as plane waves through space, so they run on over every area's grid. `p` metres from the
+// planet's centre. A swell fades where it would come straight up through the surface. Returns the
+// surface over the level (metres); `vel` (optional) the water's velocity there (m/s, world axes).
+struct PlanetSwell {
+	float length, share, phase;
+	float dir[3];
+};
+inline constexpr PlanetSwell PLANET_SWELLS[5] = {
+	{ 31.0f, 0.34f, 0.0f, { 0.8f, 0.36f, 0.48f } },
+	{ 23.0f, 0.26f, 1.7f, { -0.48f, 0.8f, 0.36f } },
+	{ 15.0f, 0.18f, 4.1f, { 0.36f, -0.48f, 0.8f } },
+	{ 9.0f, 0.13f, 2.9f, { 0.6f, 0.64f, -0.48f } },
+	{ 6.0f, 0.09f, 5.3f, { -0.6f, 0.0f, 0.8f } },
+};
+inline float planet_sea_wave(const double p[3], float t, float amp, float *vel = nullptr) {
+	constexpr double TAU = 6.283185307179586;
+	const double r = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+	double h = 0.0;
+	if (vel) {
+		vel[0] = vel[1] = vel[2] = 0.f;
+	}
+	if (!(amp > 0.f) || r <= 0.0) {
+		return 0.f;
+	}
+	for (const PlanetSwell &w : PLANET_SWELLS) {
+		const double k = TAU / double(w.length);
+		const double omega = TAU * std::round(std::sqrt(9.81 * k) * 3600.0 / TAU) / 3600.0;
+		const double dp = double(w.dir[0]) * p[0] + double(w.dir[1]) * p[1] + double(w.dir[2]) * p[2];
+		const double up = dp / r;
+		const double a = double(amp) * double(w.share) * (1.0 - up * up);
+		const double s = std::sin(std::fmod(k * dp, TAU) - std::fmod(omega * double(t), TAU) + double(w.phase));
+		h += a * s;
+		if (vel) {
+			for (int i = 0; i < 3; ++i) {
+				vel[i] += float(a * omega * s * (double(w.dir[i]) - up * p[i] / r));
+			}
+		}
+	}
+	return float(h);
+}
+
 // A span as the GPU reads it (gpu_layout.h, water buffers): bits 0-19 bottom (signed, level-0 voxels:
 // +-26 km), 20-29 depth (voxels; deeper water is drawn 1023 deep, 51 m), 30-31 kind; 0 = no span.
 inline uint32_t water_pack_span(const WaterSpan &s) {
@@ -261,6 +303,9 @@ public:
 	bool add_source(int32_t x, int32_t z, int32_t top);
 	// Remove the sources of that column. Returns how many.
 	int remove_source(int32_t x, int32_t z);
+	// A span as it is (water carried over from another grid, core/planet_carry), woken: the next ticks
+	// fit it to the ground. False when the column has no room for it.
+	bool put_span(int32_t cx, int32_t cz, const WaterSpan &s);
 	// A bucket: take up to `units` finite units from the body of water holding the span at `bottom` in
 	// column (cx, cz), from the top down over the whole connected body (its level drops evenly). Fed
 	// water (a spring, a stream) is never used up: `units` is returned and nothing changes. Returns the

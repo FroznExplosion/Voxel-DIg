@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/gpu_layout.h"
+#include "core/planet_carry.h"
 #include "core/water.h"
 #include "godot/voxel_rings.h"
 
@@ -123,11 +124,28 @@ public:
 	float surface_at(Vector3 feet, float height);
 	// C++ (bodies): the highest water top (metres) of a span in the column over (x, z) that reaches into
 	// [lo, hi] metres; NAN when none. Main thread; while a tick runs, the column's last reading.
-	float surface_between(double x, double z, double lo, double hi, float *velocity = nullptr);
+	float surface_between(double x, double z, double lo, double hi, float *velocity = nullptr, bool *is_sea = nullptr);
 	// A splash (WaterPlan section 16) where something lands in water at `at` (metres, on the surface),
 	// `radius` metres across its half, falling at `speed` m/s, `volume` m^3 of it: drawn (spray and a
 	// ring), and the water under it pushed out to a ring (simulated finite water: a wave the pipes carry).
 	void splash(Vector3 at, float radius, float speed, float volume);
+	void splash_grid(const double at[3], float radius, float speed, float volume);  // at: the rings' grid, in metres
+	// Metres of water over a point (feet) in the water, or, up to `height`, the surface over it: how far
+	// the surface is above `feet` (NAN: none reaches [feet, feet + height]). World positions, planet too.
+	float water_over(Vector3 feet, float height);
+	// The current there (m/s, world axes; zero without water).
+	Vector3 current_at(Vector3 feet, float height);
+	// The planet's area switches (Docs/PlanetPlan.md section 17): all of `old`'s water taken over onto
+	// this one's grid, on this one's worker (is_busy until it is done). Water over a kilometre from the
+	// grid's centre is kept as it was, for when its area comes back. False: one of them is ticking.
+	bool begin_import(const Ref<VoxelWater> &old);
+	// Paused: no ticks start (a switch is under way); changed tiles still go to the renderer.
+	void set_paused(bool on) { paused_ = on; }
+	bool get_paused() const { return paused_; }
+	// The last frame had nothing left to send to the renderer.
+	bool is_packed() const { return packed_; }
+	// The camera of the last frame is under the sea's surface (the planet pass).
+	bool camera_in_sea() const { return camera_in_sea_.load(); }
 	// The water pass's clock (seconds, wraps each hour): splashes are stamped with it.
 	static float pass_time();
 	// Render thread: the splash list (gpu_layout.h, WATER_SPLASHES x 8 uints) when it changed since the
@@ -168,6 +186,17 @@ private:
 
 	// The rings ground.
 	Ref<VoxelRings> rings_;
+	bool planet_ = false;
+	float chart_q_[4] = { 0, 0, 0, 1 };
+	vox::PlanetFace chart_ = {};
+	bool paused_ = false, packed_ = false;
+	std::atomic<bool> camera_in_sea_{ false };
+	std::vector<vox::WaterCarry> stash_;  // water too far from this grid's centre to lie on it
+	// A world position in the grid's metres (the flat world: as it is).
+	void to_metres(const Vector3 &p, double out[3]) const;
+	// The waves over the level at grid metres (x, z): the planet's run through space (core/water.h).
+	float wave_at(double x, double z, float *vel) const;
+	bool ray_segment(const double o[3], const double d[3], double max_t, Dictionary &out, double &t) const;
 	std::shared_ptr<std::atomic<size_t>> ops_needed_ = std::make_shared<std::atomic<size_t>>(0);
 	size_t ops_seen_ = 0;
 	double tick_interval_ms_ = 100.0;

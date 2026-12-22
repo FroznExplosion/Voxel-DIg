@@ -6,7 +6,8 @@ extends Node
 ## where "down" is simply -y: each frame's move is worked out in metres in the world, turned into grid
 ## units through the face's grid (so its cells' 3.6..5.4 cm widths are accounted for), and the box is
 ## stopped by solid voxels and climbs ledges up to STEP. The camera (PlanetCamera, look only) sits at
-## eye height. WASD: walk, Shift: run, Space: jump.
+## eye height. WASD: walk, Shift: run, Space: jump. In water it wades, floats and swims (Space: up, C:
+## down), carried by the current and the waves.
 
 const EYE := 1.62
 const HALF_WIDTH := 0.3
@@ -18,6 +19,10 @@ const GRAVITY := 9.8
 const STEP := 0.55  ## metres climbed without a jump (5 cm voxel slopes are stairs)
 const ACCEL := 14.0  ## m/s^2 toward the wanted speed on the ground
 const AIR_ACCEL := 3.0
+const BUOYANCY := 1.2  ## of the body's weight when all under: it floats with its eyes over the water
+const WATER_DRAG := 3.0  ## 1/s, up and down
+const SWIM := 3.0
+const SWIM_UP := 2.5
 
 var scene: PlanetScene
 var feet := Vector3.ZERO  ## the bottom centre of the body (world metres)
@@ -25,6 +30,7 @@ var velocity := Vector3.ZERO  ## world m/s
 var grounded := false
 var waiting := false  ## ring 0 does not hold the ground here yet: the body waits
 var active := false
+var in_water := 0.0  ## the share of the body under water
 ## Frames counted (for passes): waiting for the ground, stopped sideways, climbed a ledge.
 var frames_waiting := 0
 var frames_blocked := 0
@@ -65,14 +71,27 @@ func _physics_process(delta: float) -> void:
 		if Input.is_key_pressed(KEY_A):
 			wish -= right
 	var speed := RUN if Input.is_key_pressed(KEY_SHIFT) else WALK
+	# Water: the surface over the feet, and which way it runs.
+	var over := scene.water.water_over(feet, HEIGHT)
+	in_water = 0.0 if is_nan(over) else clampf(over / HEIGHT, 0.0, 1.0)
+	speed = lerpf(speed, SWIM, in_water)
 	wish = wish.normalized() * speed if wish != Vector3.ZERO else Vector3.ZERO
+	if in_water > 0.0:
+		wish += scene.water.current_at(feet, HEIGHT) * in_water
 	var v_up := velocity.dot(up)
 	var v_tan := velocity - up * v_up
-	v_tan = v_tan.move_toward(wish, (ACCEL if grounded else AIR_ACCEL) * delta)
+	v_tan = v_tan.move_toward(wish, maxf(ACCEL if grounded else AIR_ACCEL, ACCEL * 0.5 * in_water) * delta)
 	if grounded and Input.is_key_pressed(KEY_SPACE) and not cam.scripted:
 		v_up = JUMP
 		grounded = false
-	v_up -= GRAVITY * delta
+	v_up -= GRAVITY * (1.0 - BUOYANCY * in_water) * delta
+	if in_water > 0.0:
+		v_up *= exp(-WATER_DRAG * in_water * delta)
+		if in_water > 0.5 and not cam.scripted:
+			if Input.is_key_pressed(KEY_SPACE):
+				v_up = maxf(v_up, SWIM_UP)
+			elif Input.is_key_pressed(KEY_C):
+				v_up = minf(v_up, -SWIM_UP)
 	velocity = v_tan + up * v_up
 	var move := velocity * delta
 
