@@ -435,8 +435,7 @@ and from the world where they come in and go out.
 - **Checked.** `--planet-shots` parts `fall` (4), `water` (8), `spring` (2) and all the earlier parts; the
   headless and GPU probes; the flat world's `--fly`, `--water`, `--fall`, `--flood`. No quiet timing run.
 
-**Known limits.** Pieces set down are not on the far
-map. A pond loses a little depth at a switch (1.06 -> 1.01 m). A piece dropped straight down on its own
+**Known limits.** (Pieces set down are on the far map since section 21.) A pond loses a little depth at a switch (1.06 -> 1.01 m). A piece dropped straight down on its own
 stump can stay standing, though its weight is to one side: probably the ragged rims, on one grid, lock.
 With the sea nearly flat and the eyes 2 cm over it, a few pixels at the horizon are black.
 
@@ -519,4 +518,21 @@ falls pieces could be missing in the next area.
 
 **Known limits.** One planet at a time, no list of saves. Two games open at once write the same file: the last wins.
 
-**Left:** pieces set down on the far map.
+**Left:** see the end of section 21.
+
+## 21. Loose pieces on the far map (2026-12-22)
+
+Digs and fills changed the map (section 15), but a piece that came loose or was set down did not: a tower built and
+then felled still stood there from afar.
+
+- `VoxelPlanet::edit_piece`: under a texel's middle, the voxels of the piece's own column are cut out of the texel's
+  solid stretches, or added to them, by the code digs and fills go through. The scene hands it every piece's edit as it
+  notes it (`_sync_masks`), and a save's when it is loaded (saves made before this too).
+- **Checked.** `planet_map_probe` 6 and 7: 72 pieces at mid-face, a cube edge and a corner, a third of them made on another
+  area's grid: 738 texels changed, one over 0.3 m from the voxels (a piece's edge). `--planet-shots --part=fall` 3: the map
+  has the pillar at its height, then the ground once it has fallen.
+- **Cost** (other programs running): 0.1 ms a piece of 2-15 m on the main thread; digs cost what they did.
+
+**Limits.** The map looks at one column every ~3 m, so most small pieces fall between. A piece still falling is not on it.
+
+**Left:** nothing planned here.

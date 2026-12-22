@@ -3,6 +3,12 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Loose pieces on the planet's far map
+
+[PlanetPlan.md](PlanetPlan.md) section 21. A piece cut loose leaves the far map, one set down is on it (before, a tower that
+had been felled still stood there from afar); in loaded saves too. `planet_map_probe` 7/7, `--planet-shots --part=fall` 5/5.
+0.1 ms a piece. The map looks at one column every ~3 m: most small pieces fall between.
+
 ## 2026-12-22: The planet is saved
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 20.
