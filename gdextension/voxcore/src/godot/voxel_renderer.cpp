@@ -107,16 +107,18 @@ struct GenPush {
 };
 static_assert(sizeof(GenPush) == 80, "push constant layout");
 
-// One body for shaders/voxel_objects.glsl (std430, 128 bytes): rows of the object-to-world
-// rotation with the grid corner relative to the camera (m) in w, the same for the last frame (corner
+// One body for shaders/voxel_objects.glsl (std430, 192 bytes): rows of the object-to-world
+// matrix with the grid corner relative to the camera (m) in w, the same for the last frame (corner
 // relative to this frame's camera), dims + words per row, pool offsets of bits, prefix, values + id.
 struct ObjectRow {
 	float rot[12];
 	float prev_rot[12];
 	uint32_t dims[4];
 	uint32_t offs[4];
+	float inv[12];  // rows of the matrix's inverse (w unused)
+	float up[4];    // w: 1 on the planet
 };
-static_assert(sizeof(ObjectRow) == 128, "object row layout");
+static_assert(sizeof(ObjectRow) == 192, "object row layout");
 constexpr uint32_t OBJECTS_MAX = 64;             // drawn per frame (BodySet caps live bodies at 32)
 constexpr uint32_t POOL_UINTS = 4u << 20;        // 16 MB of grids
 
@@ -132,6 +134,65 @@ void quat_rows(const float q[4], const double corner[3], float out[12]) {
 		out[r * 4 + 1] = m[r][1];
 		out[r * 4 + 2] = m[r][2];
 		out[r * 4 + 3] = float(corner[r]);
+	}
+}
+
+// The planet: a body's matrix (rows, as quat_rows, whose corner is in the grid's metres here) taken to
+// the world: times the grid's own frame at the body's middle (the grid is a few percent stretched
+// sideways, core/planet.h), so it sits among the voxels as in its grid. `inv` (optional): its inverse.
+void planet_rows(const vox::PlanetFace &F, const vox::BodyGrid &g, const double cam[3], float m[12], float *inv, float *up) {
+	const double vs = vox::VOXEL_SIZE_M;
+	double corner[3], mid[3], w[3], J[3][3];
+	for (int r = 0; r < 3; ++r) {
+		corner[r] = double(m[r * 4 + 3]);
+		mid[r] = corner[r];
+		for (int k = 0; k < 3; ++k) {
+			mid[r] += double(m[r * 4 + k]) * g.dims[k] * vs * 0.5;
+		}
+	}
+	const double gm[3] = { mid[0] / vs, mid[1] / vs, mid[2] / vs };
+	vox::planet_to_world(F, gm, w);
+	for (int k = 0; k < 3; ++k) {
+		double a[3] = { gm[0], gm[1], gm[2] }, b[3] = { gm[0], gm[1], gm[2] }, wa[3], wb[3];
+		a[k] -= 1.0;
+		b[k] += 1.0;
+		vox::planet_to_world(F, a, wa);
+		vox::planet_to_world(F, b, wb);
+		for (int r = 0; r < 3; ++r) {
+			J[r][k] = (wb[r] - wa[r]) / (2.0 * vs);
+		}
+	}
+	double M[3][3];
+	for (int r = 0; r < 3; ++r) {
+		double c = w[r] - cam[r];
+		for (int k = 0; k < 3; ++k) {
+			M[r][k] = J[r][0] * m[k] + J[r][1] * m[4 + k] + J[r][2] * m[8 + k];
+			c += J[r][k] * (corner[k] - mid[k]);
+		}
+		m[r * 4 + 3] = float(c);  // read above for every row already (corner)
+		w[r] = c;
+	}
+	for (int r = 0; r < 3; ++r) {
+		for (int k = 0; k < 3; ++k) {
+			m[r * 4 + k] = float(M[r][k]);
+		}
+	}
+	if (inv) {
+		const double det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+		for (int r = 0; r < 3; ++r) {
+			for (int k = 0; k < 3; ++k) {
+				const int r1 = (k + 1) % 3, r2 = (k + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
+				inv[r * 4 + k] = float((M[r1][c1] * M[r2][c2] - M[r1][c2] * M[r2][c1]) / det);
+			}
+			inv[r * 4 + 3] = 0.f;
+		}
+	}
+	if (up) {
+		const double len = std::sqrt(J[0][1] * J[0][1] + J[1][1] * J[1][1] + J[2][1] * J[2][1]);
+		for (int r = 0; r < 3; ++r) {
+			up[r] = float(J[r][1] / len);
+		}
+		up[3] = 1.f;
 	}
 }
 
@@ -547,6 +608,10 @@ bool VoxelRenderer::ensure_init() {
 		rd_->buffer_clear(water_tiles_buf_, 0, vox::WATER_TABLE_UVEC4 * 16u);
 		water_far_buf_ = rd_->storage_buffer_create(vox::WATER_FAR_UINTS * 4u);
 		rd_->buffer_clear(water_far_buf_, 0, vox::WATER_FAR_UINTS * 4u);
+	}
+	planet_water_shader_ = compile("res://shaders/voxel_planet_water.glsl", "VoxelPlanetWater");
+	if (planet_water_shader_.is_valid()) {
+		planet_water_pipeline_ = rd_->compute_pipeline_create(planet_water_shader_);
 	}
 	planet_march_shader_ = compile("res://shaders/voxel_planet_march.glsl", "VoxelPlanetMarch");
 	if (planet_march_shader_.is_valid()) {
@@ -990,8 +1055,8 @@ void VoxelRenderer::read_timestamps() {
 			gen_pass_ms_[k] = pass_ms[k];
 		}
 	}
-	// The planet pass (between the march and the objects, or alone): its own time; the passes after it
-	// are timed from its end.
+	// The planet pass (after the march, the objects and the water, or alone): its own time; the
+	// composite is timed from its end.
 	const double planet_ms = (p_begin && p_end >= p_begin) ? double(p_end - p_begin) / 1.0e6 : 0.0;
 	if (p_begin && p_end >= p_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
@@ -1003,16 +1068,12 @@ void VoxelRenderer::read_timestamps() {
 			}
 		}
 	}
-	const uint64_t t_march_only = t_march;
-	if (p_end && t_march && p_end > t_march) {
-		t_march = p_end;
-	}
 	if (t_begin && t_march >= t_begin) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
-		march_gpu_ms_ = double(t_march_only - t_begin) / 1.0e6;  // nanoseconds
+		march_gpu_ms_ = double(t_march - t_begin) / 1.0e6;  // nanoseconds
 		const uint64_t t_before_water = t_obj >= t_march ? t_obj : t_march;
 		water_gpu_ms_ = t_water >= t_before_water ? double(t_water - t_before_water) / 1.0e6 : 0.0;
-		const uint64_t t_before_comp = t_water >= t_before_water ? t_water : t_before_water;
+		const uint64_t t_before_comp = std::max(p_end, t_water >= t_before_water ? t_water : t_before_water);
 		objects_gpu_ms_ = t_obj >= t_march ? double(t_obj - t_march) / 1.0e6 : 0.0;
 		if (t_comp >= t_before_comp) {
 			composite_gpu_ms_ = double(t_comp - t_before_comp) / 1.0e6;
@@ -1260,19 +1321,18 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		rd_->buffer_get_data_async(stats_buf_, callable_mp_static(&async_stats).bind(int64_t(get_instance_id())), 0, 32);
 	}
 
-	// The planet past the voxels, the sea over them, the haze.
-	if (rings_mode) {
-		run_planet(sd, size, true, pc.sun_dir, pc.sun_color, pc.sky_color, pc.ground_color);
-	}
 	// Voxel bodies over the march's output (rings mode only).
 	if (rings_mode) {
-		const uint32_t drawn = run_objects(sd, push, size);
+		const float *chart = rg->is_planet() ? rg->planet_chart_q() : nullptr;
+		const uint32_t drawn = run_objects(sd, push, size, chart);
 		if (drawn > 0) {
 			rd_->capture_timestamp("VoxelObjects end");
 		}
-		if (run_water(sd, push, size)) {
+		if (run_water(sd, push, size, chart)) {
 			rd_->capture_timestamp("VoxelWater end");
 		}
+		// The planet past the voxels, the sea over them all, the haze.
+		run_planet(sd, size, true, pc.sun_dir, pc.sun_color, pc.sky_color, pc.ground_color, chart);
 	}
 
 	const bool velocity_ok = run_composite(rb);
@@ -1336,13 +1396,13 @@ bool VoxelRenderer::run_composite(const Ref<RenderSceneBuffersRD> &rb) {
 	return velocity.is_valid();
 }
 
-bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4]) {
+bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart) {
 	Ref<VoxelPlanet> planet;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
 		planet = planet_;
 	}
-	if (planet.is_null() || !planet_pipeline_.is_valid() || planet->get_map_size() <= 0) {
+	if (planet.is_null() || !planet_pipeline_.is_valid() || planet->get_map_size() <= 0 || !water_tiles_buf_.is_valid()) {
 		return false;
 	}
 	// The height map: whole the first time, then only the stretches edits changed (section 15).
@@ -1368,9 +1428,10 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	struct PlanetPush {
 		float sun_dir[4], sun_color[4], sky_color[4], ground_color[4];
 		int32_t size[2];
-		uint32_t seed, debug;
+		uint32_t seed, water;
+		float chart[4];
 	} pp{};
-	static_assert(sizeof(PlanetPush) == 80, "push constant layout");
+	static_assert(sizeof(PlanetPush) == 96, "push constant layout");
 	std::memcpy(pp.sun_dir, sun_dir, 16);
 	std::memcpy(pp.sun_color, sun_color, 16);
 	std::memcpy(pp.sky_color, sky_color, 16);
@@ -1382,7 +1443,11 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	pp.size[0] = size.x;
 	pp.size[1] = size.y;
 	pp.seed = uint32_t(planet->get_seed());
-	pp.debug = uint32_t(int(debug_view_));
+	pp.water = chart ? planet_water_ : 0u;
+	pp.chart[3] = 1.0f;
+	if (chart) {
+		std::memcpy(pp.chart, chart, 16);
+	}
 	PackedByteArray push;
 	push.resize(sizeof(PlanetPush));
 	std::memcpy(push.ptrw(), &pp, sizeof(PlanetPush));
@@ -1393,6 +1458,8 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 3, img_normal_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, planet_map_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, water_tiles_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 7, water_cols_buf_));
 	const RID set0 = UniformSetCacheRD::get_cache(planet_shader_, 0, u);
 	rd_->capture_timestamp("VoxelPlanet begin");
 	const int64_t cl = rd_->compute_list_begin();
@@ -1408,7 +1475,7 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 // The water pass (Docs/WaterPlan.md step 2): the water's packed tile uploads (buffer_update: uploads,
 // never a read-back), then shaders/voxel_water.glsl over the march's images when any slot near the
 // camera holds water. Returns true when it dispatched.
-bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size) {
+bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart) {
 	Ref<VoxelWater> water;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -1416,6 +1483,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	}
 	if (water.is_null() || !water_pipeline_.is_valid()) {
 		water_slots_ = 0;
+		planet_water_ = 0;
 		return false;
 	}
 	water_ups_.clear();
@@ -1430,6 +1498,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	bool splashing = false;
 	const bool splash_new = water->take_splashes(splash, splashing);
 	const float waves = water->get_sea_waves();
+	const bool cam_in_sea = water->camera_in_sea();
 	water = Ref<VoxelWater>();
 	if (splash_new) {
 		PackedByteArray b;
@@ -1469,7 +1538,13 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	water_far_tiles_ = far;
 	const bool sea = sea_level != INT32_MIN;
 	water_dist_entries_ = dist;
-	if (with == 0 && far == 0 && dist == 0 && !sea && !splashing) {
+	if (chart) {
+		// The planet pass draws the sea and the splashes (voxel_planet.glsl).
+		planet_water_ = uint32_t(column_vox) | (with > 0 ? 256u : 0u) | (cam_in_sea ? 512u : 0u) | (splashing ? 1024u : 0u) | (sea ? 2048u : 0u);
+		if ((with == 0 && far == 0 && dist == 0) || !planet_water_pipeline_.is_valid()) {
+			return false;
+		}
+	} else if (with == 0 && far == 0 && dist == 0 && !sea && !splashing) {
 		return false;
 	}
 	// The ring march's push constants; cam.w the column width, sun_dir.w the time, ground_color.w how
@@ -1482,7 +1557,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	// Bit 3: far water (WaterPlan section 13).
 	// Bit 4: splashes to draw (WaterPlan section 16). Bit 5: distant water (section 19).
 	int32_t sea_push[4] = { sea ? sea_level : 0, int32_t(water_seed_), cam[3], (with > 0 ? 1 : 0) | (far > 0 ? 8 : 0) | (splashing ? 16 : 0) | (dist > 0 ? 32 : 0) };
-	if (sea) {
+	if (sea && !chart) {
 		sea_push[3] |= 2;
 		const int32_t bed = vox::TerrainGen(water_seed_).height(cam[0], cam[2], 0);
 		// Under the waves (section 18): the surface over the camera is the level and the swell there.
@@ -1500,6 +1575,10 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	std::memcpy(push.ptrw() + 44, &time, 4);
 	const float reach = float(vox::WATER_TABLE_EDGE / 2 - 1) * 64.0f;  // the table's window (gpu_layout.h)
 	std::memcpy(push.ptrw() + 92, &reach, 4);
+	if (chart) {
+		std::memcpy(push.ptrw() + 80, chart, 16);  // in ground_color's place
+	}
+	const RID shader = chart ? planet_water_shader_ : water_shader_;
 	TypedArray<Ref<RDUniform>> u;
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
@@ -1509,9 +1588,9 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, water_tiles_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, water_cols_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 7, water_far_buf_));
-	const RID set0 = UniformSetCacheRD::get_cache(water_shader_, 0, u);
+	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const int64_t cl = rd_->compute_list_begin();
-	rd_->compute_list_bind_compute_pipeline(cl, water_pipeline_);
+	rd_->compute_list_bind_compute_pipeline(cl, chart ? planet_water_pipeline_ : water_pipeline_);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
 	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
@@ -1554,7 +1633,7 @@ void VoxelRenderer::pool_free(PoolRange r) {
 // The objects pass (Docs/IslandPlan.md step 4): the bodies of physics_ drawn over the ring march's
 // images. Grids are uploaded once per body id (buffer_update: an upload, never a read-back) and their
 // pool ranges freed when the id is gone. Returns the objects dispatched (0: no dispatch).
-uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size) {
+uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart) {
 	Ref<VoxelPhysics> phys;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -1581,7 +1660,10 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 		return 0;
 	}
 	const Vector3 cam = sd->get_cam_transform().origin;
-	const double c[3] = { double(cam.x), double(cam.y), double(cam.z) };
+	const double cam_w[3] = { double(cam.x), double(cam.y), double(cam.z) };
+	// On the planet the poses are in the grid's metres: left whole here, taken to the world after.
+	const double c[3] = { chart ? 0.0 : cam_w[0], chart ? 0.0 : cam_w[1], chart ? 0.0 : cam_w[2] };
+	const vox::PlanetFace face = chart ? vox::planet_chart(chart) : vox::PlanetFace{};
 	std::vector<ObjectRow> rows;
 	rows.reserve(obj_views_.size());
 	uint32_t skipped = 0;
@@ -1616,6 +1698,17 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 		const double prev[3] = { o.prev.pos[0] - c[0], o.prev.pos[1] - c[1], o.prev.pos[2] - c[2] };
 		quat_rows(o.pose.rot, now, r.rot);
 		quat_rows(o.prev.rot, prev, r.prev_rot);
+		if (chart) {
+			planet_rows(face, g, cam_w, r.rot, r.inv, r.up);
+			planet_rows(face, g, cam_w, r.prev_rot, nullptr, nullptr);
+		} else {
+			for (int i = 0; i < 3; ++i) {
+				for (int k = 0; k < 3; ++k) {
+					r.inv[i * 4 + k] = r.rot[k * 4 + i];
+				}
+			}
+			r.up[1] = 1.f;
+		}
 		r.dims[0] = uint32_t(g.dims[0]);
 		r.dims[1] = uint32_t(g.dims[1]);
 		r.dims[2] = uint32_t(g.dims[2]);

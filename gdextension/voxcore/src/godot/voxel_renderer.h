@@ -151,7 +151,8 @@ private:
 	std::vector<PoolRange> pool_free_;
 	std::vector<vox::ObjectView> obj_views_;
 	uint32_t objects_drawn_ = 0, objects_skipped_ = 0, pool_used_ = 0;
-	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);
+	// chart: the planet's (the bodies are in its grid's metres, drawn where that lies in the world), or null.
+	uint32_t run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
 	Ref<VoxelWater> water_;
 	Ref<VoxelPlanet> planet_;
@@ -160,7 +161,7 @@ private:
 	uint64_t planet_map_version_ = 0;
 	double planet_gpu_ms_ = 0.0;
 	// The planet pass over the images (keep_voxels: the march drew first). Push: sun, sky, ground.
-	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4]);
+	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart = nullptr);
 	// Into Godot's framebuffer: the images' colour, velocity and depth. False without a velocity buffer.
 	bool run_composite(const Ref<RenderSceneBuffersRD> &rb);
 	RID water_shader_, water_pipeline_, water_tiles_buf_, water_cols_buf_, water_far_buf_;
@@ -170,7 +171,9 @@ private:
 	uint32_t water_dist_entries_ = 0;  // distant water entries drawn (WaterPlan section 19)
 	uint32_t water_slots_ = 0;
 	uint64_t water_upload_bytes_ = 0;
-	bool run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size);
+	bool run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart);
+	RID planet_water_shader_, planet_water_pipeline_;  // ponds and streams on the planet's grid
+	uint32_t planet_water_ = 0;  // what the planet pass is told of the water (voxel_planet.glsl, pc.water)
 	bool pool_alloc(uint32_t len, uint32_t &off);
 	void pool_free(PoolRange r);
 	int64_t comp_fb_format_ = -1;

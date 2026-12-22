@@ -66,6 +66,12 @@ public:
 	// kg/m^3 of bodies made from now on (under 1,000 floats); 0, the default: each by its voxels'
 	// materials (core/bodies.h material_density: rock 2,600, snow 450 floats).
 	void set_body_density(float d);
+	// The planet's area switches (Docs/PlanetPlan.md section 17). The world here is always the rings'
+	// grid laid flat (metres, y up): on the planet, down is toward its centre everywhere.
+	// take_bodies_from: the other physics' bodies go on falling here, turned to this grid's heading.
+	// write_bodies: every body into the voxels where it is (before a jump). Return how many.
+	int take_bodies_from(const Ref<VoxelPhysics> &old);
+	int write_bodies();
 	void set_write_back(bool on) { write_back_ = on; }
 	bool get_write_back() const { return write_back_; }
 	Dictionary get_body_stats() const;

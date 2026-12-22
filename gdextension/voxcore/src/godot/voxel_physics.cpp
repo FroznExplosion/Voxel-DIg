@@ -1,5 +1,7 @@
 #include "godot/voxel_physics.h"
 
+#include "core/planet_carry.h"
+
 #include <godot_cpp/core/class_db.hpp>
 
 #include <chrono>
@@ -35,6 +37,8 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("step_bodies", "delta"), &VoxelPhysics::step_bodies);
 	ClassDB::bind_method(D_METHOD("set_max_bodies", "n"), &VoxelPhysics::set_max_bodies);
 	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
+	ClassDB::bind_method(D_METHOD("take_bodies_from", "old"), &VoxelPhysics::take_bodies_from);
+	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
 	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
 	ClassDB::bind_method(D_METHOD("get_write_back"), &VoxelPhysics::get_write_back);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "write_back"), "set_write_back", "get_write_back");
@@ -262,10 +266,54 @@ void VoxelPhysics::step_bodies(float delta) {
 		bodies_->take_splashes(splash_buf_);
 		if (water) {
 			for (const vox::BodySet::Splash &s : splash_buf_) {
-				water->splash(Vector3(real_t(s.x), real_t(s.y), real_t(s.z)), s.radius, s.speed, s.volume);
+				const double at[3] = { s.x, s.y, s.z };
+				water->splash_grid(at, s.radius, s.speed, s.volume);
 			}
 		}
 	}
+}
+
+int VoxelPhysics::take_bodies_from(const Ref<VoxelPhysics> &old) {
+	if (old.is_null() || !old->bodies_ || !bodies_ || rings_.is_null() || old->rings_.is_null()) {
+		return 0;
+	}
+	std::vector<vox::BodySet::Carried> all;
+	old->bodies_->take_all(all);
+	const vox::PlanetFace from = vox::planet_chart(old->rings_->planet_chart_q()), to = vox::planet_chart(rings_->planet_chart_q());
+	int n = 0;
+	for (vox::BodySet::Carried &c : all) {
+		if (vox::planet_remap_pose(from, to, c.pose, c.vel, c.spin)) {
+			bodies_->add(std::move(c));
+			n++;
+		}
+	}
+	// Specks still waiting for the ground under them stay where they were cut.
+	for (auto &s : old->specks_) {
+		std::vector<vox::EditOp> ops;
+		int32_t dropped = 0;
+		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
+		old->rings_->add_ops_raw(ops);
+	}
+	old->specks_.clear();
+	return n;
+}
+
+int VoxelPhysics::write_bodies() {
+	if (!bodies_ || rings_.is_null()) {
+		return 0;
+	}
+	const int n = bodies_->stats().bodies;
+	std::vector<vox::EditOp> ops;
+	bodies_->write_all(ops);
+	for (auto &s : specks_) {
+		int32_t dropped = 0;
+		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
+	}
+	specks_.clear();
+	if (!ops.empty()) {
+		rings_->add_ops_raw(ops);
+	}
+	return n;
 }
 
 Dictionary VoxelPhysics::get_body_stats() const {
@@ -306,6 +354,12 @@ Array VoxelPhysics::get_bodies() const {
 		Dictionary e;
 		e["id"] = int64_t(o.id);
 		e["position"] = Vector3(real_t(o.pose.pos[0]), real_t(o.pose.pos[1]), real_t(o.pose.pos[2]));
+		if (rings_.is_valid()) {
+			// The middle of its grid in the world (on the planet its position is in the rings' grid).
+			const Quaternion q(o.pose.rot[0], o.pose.rot[1], o.pose.rot[2], o.pose.rot[3]);
+			const Vector3 mid = Vector3(e["position"]) + q.xform(Vector3(o.grid->dims[0], o.grid->dims[1], o.grid->dims[2]) * (0.5f * vox::VOXEL_SIZE_M));
+			e["centre"] = rings_->grid_to_world(mid.x / vox::VOXEL_SIZE_M, mid.y / vox::VOXEL_SIZE_M, mid.z / vox::VOXEL_SIZE_M);
+		}
 		e["rotation"] = Quaternion(o.pose.rot[0], o.pose.rot[1], o.pose.rot[2], o.pose.rot[3]);
 		e["size"] = Vector3i(o.grid->dims[0], o.grid->dims[1], o.grid->dims[2]);
 		e["voxels"] = int64_t(o.grid->voxels);

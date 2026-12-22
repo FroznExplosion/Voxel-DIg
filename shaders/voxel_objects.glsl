@@ -29,10 +29,13 @@ layout(rgba8, set = 0, binding = 3) uniform restrict writeonly image2D out_norma
 layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_velocity;
 
 struct Object {
-	vec4 rot[3];       // rows of the object-to-world rotation; w: the grid corner relative to the camera (m)
+	vec4 rot[3];       // rows of the object-to-world matrix; w: the grid corner relative to the camera (m)
 	vec4 prev_rot[3];  // the same last frame; w: last frame's corner relative to THIS frame's camera (m)
 	uvec4 dims;        // voxels x, y, z; w: 64-bit words per row
-	uvec4 offs;        // pool offsets of bits, prefix, values; w: unused
+	uvec4 offs;        // pool offsets of bits, prefix, values; w: its id
+	vec4 inv[3];       // rows of the inverse of rot (on the planet rot is the grid's own slightly stretched
+	                   // frame there, times the rotation; in the flat world inv is just its transpose)
+	vec4 up;           // away from the ground here; w: 1 on the planet (lit by its sun, hazed later)
 };
 layout(set = 0, binding = 5, std430) restrict readonly buffer Objects { Object objects[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Pool { uint pool[]; };
@@ -139,11 +142,11 @@ void main() {
 	int count = pc.cam.w;
 	for (int i = 0; i < count; ++i) {
 		Object ob = objects[i];
-		mat3 r = mat3(ob.rot[0].xyz, ob.rot[1].xyz, ob.rot[2].xyz);  // columns = rows of R: this is R^T
+		mat3 inv_t = mat3(ob.inv[0].xyz, ob.inv[1].xyz, ob.inv[2].xyz);  // columns = rows of the inverse
 		vec3 corner = vec3(ob.rot[0].w, ob.rot[1].w, ob.rot[2].w);
-		// Object space, in voxels: R^T (p - corner) / vs.
-		vec3 ol = (r * (ro - corner)) / vs;
-		vec3 dl = r * rd;
+		// Object space, in voxels: inverse (p - corner) / vs. t stays in voxel lengths of the world.
+		vec3 ol = ((ro - corner) * inv_t) / vs;
+		vec3 dl = rd * inv_t;
 		vec3 dims = vec3(ob.dims.xyz);
 		vec3 inv = 1.0 / dl;
 		vec3 t0 = (vec3(0.0) - ol) * inv;
@@ -212,10 +215,10 @@ void main() {
 	// Normal: the face entered, in object space, rotated to the world.
 	vec3 nl = vec3(0.0);
 	nl[best_axis] = best_dl[best_axis] > 0.0 ? -1.0 : 1.0;
-	mat3 r_world = transpose(mat3(ob.rot[0].xyz, ob.rot[1].xyz, ob.rot[2].xyz));
-	vec3 n = normalize(r_world * nl);
+	mat3 inv_t = mat3(ob.inv[0].xyz, ob.inv[1].xyz, ob.inv[2].xyz);
+	vec3 n = normalize(inv_t * nl);
 	// Velocity: the same object point at last frame's pose.
-	vec3 local = (transpose(r_world) * (rel - vec3(ob.rot[0].w, ob.rot[1].w, ob.rot[2].w)));
+	vec3 local = (rel - vec3(ob.rot[0].w, ob.rot[1].w, ob.rot[2].w)) * inv_t;
 	mat3 pr_world = transpose(mat3(ob.prev_rot[0].xyz, ob.prev_rot[1].xyz, ob.prev_rot[2].xyz));
 	vec3 prev_rel = vec3(ob.prev_rot[0].w, ob.prev_rot[1].w, ob.prev_rot[2].w) + pr_world * local;
 	vec3 cam_now = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
@@ -231,9 +234,15 @@ void main() {
 	float var = (float(hash3(best_cell * 3 + ivec3(int(ob.offs.w))) & 0xFFFFu) / 65535.0 * 2.0 - 1.0) * material_variation(mat);
 	albedo = clamp(albedo * (1.0 + var), 0.0, 1.0);
 	float ndl = max(dot(n, normalize(pc.sun_dir.xyz)), 0.0);
-	vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, n.y * 0.5 + 0.5);
+	vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, ob.up.xyz) * 0.5 + 0.5);
+	bool planet = ob.up.w > 0.5;
+	if (planet) {  // night, as voxel_planet_march.glsl
+		float day = smoothstep(-0.12, 0.05, dot(ob.up.xyz, normalize(pc.sun_dir.xyz)));
+		ndl *= day;
+		ambient *= 0.15 + 0.85 * day;
+	}
 	vec4 color = vec4(albedo * (pc.sun_color.rgb * ndl + ambient), 1.0);
-	if ((scene.data.flags & 16u) != 0u) {  // SCENE_DATA_FLAGS_USE_FOG, as voxel_rings_march.glsl
+	if (!planet && (scene.data.flags & 16u) != 0u) {  // SCENE_DATA_FLAGS_USE_FOG, as voxel_rings_march.glsl
 		float dist = length(rel);
 		float fog = 1.0 - exp(min(0.0, -dist * scene.data.fog_density));
 		if (abs(scene.data.fog_height_density) >= 0.0001) {

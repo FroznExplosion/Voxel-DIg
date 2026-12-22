@@ -45,6 +45,13 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_sea_waves", "metres"), &VoxelWater::set_sea_waves);
 	ClassDB::bind_method(D_METHOD("get_sea_waves"), &VoxelWater::get_sea_waves);
 	ClassDB::bind_method(D_METHOD("get_sea_surface", "x", "z"), &VoxelWater::get_sea_surface);
+	ClassDB::bind_method(D_METHOD("water_over", "feet", "height"), &VoxelWater::water_over);
+	ClassDB::bind_method(D_METHOD("current_at", "feet", "height"), &VoxelWater::current_at);
+	ClassDB::bind_method(D_METHOD("begin_import", "old"), &VoxelWater::begin_import);
+	ClassDB::bind_method(D_METHOD("set_paused", "on"), &VoxelWater::set_paused);
+	ClassDB::bind_method(D_METHOD("get_paused"), &VoxelWater::get_paused);
+	ClassDB::bind_method(D_METHOD("is_packed"), &VoxelWater::is_packed);
+	ClassDB::bind_method(D_METHOD("camera_in_sea"), &VoxelWater::camera_in_sea);
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sea_waves"), "set_sea_waves", "get_sea_waves");
 	ClassDB::bind_method(D_METHOD("ground_sea", "level", "bed", "lo", "hi"), &VoxelWater::ground_sea);
 	ClassDB::bind_method(D_METHOD("get_sea_level"), &VoxelWater::get_sea_level);
@@ -86,7 +93,8 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 		sim_ = std::make_unique<vox::WaterSim>(cfg, [reg, need](const vox::IVec3s &s, vox::SectorOccupancy &out) {
 			return reg != nullptr && reg->get_current(s, need->load(), out);
 		});
-		const vox::TerrainGen gen(uint32_t(rings_->get_seed()));
+		// On the planet: the rings' own generator (their chart).
+		const vox::TerrainGen gen = planet_ && rings_->ring_set() ? rings_->ring_set()->generator() : vox::TerrainGen(uint32_t(rings_->get_seed()));
 		sim_->set_sea(vox::SEA_LEVEL, [gen](int32_t x, int32_t z) { return gen.height(x, z, 0); });
 	} else {
 		std::shared_ptr<vox::WaterBoxGround> g = ground_;
@@ -140,6 +148,12 @@ void VoxelWater::far_reset(FarLevel &L, uint32_t edge, uint32_t slots, uint32_t 
 void VoxelWater::attach_rings(const Ref<VoxelRings> &rings) {
 	run([this, rings]() {
 		rings_ = rings;
+		planet_ = rings_.is_valid() && rings_->is_planet();
+		if (planet_) {
+			std::memcpy(chart_q_, rings_->planet_chart_q(), sizeof(chart_q_));
+			chart_ = vox::planet_chart(chart_q_);
+		}
+		stash_.clear();
 		ops_seen_ = 0;
 		if (rings_.is_valid() && rings_->ring_set()) {
 			// The water starts with the world as it is: ops before now need no wake.
@@ -272,10 +286,103 @@ int64_t VoxelWater::pour_box(Vector3 lo, Vector3 hi) {
 	return add_finite(a, b - a);
 }
 
+void VoxelWater::to_metres(const Vector3 &p, double out[3]) const {
+	const double w[3] = { double(p.x), double(p.y), double(p.z) };
+	if (!planet_) {
+		std::copy(w, w + 3, out);
+		return;
+	}
+	if (!vox::planet_to_grid(chart_, w, out)) {
+		out[0] = out[2] = 4.0 * vox::PLANET_FACE_HALF;  // behind the grid
+		out[1] = 1.0e6;
+	}
+	for (int k = 0; k < 3; ++k) {
+		out[k] *= double(vox::VOXEL_SIZE_M);
+	}
+}
+
+float VoxelWater::wave_at(double x, double z, float *vel) const {
+	const float amp = sea_waves_.load();
+	if (!planet_) {
+		return vox::sea_wave(x, z, pass_time(), amp, vel);
+	}
+	const double vs = vox::VOXEL_SIZE_M;
+	const double g[3] = { x / vs, double(vox::PLANET_SEA_Y), z / vs };
+	double p[3];
+	vox::planet_to_world(chart_, g, p);
+	float v[3];
+	const float h = vox::planet_sea_wave(p, pass_time(), amp, vel ? v : nullptr);
+	if (vel) {
+		const double ga[3] = { g[0] + 1.0, g[1], g[2] }, gb[3] = { g[0], g[1], g[2] + 1.0 };
+		double a[3], b[3];
+		vox::planet_to_world(chart_, ga, a);
+		vox::planet_to_world(chart_, gb, b);
+		vel[0] = vel[1] = 0.f;
+		for (int k = 0; k < 3; ++k) {
+			vel[0] += v[k] * float((a[k] - p[k]) / vs);
+			vel[1] += v[k] * float((b[k] - p[k]) / vs);
+		}
+	}
+	return h;
+}
+
+float VoxelWater::water_over(Vector3 feet, float height) {
+	double p[3];
+	to_metres(feet, p);
+	return float(double(surface_between(p[0], p[2], p[1] - 0.5 * double(vox::VOXEL_SIZE_M), p[1] + double(height))) - p[1]);
+}
+
+Vector3 VoxelWater::current_at(Vector3 feet, float height) {
+	double p[3];
+	to_metres(feet, p);
+	float vel[2] = { 0.f, 0.f };
+	if (std::isnan(surface_between(p[0], p[2], p[1] - 0.5 * double(vox::VOXEL_SIZE_M), p[1] + double(height), vel))) {
+		return Vector3();
+	}
+	if (!planet_) {
+		return Vector3(vel[0], 0.0f, vel[1]);
+	}
+	const double vs = vox::VOXEL_SIZE_M;
+	const double g[3] = { p[0] / vs, p[1] / vs, p[2] / vs }, ga[3] = { g[0] + 1.0, g[1], g[2] }, gb[3] = { g[0], g[1], g[2] + 1.0 };
+	double w[3], a[3], b[3];
+	vox::planet_to_world(chart_, g, w);
+	vox::planet_to_world(chart_, ga, a);
+	vox::planet_to_world(chart_, gb, b);
+	const Vector3 ea(real_t(a[0] - w[0]), real_t(a[1] - w[1]), real_t(a[2] - w[2])), eb(real_t(b[0] - w[0]), real_t(b[1] - w[1]), real_t(b[2] - w[2]));
+	return ea.normalized() * vel[0] + eb.normalized() * vel[1];
+}
+
+bool VoxelWater::begin_import(const Ref<VoxelWater> &old) {
+	if (!planet_ || busy_.load() || old.is_null() || old->busy_.load() || !poll() || !old->poll()) {
+		return false;
+	}
+	auto carries = std::make_shared<std::vector<vox::WaterCarry>>(old->stash_);
+	carries->push_back(vox::water_lift(*old->sim_, old->chart_q_));
+	busy_.store(true);
+	vox::WaterSim *sim = sim_.get();
+	pool_->push(0, [this, sim, carries]() {
+		constexpr double REACH_VOX = 1000.0 / 0.055;  // cells are ~5.5 cm wide at the sea
+		for (vox::WaterCarry &c : *carries) {
+			vox::water_lay(c, chart_q_, REACH_VOX, *sim);
+		}
+		std::erase_if(*carries, [](const vox::WaterCarry &c) { return c.cols.empty(); });
+		stash_ = std::move(*carries);
+		busy_.store(false);
+	});
+	return true;
+}
+
 double VoxelWater::frame(Vector3 camera, int upload_cap) {
 	const auto t0 = std::chrono::steady_clock::now();
 	const double vs = vox::VOXEL_SIZE_M;
-	const int32_t cx = int32_t(std::floor(camera.x / vs)), cz = int32_t(std::floor(camera.z / vs));
+	double cam_m[3];
+	to_metres(camera, cam_m);
+	const int32_t cx = int32_t(std::floor(cam_m[0] / vs)), cz = int32_t(std::floor(cam_m[2] / vs));
+	if (planet_) {
+		bool is_sea = false;
+		const float s = surface_between(cam_m[0], cam_m[2], cam_m[1], cam_m[1] + 0.01, nullptr, &is_sea);
+		camera_in_sea_.store(is_sea && double(s) > cam_m[1]);
+	}
 	// New edit ops wake the water they touch. The region serves a sector again only once it shows them
 	// (ops_needed_), so the water reads the new ground or waits for it, never the old one.
 	if (rings_.is_valid() && rings_->ring_set()) {
@@ -311,7 +418,7 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 			++it;
 		}
 		const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-		if (now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
+		if (!paused_ && now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
 			last_tick_usec_ = now;
 			start_tick();
 		}
@@ -442,6 +549,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		ups.push_back(std::move(u));
 	}
 	pack_far(cam_tx, cam_tz, bytes, uint64_t(std::max(upload_cap, 0)));
+	packed_ = bytes == 0 && ups.empty();
 	// The box of the drawn water (rays that miss it skip the walk).
 	int32_t box[6] = { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MIN, INT32_MIN, INT32_MIN };
 	for (const uint32_t e : wet_entries_) {
@@ -715,12 +823,49 @@ Dictionary VoxelWater::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 	}
 	const double vs = vox::VOXEL_SIZE_M;
 	const Vector3 n = dir.normalized();
-	const double o[3] = { origin.x / vs, origin.y / vs, origin.z / vs };
-	const double dv[3] = { n.x, n.y, n.z };
+	double t = 0.0;
+	if (!planet_) {
+		const double o[3] = { origin.x / vs, origin.y / vs, origin.z / vs };
+		const double dv[3] = { n.x, n.y, n.z };
+		if (ray_segment(o, dv, max_dist / vs, d, t)) {
+			d["position"] = origin + n * real_t(t * vs);
+			d["distance"] = t * vs;
+		}
+		return d;
+	}
+	// The planet: straight in the world, a curve in the grid: 2 m at a time, straight in the grid.
+	for (double at = 0.0; at < double(max_dist);) {
+		const double to = std::min(at + 2.0, double(max_dist));
+		double a[3], b[3], dv[3], len = 0.0;
+		to_metres(origin + n * real_t(at), a);
+		to_metres(origin + n * real_t(to), b);
+		for (int k = 0; k < 3; ++k) {
+			a[k] /= vs;
+			dv[k] = b[k] / vs - a[k];
+			len += dv[k] * dv[k];
+		}
+		len = std::sqrt(len);
+		if (!(len > 0.0) || len > 1.0e5) {
+			return d;
+		}
+		for (double &v : dv) {
+			v /= len;
+		}
+		if (ray_segment(a, dv, len, d, t)) {
+			const double along = at + (to - at) * t / len;
+			d["position"] = origin + n * real_t(along);
+			d["distance"] = along;
+			return d;
+		}
+		at = to;
+	}
+	return d;
+}
+
+bool VoxelWater::ray_segment(const double o[3], const double dv[3], double max_t, Dictionary &d, double &t) const {
 	int32_t cx = 0, cz = 0, bottom = 0;
 	int kind = 0;
-	double t = 0.0;
-	bool hit = sim_->raycast(o, dv, max_dist / vs, cx, cz, bottom, kind, t);
+	bool hit = sim_->raycast(o, dv, max_t, cx, cz, bottom, kind, t);
 	// The generated sea: its surface plane where the column under it is sea (the caller stops the ray
 	// at the ground, so a filled-in sea is not hit), or the ray starting in it.
 	const int32_t L = sim_->sea_level();
@@ -732,7 +877,7 @@ Dictionary VoxelWater::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 		} else if (o[1] >= L && dv[1] < -1e-9) {
 			ts = (L - o[1]) / dv[1];
 		}
-		if (ts >= 0.0 && ts <= max_dist / vs && (!hit || ts < t)) {
+		if (ts >= 0.0 && ts <= max_t && (!hit || ts < t)) {
 			const int32_t x = int32_t(std::floor(o[0] + dv[0] * ts)), z = int32_t(std::floor(o[2] + dv[2] * ts));
 			if (ts == 0.0 || sea_at(x, z, surf)) {
 				const int C = sim_->column_vox();
@@ -747,14 +892,12 @@ Dictionary VoxelWater::raycast(Vector3 origin, Vector3 dir, float max_dist) cons
 		}
 	}
 	if (!hit) {
-		return d;
+		return false;
 	}
-	d["position"] = origin + n * real_t(t * vs);
 	d["column"] = Vector2i(cx, cz);
 	d["bottom"] = bottom;
 	d["kind"] = kind;
-	d["distance"] = t * vs;
-	return d;
+	return true;
 }
 
 int64_t VoxelWater::scoop(Vector2i column, int bottom, int64_t units) {
@@ -775,8 +918,10 @@ int64_t VoxelWater::pour_units(Vector3 at, int64_t units) {
 	const int side = std::max(1, 20 / C);
 	const int64_t cols = int64_t(side) * side;
 	const double vs = vox::VOXEL_SIZE_M;
-	const int32_t x0 = int32_t(std::floor(at.x / vs)) - side * C / 2, z0 = int32_t(std::floor(at.z / vs)) - side * C / 2;
-	const int32_t y = int32_t(std::floor(at.y / vs));
+	double p[3];
+	to_metres(at, p);
+	const int32_t x0 = int32_t(std::floor(p[0] / vs)) - side * C / 2, z0 = int32_t(std::floor(p[2] / vs)) - side * C / 2;
+	const int32_t y = int32_t(std::floor(p[1] / vs));
 	int64_t poured = 0;
 	for (int64_t k = 0; k < cols && poured < units; ++k) {
 		const int64_t left = units - poured, slots = cols - k;
@@ -798,7 +943,7 @@ float VoxelWater::surface_at(Vector3 feet, float height) {
 	return surface_between(feet.x, feet.z, feet.y - 0.5 * vs, feet.y + height);
 }
 
-float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi_m, float *velocity) {
+float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi_m, float *velocity, bool *is_sea) {
 	if (velocity) {
 		velocity[0] = 0.f;
 		velocity[1] = 0.f;
@@ -815,7 +960,7 @@ float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi
 	int32_t surf = 0;
 	const int32_t L = sim_->sea_level();
 	float wave_vel[2] = { 0.f, 0.f };
-	const float wave = L != INT32_MIN ? vox::sea_wave(x_m, z_m, pass_time(), sea_waves_.load(), wave_vel) : 0.f;
+	const float wave = L != INT32_MIN ? wave_at(x_m, z_m, wave_vel) : 0.f;
 	const double sea_top = L != INT32_MIN ? double(L) * vs + double(wave) : 0.0;
 	if (L != INT32_MIN && lo_m < sea_top && sim_->sea_column(cx, cz, &surf) && f >= surf - 2.5) {
 		sea = float(sea_top);
@@ -843,6 +988,9 @@ float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi
 			best = std::isnan(best) ? top : std::max(best, top);
 		}
 	}
+	if (is_sea) {
+		*is_sea = from_sea;
+	}
 	if (velocity && from_sea) {
 		velocity[0] = wave_vel[0];
 		velocity[1] = wave_vel[1];
@@ -867,7 +1015,7 @@ float VoxelWater::get_sea_surface(double x, double z) const {
 	if (L == INT32_MIN) {
 		return NAN;
 	}
-	return float(double(L) * vox::VOXEL_SIZE_M + double(vox::sea_wave(x, z, pass_time(), sea_waves_.load())));
+	return float(double(L) * vox::VOXEL_SIZE_M + double(wave_at(x, z, nullptr)));
 }
 
 float VoxelWater::pass_time() {
@@ -875,11 +1023,17 @@ float VoxelWater::pass_time() {
 }
 
 void VoxelWater::splash(Vector3 at, float radius, float speed, float volume) {
+	double p[3];
+	to_metres(at, p);
+	splash_grid(p, radius, speed, volume);
+}
+
+void VoxelWater::splash_grid(const double at[3], float radius, float speed, float volume) {
 	if (!(speed > 0.f) || !(radius > 0.f)) {
 		return;
 	}
 	const double vs = vox::VOXEL_SIZE_M;
-	const int32_t x = int32_t(std::floor(at.x / vs)), y = int32_t(std::lround(at.y / vs)), z = int32_t(std::floor(at.z / vs));
+	const int32_t x = int32_t(std::floor(at[0] / vs)), y = int32_t(std::lround(at[1] / vs)), z = int32_t(std::floor(at[2] / vs));
 	const float r_vox = float(radius / vs);
 	// Drawn: spray and a ring, stronger the faster and bigger (WaterPlan section 16).
 	const float strength = std::clamp(speed / 6.f, 0.15f, 1.5f) * std::clamp(radius / 0.4f, 0.5f, 1.5f);

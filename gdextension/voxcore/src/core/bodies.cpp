@@ -12,6 +12,7 @@
 #include "core/physics_impl.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <climits>
@@ -30,6 +31,8 @@ constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a bo
 constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
 constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
+// Ids are unique over every set: the renderer keeps grids by id, and the planet has a set an area.
+std::atomic<uint32_t> g_next_id{ 1 };
 constexpr size_t SETTLE_MAX_VALUES = 16;   // Fill ops per body; rarer values take the commonest's
 using Clock = std::chrono::steady_clock;
 } // namespace
@@ -311,14 +314,70 @@ void BodySet::add(RingSet::Detached &&d) {
 		}
 		e.density = g->values.empty() ? 2000.f : float(sum / double(g->values.size()));
 	}
-	e.id = next_id_++;
-	e.order = next_order_++;
 	e.grid = g;
-	const double vs = double(VOXEL_SIZE_M);
 	for (int k = 0; k < 3; ++k) {
-		e.pose.pos[k] = double(d.shape.lo[k]) * vs;
-		e.lo[k] = e.pose.pos[k];
-		e.hi[k] = double(d.shape.hi[k]) * vs;
+		e.pose.pos[k] = double(d.shape.lo[k]) * double(VOXEL_SIZE_M);
+	}
+	add_entry(std::move(e));
+}
+
+void BodySet::add(Carried &&c) {
+	Entry e;
+	e.grid = std::move(c.grid);
+	e.pose = c.pose;
+	e.density = c.density;
+	std::copy(c.vel, c.vel + 3, e.vel);
+	std::copy(c.spin, c.spin + 3, e.spin);
+	add_entry(std::move(e));
+}
+
+void BodySet::take_all(std::vector<Carried> &out) {
+	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+	for (Entry &e : entries_) {
+		Carried c;
+		c.grid = e.grid;
+		c.pose = e.pose;
+		c.density = e.density;
+		std::copy(e.vel, e.vel + 3, c.vel);
+		std::copy(e.spin, e.spin + 3, c.spin);
+		if (e.state == Entry::LIVE) {
+			const JPH::Vec3 v = bi.GetLinearVelocity(JPH::BodyID(e.body)), w = bi.GetAngularVelocity(JPH::BodyID(e.body));
+			for (int k = 0; k < 3; ++k) {
+				c.vel[k] = v[k];
+				c.spin[k] = w[k];
+			}
+		}
+		remove(e);
+		out.push_back(std::move(c));
+	}
+	entries_.clear();
+	waiting_shapes_.clear();
+	stats_.bodies = stats_.live = stats_.awake = 0;
+	publish();
+}
+
+void BodySet::write_all(std::vector<EditOp> &ops) {
+	std::vector<Carried> all;
+	take_all(all);
+	uint32_t voxels = 0;
+	for (const Carried &c : all) {
+		voxelize(*c.grid, c.pose, ops, voxels);
+	}
+}
+
+void BodySet::add_entry(Entry &&e) {
+	e.id = g_next_id++;
+	e.order = next_order_++;
+	{
+		// The turned box's bounds.
+		const JPH::Quat q(e.pose.rot[0], e.pose.rot[1], e.pose.rot[2], e.pose.rot[3]);
+		const JPH::Vec3 half = JPH::Vec3(float(e.grid->dims[0]), float(e.grid->dims[1]), float(e.grid->dims[2])) * (0.5f * VOXEL_SIZE_M);
+		const JPH::Vec3 mid = q * half;
+		const JPH::Vec3 ext = (q * JPH::Vec3(half.GetX(), 0, 0)).Abs() + (q * JPH::Vec3(0, half.GetY(), 0)).Abs() + (q * JPH::Vec3(0, 0, half.GetZ())).Abs();
+		for (int k = 0; k < 3; ++k) {
+			e.lo[k] = e.pose.pos[k] + double(mid[k] - ext[k]);
+			e.hi[k] = e.pose.pos[k] + double(mid[k] + ext[k]);
+		}
 	}
 	e.prev = e.pose;
 	e.spawn_y = e.pose.pos[1];
@@ -327,7 +386,7 @@ void BodySet::add(RingSet::Detached &&d) {
 
 	// The collision shape on a worker: greedy boxes per 64^3 tile of the grid.
 	const uint32_t id = e.id;
-	std::shared_ptr<const BodyGrid> grid = g;
+	std::shared_ptr<const BodyGrid> grid = e.grid;
 	const float density = e.density;
 	pool_->push(0, [this, id, grid, density]() {
 		const auto t0 = Clock::now();
@@ -541,7 +600,9 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 			continue;
 		}
 		JPH::BodyCreationSettings bcs(it->second->shape, JPH::RVec3(JPH::Real(e.pose.pos[0]), JPH::Real(e.pose.pos[1]), JPH::Real(e.pose.pos[2])),
-				JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, Layers::MOVING);
+				JPH::Quat(e.pose.rot[0], e.pose.rot[1], e.pose.rot[2], e.pose.rot[3]).Normalized(), JPH::EMotionType::Dynamic, Layers::MOVING);
+		bcs.mLinearVelocity = JPH::Vec3(e.vel[0], e.vel[1], e.vel[2]);
+		bcs.mAngularVelocity = JPH::Vec3(e.spin[0], e.spin[1], e.spin[2]);
 		bcs.mFriction = 0.8f;
 		bcs.mRestitution = 0.05f;
 		const JPH::BodyID id = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);

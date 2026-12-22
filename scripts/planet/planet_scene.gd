@@ -21,6 +21,10 @@ extends Node3D
 ## and played into every new set of rings (a jump, another area), mapped through that area's grid: the
 ## same mapping on the same grid, the same voxels.
 ##
+## Pieces dug loose fall and settle, water flows and the sea has waves (Docs/PlanetPlan.md section 17):
+## both are simulated in the current area's grid, where down is -y (VoxelPhysics, VoxelWater, one of each
+## per set of rings), and taken over to the next area's at a switch. B: the bucket, N: a spring (PlanetTool).
+##
 ## Passes (flags after `--`): `--planet-shots` runs tools/shots/planet_pass.gd (pictures from orbit to
 ## the ground, with the planet pass's GPU time).
 
@@ -50,6 +54,12 @@ const PENDING_SETTLED_FRAMES := 3
 ## The next chart's rings build within these while the current ones are drawn (frames stay smooth).
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
+## The box of the ground the simulations know around the camera, in 3.2 m sectors across (SimRegion).
+const SIM_SECTORS := 60
+const WATER_UPLOAD_CAP := 256 << 10
+const WATER_UPLOAD_CAP_PENDING := 2 << 20
+## A switch waits this long at most for loose pieces still being looked for, or the water to come over.
+const HANDOVER_MAX_FRAMES := 240
 ## GPU generation (as the ring scene): while rings are loading (a window not full yet) a fixed count of
 ## sectors a frame; otherwise, and for the next chart's rings, a budget of GPU ms a frame.
 const GPU_GEN_MS_PLAY := 2.0
@@ -77,18 +87,28 @@ var chart := Quaternion.IDENTITY  ## its chart
 var chart_centre := Vector3.UP  ## its centre direction
 var recentres := 0  ## area switches
 var recentre_rebuilds := 0  ## switches that could not wait for the next area's rings (the map showed)
+var physics: VoxelPhysics  ## the current rings' falling pieces
+var water: VoxelWater  ## the current rings' water
+var sea_waves := 0.4  ## metres, the swell's height
+var pending_physics: VoxelPhysics
+var pending_water: VoxelWater
+var _import_asked := false  ## the pending water has been given the current one's
+var _handover_frames := 0
+var _import_from: Array = []  ## after a jump: the old [physics, water, rings], until the new water has theirs
 var pending: VoxelRings  ## the next area's rings, building out of sight
 var pending_area := -1
 var _pending_settled := 0  ## frames the next chart's rings have been ready
 var _pending_ms := 0.0
 var _built_ready_ms := 0.0
 const RETIRE_FRAMES := 8
-var _retired: Array = []  ## [rings, frames left] (_retire)
+var _retired: Array = []  ## [physics, water, rings, frames left] (_retire)
 var _retire_tasks: Array[int] = []
 var _warm: VoxelRings  ## throwaway rings that make the hidden renderer create its pools at the start
 var _built_ms := 0.0  ## when the current rings were created
 var _last_cam := Vector3.ZERO
-var edits: Array = []  ## [centre: Vector3 (world metres), radius, mode, value] per edit, in order
+## In order: [centre: Vector3 (world metres), radius, mode, value] per edit, or VoxelMaskEdits (pieces
+## cut loose, pieces settled: voxel for voxel on the grid of the area they were made in).
+var edits: Array = []
 var walker: PlanetWalker
 var tool: PlanetTool
 var _hud: Label
@@ -170,10 +190,47 @@ func _new_rings(q: Quaternion) -> VoxelRings:
 	r.set_planet_chart(q)
 	r.set_gpu_from_ring(1)
 	r.ring1_caves = ring1_caves
+	r.sim_sectors = SIM_SECTORS
+	r.islands_enabled = false  # what these edits cut loose fell when they were made
 	r.create(RINGS, SEED, 0)
 	for e in edits:
-		r.edit_sphere(e[0], e[1], e[2], e[3])
+		if e is VoxelMaskEdits:
+			r.play_mask_edits(e)
+		else:
+			r.edit_sphere(e[0], e[1], e[2], e[3])
 	return r
+
+
+func _new_physics(r: VoxelRings) -> VoxelPhysics:
+	var p := VoxelPhysics.new()
+	p.create(r)
+	return p
+
+
+func _new_water(r: VoxelRings) -> VoxelWater:
+	var w := VoxelWater.new()
+	w.sea_waves = sea_waves
+	w.attach_rings(r)
+	return w
+
+
+## `world`, `physics` and `water` are the ones in play from here on: what is dug loose falls, and what the
+## pieces do to the voxels is noted (_sync_masks).
+func _put_in_play() -> void:
+	world.islands_enabled = true
+	world.set_mask_journal(true)
+	physics.set_water(water)
+	water.set_paused(false)
+
+
+## Edits the simulations made (pieces cut loose, pieces settled) into the list and the next area's rings.
+func _sync_masks() -> void:
+	var e: VoxelMaskEdits = world.take_mask_edits()
+	if e == null:
+		return
+	edits.append(e)
+	if pending != null:
+		pending.play_mask_edits(e)
 
 
 ## The 150 areas: on each cube face, centres at face coordinates (2i + 1) / N - 1 (never on an edge),
@@ -208,21 +265,47 @@ func nearest_area(d: Vector3) -> int:
 ## map shows).
 func _build_rings(p: Vector3) -> void:
 	_drop_pending()
+	if world != null:
+		physics.write_bodies()  # falling pieces stay where they are
+		_sync_masks()
+		_finish_import()
+		water.set_paused(true)
+		_import_from = [physics, water, world]
 	area = nearest_area(p.normalized())
 	chart = areas[area][1]
 	chart_centre = areas[area][0]
-	_retire(world)
 	world = _new_rings(chart)
+	physics = _new_physics(world)
+	water = _new_water(world)
+	_put_in_play()
 	renderer.set_rings(world)
+	renderer.set_physics(physics)
+	renderer.set_water(water)
+	_take_import()
 	_built_ms = Time.get_ticks_msec()
+
+
+## After a jump: the new water takes the old one's over once neither is ticking.
+func _take_import() -> void:
+	if not _import_from.is_empty() and water.begin_import(_import_from[1]):
+		_retire(_import_from[0], _import_from[1], _import_from[2])
+		_import_from = []
+
+
+## The same, waited for (another jump at once: rare, a few ms).
+func _finish_import() -> void:
+	while not _import_from.is_empty():
+		_take_import()
+		if not _import_from.is_empty():
+			OS.delay_msec(1)
 
 
 ## Rings no longer used are freed on a worker: it takes tens of ms (their voxels, and their threads'
 ## last jobs waited for), a dropped frame if done here. A few frames later, once no renderer holds them
-## (the last to let go would free them, on the render thread).
-func _retire(r: VoxelRings) -> void:
+## (the last to let go would free them, on the render thread). With their physics and water, before them.
+func _retire(p: VoxelPhysics, w: VoxelWater, r: VoxelRings) -> void:
 	if r != null:
-		_retired.append([r, RETIRE_FRAMES])
+		_retired.append([p, w, r, RETIRE_FRAMES])
 
 
 func _free_retired() -> void:
@@ -232,8 +315,8 @@ func _free_retired() -> void:
 			_retire_tasks.remove_at(k)
 	for k in range(_retired.size() - 1, -1, -1):
 		var box: Array = _retired[k]
-		box[1] -= 1
-		if box[1] <= 0:
+		box[3] -= 1
+		if box[3] <= 0:
 			_retired.remove_at(k)
 			_retire_tasks.append(WorkerThreadPool.add_task(box.clear, false, "free old rings"))
 
@@ -242,6 +325,23 @@ func _exit_tree() -> void:
 	for t in _retire_tasks:
 		WorkerThreadPool.wait_for_task_completion(t)
 	_retire_tasks.clear()
+	# The renderers (resources that may outlive the scene) let go of the rings and the simulations, and all
+	# are freed here: their workers end before the program does.
+	for r in renderers:
+		r.set_hidden(true)
+		r.set_physics(null)
+		r.set_water(null)
+		r.set_rings(null)
+	for box in _retired:
+		box.clear()
+	_import_from.clear()
+	pending_physics = null
+	pending_water = null
+	pending = null
+	physics = null
+	water = null
+	world = null
+	_warm = null
 
 
 func _other_renderer() -> VoxelRenderer:
@@ -251,8 +351,13 @@ func _other_renderer() -> VoxelRenderer:
 func _drop_pending() -> void:
 	if pending != null:
 		_other_renderer().set_rings(null)
-		_retire(pending)
+		_other_renderer().set_water(null)
+		_retire(pending_physics, pending_water, pending)
 		pending = null
+		pending_physics = null
+		pending_water = null
+		_import_asked = false
+		water.set_paused(false)
 		pending_area = -1
 
 
@@ -279,23 +384,41 @@ func _check_area() -> void:
 		pending = _new_rings(areas[best][1])
 		pending.gpu_sectors_per_frame = GPU_SECTORS_PLAY
 		pending.gpu_gen_ms = GPU_GEN_MS_PLAY
+		pending_physics = _new_physics(pending)
+		pending_water = _new_water(pending)
+		pending_water.set_paused(true)
+		_import_asked = false
+		_handover_frames = 0
 		_pending_settled = 0
 		_pending_ms = Time.get_ticks_msec()
 		_other_renderer().set_rings(pending)
-	if _pending_settled >= PENDING_SETTLED_FRAMES:
+		_other_renderer().set_water(pending_water)
+	if _pending_settled >= PENDING_SETTLED_FRAMES and _handed_over():
 		var old := renderer
 		var r := _other_renderer()
 		old.set_hidden(true)
 		old.set_rings(null)
+		old.set_physics(null)
+		old.set_water(null)
+		_sync_masks()
+		pending_physics.take_bodies_from(physics)
+		_sync_masks()  # specks it wrote back
+		r.set_physics(pending_physics)
 		r.set_hidden(false)
 		renderer = r
-		_retire(world)
+		_retire(physics, water, world)
 		world = pending
+		physics = pending_physics
+		water = pending_water
+		_put_in_play()
 		print("[planet] area %s -> %s (built out of sight in %.0f ms)" % [areas[area][2], areas[best][2], _built_ready_ms])
 		area = best
 		chart = areas[best][1]
 		chart_centre = areas[best][0]
 		pending = null
+		pending_physics = null
+		pending_water = null
+		_import_asked = false
 		pending_area = -1
 		recentres += 1
 		_built_ms = Time.get_ticks_msec()
@@ -306,8 +429,24 @@ func _check_area() -> void:
 		_build_rings(camera.global_position)
 
 
+## Before a switch: no loose piece still being looked for on the old rings, and the water laid on the
+## new grid and sent to its renderer. The old water stands still meanwhile (a few frames).
+func _handed_over() -> bool:
+	_handover_frames += 1
+	if not _import_asked:
+		if not _import_from.is_empty():
+			return false  # a jump's water is still on its way here
+		water.set_paused(true)
+		_import_asked = pending_water.begin_import(water)
+		return false
+	if pending_water.is_busy():
+		return false
+	return (world.are_islands_idle() and pending_water.is_packed()) or _handover_frames > HANDOVER_MAX_FRAMES
+
+
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
 func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
+	_sync_masks()  # those before it first
 	edits.append([centre, radius, mode, value])
 	planet.edit_sphere(centre, radius, mode)  # the map drawn past the rings
 	world.edit_sphere(centre, radius, mode, value)
@@ -467,6 +606,12 @@ func _process(delta: float) -> void:
 	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING if loading else GPU_SECTORS_PLAY
 	world.gpu_gen_ms = 0.0 if loading else GPU_GEN_MS_PLAY
 	world.update(camera.global_position, COMMIT_MS_LOADING if loading else COMMIT_MS_PLAY, UPLOAD_CAP_LOADING if loading else UPLOAD_CAP_PLAY)
+	_sync_masks()
+	_take_import()
+	water.frame(camera.global_position, WATER_UPLOAD_CAP)
+	physics.update(Vector3.ZERO, false, 1.0)
+	physics.step_bodies(delta)
+	_sync_masks()
 	if _warm != null:
 		_warm.update(camera.global_position, 0.5, 1 << 16)
 		if int(renderers[1].get_stats().get("gpu_pool_bytes", 0)) > 0:
@@ -474,6 +619,7 @@ func _process(delta: float) -> void:
 			_warm = null
 	if pending != null:
 		pending.update(camera.global_position, COMMIT_MS_PENDING, UPLOAD_CAP_PENDING)
+		pending_water.frame(camera.global_position, WATER_UPLOAD_CAP_PENDING)
 		# Ready: every ring's render window full (moving, new sectors are always on the way, so
 		# is_settled is seldom true).
 		if int(pending.get_frame_stats().get("rings_ready", 0)) == RINGS:
@@ -491,10 +637,12 @@ func _process(delta: float) -> void:
 	_hud.visible = not TestWindow.hands_off
 	var st: Dictionary = renderer.get_stats()
 	var p := camera.global_position
-	var mode := "walking%s" % (" (waiting for the ground)" if walker.waiting else "") if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU\nV walk/fly, T next cube seam, M cube corner beacons" % [
+	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else "flying %.0f m/s" % camera.speed
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring%s" % [
 			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
 			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), tool.radius(),
 			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance,
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
-			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0))]
+			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0)),
+			"" if int(physics.get_body_stats().get("bodies", 0)) == 0 else ", %d loose pieces" % int(physics.get_body_stats().bodies),
+			tool.bucket_units * water.get_unit_m3(), "" if tool.last_action == "" else "\n" + tool.last_action]

@@ -161,6 +161,10 @@ public:
 	// is spread over frames). Ring 0 sectors it changes are reported to the collision like
 	// regenerated ones; sectors generated later apply it while they are built. Returns the ms spent.
 	double add_edit(const EditOp &op, double budget_ms = 2.0);
+	// Mask ops added since the last take (pieces cut loose, bodies written back), while on: the planet
+	// plays them into the next area's rings (Docs/PlanetPlan.md section 17).
+	void set_mask_journal(bool on) { journal_on_ = on; }
+	void take_mask_journal(std::vector<EditOp> &out) { out.swap(journal_); journal_.clear(); }
 	// Apply queued sector edits for up to `budget_ms` (ring 0 first; at least one). Returns the ms.
 	double apply_pending(double budget_ms);
 	// Every op before this log index is applied to ring 0 (island detection waits for it).
@@ -305,6 +309,8 @@ private:
 		IslandResult result;
 	};
 	std::vector<std::unique_ptr<FarDetect>> far_done_;  // under results_mutex_
+	bool journal_on_ = false;
+	std::vector<EditOp> journal_;
 	std::atomic<int> far_pending_{ 0 };
 	RegionFetch region_fetch_;
 	std::atomic<uint64_t> fetch_region_{ 0 }, fetch_generated_{ 0 };

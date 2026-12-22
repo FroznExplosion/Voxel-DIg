@@ -75,7 +75,7 @@ private:
 	// Slots (state, sector, bits) and ops_seen_ change on the main thread under data_mutex_; the
 	// main thread reads them without it, other threads with it (get_current).
 	mutable std::mutex data_mutex_;
-	const TerrainGen &gen_;
+	const TerrainGen gen_;  // a copy: the workers may outlast the rings it came from
 	int dims_[3];
 	IVec3s lo_;                 // the window's low sector
 	bool started_ = false;

@@ -76,6 +76,19 @@ public:
 	// Main thread. The piece stays where it was cut until its body is added (then it falls).
 	void add(RingSet::Detached &&d);
 
+	// A body as another set can take it over (the planet's area switches, core/planet_carry).
+	struct Carried {
+		std::shared_ptr<const BodyGrid> grid;
+		BodyPose pose;
+		float vel[3] = { 0, 0, 0 }, spin[3] = { 0, 0, 0 };  // m/s, rad/s
+		float density = 2000.f;
+	};
+	// Every body, out of this set (its Jolt bodies removed).
+	void take_all(std::vector<Carried> &out);
+	void add(Carried &&c);
+	// Every body voxelized where it is now, as Fill Mask ops, and out of this set.
+	void write_all(std::vector<EditOp> &ops);
+
 	// Specks (B7): pieces under SPECK_VOXELS (voxels left touching only at an edge or a corner, crumbs)
 	// are not bodies. They drop straight down until a voxel would meet the ground and are written there
 	// at once (Fill Mask ops, one per value). `known` false: a sector below is not available yet
@@ -149,6 +162,7 @@ private:
 		BodyPose pose, prev;
 		double lo[3] = {}, hi[3] = {};  // world bounds (metres) for the collision focus
 		double spawn_y = 0;
+		float vel[3] = {}, spin[3] = {};  // when added
 		uint64_t order = 0;       // arrival order (the oldest go first over the cap)
 		int asleep = 0;           // frames asleep in a row
 		bool settling = false;    // a voxelization is on a worker
@@ -166,7 +180,6 @@ private:
 	std::vector<std::unique_ptr<Settle>> settles_;  // finished on workers (under shapes_mutex_)
 	mutable std::mutex snap_mutex_;
 	std::vector<ObjectView> snap_;
-	uint32_t next_id_ = 1;
 	uint64_t next_order_ = 0;
 	int max_bodies_ = 32;
 	WaterSurface water_;
@@ -175,6 +188,7 @@ private:
 	void buoyancy(float dt);
 	Stats stats_;
 
+	void add_entry(Entry &&e);  // its id, bounds and shape (on a worker)
 	void remove(Entry &e);
 	void publish();
 };

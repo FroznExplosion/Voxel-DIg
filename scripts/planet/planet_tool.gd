@@ -5,15 +5,22 @@ extends Node
 ## captured, the left button digs a sphere where the view meets the ground, up to REACH away (the ray
 ## follows the planet's curve: VoxelRings.raycast), the right button fills one there with dirt; held
 ## down they repeat, waiting for a big edit to be applied. Ctrl + wheel changes the size. Edits go
-## into the scene's list and every ring (PlanetScene.edit_sphere).
+## into the scene's list and every ring (PlanetScene.edit_sphere). B: the bucket (empty: scoops 1 m^3 of the
+## water aimed at; full: pours it over the ground aimed at). N: a spring on the ground aimed at, or
+## takes away the one there.
 
 const REACH := 2000.0
 const REPEAT_S := 0.12
+const BUCKET_REACH := 6.0
 const SIZES := [0.15, 0.3, 0.5, 0.8, 1.2, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0]
 
 var scene: PlanetScene
 var size_index := 2
 var last_distance := -1.0  ## metres to the last target (-1: none yet, or nothing within REACH)
+var bucket_units := 0  ## water in the bucket (VoxelWater units)
+var bucket_view: BucketView
+var last_action := ""
+var _water_key := 0  ## B or N waiting: water is touched between its ticks only, and not during a switch
 var _cooldown := 0.0
 var _dirt := 0
 var _crosshair: Label
@@ -21,6 +28,9 @@ var _crosshair: Label
 
 func _ready() -> void:
 	_dirt = VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
+	bucket_view = BucketView.new()
+	bucket_view.name = "Bucket"
+	scene.camera.add_child(bucket_view)
 	var layer := CanvasLayer.new()
 	layer.layer = 90
 	add_child(layer)
@@ -43,6 +53,8 @@ func radius() -> float:
 func _unhandled_input(event: InputEvent) -> void:
 	if not scene.camera.is_captured():
 		return
+	if event is InputEventKey and event.pressed and not event.echo and (event.keycode == KEY_B or event.keycode == KEY_N):
+		_water_key = event.keycode
 	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			size_index = mini(size_index + 1, SIZES.size() - 1)
@@ -52,6 +64,13 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_crosshair.visible = scene.camera.is_captured()
+	bucket_view.fill = float(bucket_units) / float(maxi(1, scene.water.get_bucket_units()))
+	if _water_key != 0 and water_ready():
+		if _water_key == KEY_B:
+			use_bucket()
+		else:
+			use_spring()
+		_water_key = 0
 	_cooldown -= delta
 	if _cooldown > 0.0 or scene.world == null or not scene.camera.is_captured():
 		return
@@ -82,6 +101,62 @@ func use(dig: bool) -> bool:
 		return false
 	scene.edit_sphere(at, radius(), 1, _dirt)
 	return true
+
+
+func water_ready() -> bool:
+	return not scene.water.is_busy() and not scene.water.get_paused()
+
+
+## B. Only while water_ready().
+func use_bucket() -> void:
+	var water := scene.water
+	var cam := scene.camera
+	var dir := -cam.global_basis.z
+	var hit: Dictionary = scene.world.raycast(cam.global_position, dir, REACH)
+	var ground_d := cam.global_position.distance_to(hit.position) if not hit.is_empty() else INF
+	if bucket_units == 0:
+		var w: Dictionary = water.raycast(cam.global_position, dir, minf(BUCKET_REACH, ground_d + 0.1))
+		if w.is_empty():
+			last_action = "the bucket is empty: aim at water within %.0f m (N makes a spring)" % BUCKET_REACH
+			bucket_view.shown()
+			return
+		bucket_units = maxi(0, water.scoop(w.column, w.bottom, water.get_bucket_units()))
+		last_action = "scooped %.2f m³" % (bucket_units * water.get_unit_m3())
+		bucket_view.scoop()
+	elif ground_d > 60.0:
+		last_action = "aim at the ground nearby to pour"
+		bucket_view.shown()
+	else:
+		var at: Vector3 = hit.position
+		var up := at.normalized()
+		var poured: int = water.pour_units(at + up, bucket_units)
+		bucket_units -= maxi(poured, 0)
+		last_action = "poured %.2f m³%s" % [poured * water.get_unit_m3(), "" if bucket_units == 0 else " (no room for the rest)"]
+		bucket_view.pour()
+		if poured > 0:
+			water.splash(at + up * 0.05, 0.5, 4.4, 0.0)
+
+
+## N. Only while water_ready().
+func use_spring() -> void:
+	var cam := scene.camera
+	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_basis.z, 60.0)
+	if hit.is_empty():
+		last_action = "aim at the ground nearby for a spring"
+		return
+	var c: Vector3i = hit.before
+	if scene.water.remove_source(c.x, c.z) > 0:
+		last_action = "spring removed"
+	else:
+		last_action = "spring placed" if place_spring(c) else "no room for a spring here"
+
+
+## A spring over open voxel `c`: its column is 4 voxels wide, so on a slope the first tops may be in the ground.
+func place_spring(c: Vector3i) -> bool:
+	for up: int in [5, 7, 9, 12, 16]:
+		if scene.water.add_source(c.x, c.z, c.y + up):
+			return true
+	return false
 
 
 func _buries_walker(centre: Vector3) -> bool:
