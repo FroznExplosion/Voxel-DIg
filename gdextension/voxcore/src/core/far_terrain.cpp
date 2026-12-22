@@ -149,18 +149,11 @@ bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t ma
 	std::vector<uint64_t> keys(seen.begin(), seen.end());
 	std::sort(keys.begin(), keys.end());
 	out.bricks_seen = uint32_t(keys.size());
-	struct Kept {
-		uint64_t key;
-		uint32_t kind, value;
-		std::vector<uint32_t> words, values;
-	};
-	std::vector<Kept> kept;
+	DeltaWriter w;
 	std::unordered_map<uint64_t, TerrainGen::BrickColumn> cols;
 	Value g[BRICK_VOXELS], f[BRICK_VOXELS], c[BRICK_VOXELS];
 	std::vector<uint32_t> which;
-	int32_t solid_lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, solid_hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
-	int32_t all_lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, all_hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
-	size_t uints = 8;
+	uint32_t words[BRICK_VOXELS / 32];
 	for (uint64_t k : keys) {
 		const int32_t b[3] = { int32_t((k >> 42) & 0x1FFFFFu) - (1 << 20), int32_t((k >> 21) & 0x1FFFFFu) - (1 << 20), int32_t(k & 0x1FFFFFu) - (1 << 20) };
 		const uint64_t ck = EditDelta::key(b[0], 0, b[2]);
@@ -197,113 +190,20 @@ bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t ma
 			std::fill(c, c + BRICK_VOXELS, ~Value(0));
 			apply_ops_brick(ops, which, 0, origin, c);
 		}
-		Kept kb;
-		kb.key = k;
-		kb.words.assign(BRICK_VOXELS / 32, 0u);
-		uint32_t diff = 0;
-		bool same = true, carve_only = true, solid = false;
+		std::fill(words, words + BRICK_VOXELS / 32, 0u);
 		for (int i = 0; i < BRICK_VOXELS; ++i) {
 			if (f[i] != g[i] || (carved_air && f[i] == 0 && c[i] == 0)) {
-				kb.words[i >> 5] |= 1u << (i & 31);
-				diff++;
-				carve_only = carve_only && f[i] == 0;
-				solid = solid || f[i] != 0;
-			}
-			same = same && f[i] == f[0];
-		}
-		if (diff == 0) {
-			continue;
-		}
-		for (int a = 0; a < 3; ++a) {
-			all_lo[a] = std::min(all_lo[a], origin[a]);
-			all_hi[a] = std::max(all_hi[a], ohi[a]);
-			if (solid) {
-				solid_lo[a] = std::min(solid_lo[a], origin[a]);
-				solid_hi[a] = std::max(solid_hi[a], ohi[a]);
+				words[i >> 5] |= 1u << (i & 31);
 			}
 		}
-		if (diff == uint32_t(BRICK_VOXELS) && same) {
-			kb.kind = 0;
-			kb.value = f[0];
-			kb.words.clear();
-		} else if (carve_only) {
-			kb.kind = 2;
-		} else {
-			kb.kind = 1;
-			for (int i = 0; i < BRICK_VOXELS; ++i) {
-				if ((kb.words[i >> 5] >> (i & 31)) & 1u) {
-					kb.values.push_back(f[i]);
-				}
-			}
-			// Few distinct values (a fill, paint, carving): a palette and 4-bit indices (kind 3).
-			std::vector<uint32_t> pal;
-			for (uint32_t v : kb.values) {
-				if (std::find(pal.begin(), pal.end(), v) == pal.end()) {
-					pal.push_back(v);
-					if (pal.size() > 16) {
-						break;
-					}
-				}
-			}
-			if (pal.size() <= 16) {
-				kb.kind = 3;
-				std::vector<uint32_t> packed(1 + 16 + (kb.values.size() + 7) / 8, 0u);
-				packed[0] = uint32_t(pal.size());
-				std::copy(pal.begin(), pal.end(), packed.begin() + 1);
-				for (size_t k = 0; k < kb.values.size(); ++k) {
-					const uint32_t ix = uint32_t(std::find(pal.begin(), pal.end(), kb.values[k]) - pal.begin());
-					packed[17 + k / 8] |= ix << ((k & 7) * 4);
-				}
-				kb.values = std::move(packed);
-			}
-		}
-		uints += 6 + kb.words.size() + (kb.kind == 1 || kb.kind == 3 ? BRICK_VOXELS / 32 + kb.values.size() : 0);
-		if (uints > max_uints) {
+		w.add(b[0], b[1], b[2], words, f);
+		if (w.uints() > max_uints) {
 			return false;
 		}
-		kept.push_back(std::move(kb));
 	}
-	auto d = std::make_shared<EditDelta>();
-	const uint32_t nb = uint32_t(kept.size());
-	d->gpu.assign(8 + 6 * size_t(nb), 0u);
-	d->gpu[0] = nb;
-	for (int a = 0; a < 3; ++a) {
-		d->gpu[1 + a] = uint32_t(solid_lo[a]);
-		d->gpu[4 + a] = uint32_t(solid_hi[a]);
-	}
-	for (uint32_t i = 0; i < nb; ++i) {
-		const Kept &kb = kept[i];
-		d->gpu[8 + 2 * i] = uint32_t(kb.key);
-		d->gpu[9 + 2 * i] = uint32_t(kb.key >> 32);
-		const size_t rec = 8 + 2 * size_t(nb) + 4 * size_t(i);
-		d->gpu[rec] = kb.kind;
-		if (kb.kind == 0) {
-			d->gpu[rec + 1] = kb.value;
-			continue;
-		}
-		d->gpu[rec + 2] = uint32_t(d->gpu.size());
-		d->gpu.insert(d->gpu.end(), kb.words.begin(), kb.words.end());
-		if (kb.kind == 1 || kb.kind == 3) {
-			d->gpu[rec + 3] = uint32_t(d->gpu.size());
-			uint32_t at = 0;
-			for (uint32_t w : kb.words) {
-				d->gpu.push_back(at);
-				at += uint32_t(std::popcount(w));
-			}
-			d->gpu[rec + 1] = uint32_t(d->gpu.size());
-			d->gpu.insert(d->gpu.end(), kb.values.begin(), kb.values.end());
-		}
-	}
-	d->build_sectors();
-	out.bricks_kept = nb;
-	out.op = EditOp();
-	out.op.shape = EditShape::Delta;
-	out.op.mode = EditMode::Fill;
-	for (int a = 0; a < 3; ++a) {
-		out.op.a[a] = nb ? all_lo[a] : 0;
-		out.op.b[a] = nb ? all_hi[a] : 0;
-	}
-	out.op.delta = std::move(d);
+	out.bricks_kept = w.bricks();
+	out.op = w.finish(EditMode::Fill);
+	out.op.r = 1;
 	out.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return true;
 }
@@ -519,8 +419,8 @@ bool planet_raycast(const RingSet &set, const EditList *ops, const PlanetFace &c
 	}
 
 	// 2. Past it: the generator and the ops. The Fill ops the ray passes near (placed terrain the
-	// heights do not know): spheres and boxes by the stretch of ray inside a ball around them, a Delta
-	// (the log's head compacted: its box may span the whole area) by its sectors.
+	// heights do not know) by the stretch of ray inside a ball around them, the log's compacted head
+	// (its box may span the whole area) everywhere; both kinds of Delta then by their sectors.
 	struct FillOp {
 		const EditOp *op;
 		double t0, t1;
@@ -531,14 +431,21 @@ bool planet_raycast(const RingSet &set, const EditList *ops, const PlanetFace &c
 		if (op.mode != EditMode::Fill) {
 			continue;
 		}
-		if (op.shape == EditShape::Delta) {
-			if (op.delta && int32_t(op.delta->gpu[1]) <= int32_t(op.delta->gpu[4])) {
-				fills.push_back({ &op, 0.0, max_m });
-			}
-			continue;
-		}
 		int32_t lo[3], hi[3];
 		op.bounds(lo, hi);
+		if (op.shape == EditShape::Delta) {
+			if (!op.delta || int32_t(op.delta->gpu[1]) > int32_t(op.delta->gpu[4])) {
+				continue;  // places nothing solid
+			}
+			if (op.is_head()) {
+				fills.push_back({ &op, 0.0, max_m });
+				continue;
+			}
+			for (int k = 0; k < 3; ++k) {
+				lo[k] = int32_t(op.delta->gpu[1 + k]);
+				hi[k] = int32_t(op.delta->gpu[4 + k]);
+			}
+		}
 		if (lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2]) {
 			continue;  // an empty op compaction left
 		}

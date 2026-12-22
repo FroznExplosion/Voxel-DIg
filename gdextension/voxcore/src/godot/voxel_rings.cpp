@@ -58,7 +58,7 @@ void VoxelRings::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "islands_enabled"), "set_islands_enabled", "get_islands_enabled");
 	ClassDB::bind_method(D_METHOD("take_detached"), &VoxelRings::take_detached);
 	ClassDB::bind_method(D_METHOD("get_island_stats"), &VoxelRings::get_island_stats);
-	ClassDB::bind_method(D_METHOD("set_mask_room", "words"), &VoxelRings::set_mask_room);
+	ClassDB::bind_method(D_METHOD("set_log_room", "uints"), &VoxelRings::set_log_room);
 	ClassDB::bind_method(D_METHOD("debug_count_solid", "lo", "hi"), &VoxelRings::debug_count_solid);
 	ClassDB::bind_static_method("VoxelRings", D_METHOD("make_value", "color", "material"), &VoxelRings::make_value);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);
@@ -159,7 +159,8 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	std::lock_guard<std::mutex> lock(mutex_);
 	pending_.clear();
 	ops_uploaded_ = 0;
-	mask_uints_uploaded_ = 0;
+	piece_uints_uploaded_ = 0;
+	piece_sent_ = 0;
 	gpu_base_ = 0;
 	delta_half_ = 0;
 	delta_sending_.reset();
@@ -592,7 +593,47 @@ void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
 	}
 	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
 	// GPU op g is log op gpu_base_ + g (B4: compaction moves the base).
-	const size_t n = ops ? std::min(ops->size(), gpu_base_ + size_t(vox::GEN_MAX_OPS)) : 0;
+	size_t n = ops ? std::min(ops->size(), gpu_base_ + size_t(vox::GEN_MAX_OPS)) : 0;
+	ops_held_ = false;
+	if (ops_uploaded_ >= n) {
+		return;
+	}
+	// Where each op's data is (gpu_layout.h BUF_GEN_DELTAS): the compacted head's in its half (uploaded before the
+	// switch), a piece's after the pieces before it. A few MB a frame: the first op whose data is not all there
+	// waits, with every op after it and every sector to generate (ops_held_).
+	std::vector<uint32_t> heads(n - ops_uploaded_, 0u);
+	size_t budget = DELTA_BYTES_PER_FRAME / 4;
+	for (size_t i = ops_uploaded_; i < n; ++i) {
+		const vox::EditOp &op = (*ops)[i];
+		if (op.is_head()) {
+			heads[i - ops_uploaded_] = 1u + vox::GEN_PIECE_UINTS + uint32_t(delta_half_) * vox::GEN_DELTA_UINTS;
+			continue;
+		}
+		const size_t uints = size_t(op.piece_uints());
+		if (uints == 0 || piece_uints_uploaded_ + uints > vox::GEN_PIECE_UINTS) {
+			continue;  // head 0: changes nothing (the CPU stops making pieces before this)
+		}
+		const size_t now = std::min(uints - piece_sent_, budget);
+		if (now > 0) {
+			vox::UploadRange r;
+			r.buffer = vox::BUF_GEN_DELTAS;
+			r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + piece_uints_uploaded_ + piece_sent_) * 4);
+			r.bytes.resize(now * 4);
+			std::memcpy(r.bytes.data(), op.delta->gpu.data() + piece_sent_, now * 4);
+			batch.total_bytes += r.bytes.size();
+			batch.ranges.push_back(std::move(r));
+			piece_sent_ += now;
+			budget -= now;
+		}
+		if (piece_sent_ < uints) {
+			n = i;
+			ops_held_ = true;
+			break;
+		}
+		heads[i - ops_uploaded_] = uint32_t(piece_uints_uploaded_ + 1);
+		piece_uints_uploaded_ += uints;
+		piece_sent_ = 0;
+	}
 	if (ops_uploaded_ >= n) {
 		return;
 	}
@@ -610,36 +651,13 @@ void VoxelRings::emit_gpu_ops(vox::UploadBatch &batch) {
 	}
 	batch.total_bytes += r.bytes.size();
 	batch.ranges.push_back(std::move(r));
-	// Heads of [ops_uploaded_, n) in one range; Mask ops' words after them; a Delta's head points at
-	// its half of the delta area (uploaded before the switch).
-	vox::UploadRange heads;
-	heads.buffer = vox::BUF_GEN_MASKS;
-	heads.offset = uint32_t(g0 * 4);
-	heads.bytes.assign((n - ops_uploaded_) * 4, 0);
-	for (size_t i = ops_uploaded_; i < n; ++i) {
-		const vox::EditOp &op = (*ops)[i];
-		uint32_t head = 0;
-		if (op.shape == vox::EditShape::Delta) {
-			head = 1u + vox::GEN_MASK_UINTS + uint32_t(delta_half_) * vox::GEN_DELTA_UINTS;
-		} else if (op.shape == vox::EditShape::Mask && op.mask && !op.mask->empty()) {
-			const size_t uints = op.mask->size() * 2;
-			if (mask_uints_uploaded_ + uints > vox::GEN_MASK_UINTS) {
-				continue;  // head 0: contains nothing (the CPU stops making islands before this)
-			}
-			vox::UploadRange words;
-			words.buffer = vox::BUF_GEN_MASKS;
-			words.offset = uint32_t((vox::GEN_MAX_OPS + mask_uints_uploaded_) * 4);
-			words.bytes.resize(uints * 4);
-			std::memcpy(words.bytes.data(), op.mask->data(), uints * 4);
-			head = uint32_t(mask_uints_uploaded_ + 1);
-			mask_uints_uploaded_ += uints;
-			batch.total_bytes += words.bytes.size();
-			batch.ranges.push_back(std::move(words));
-		}
-		std::memcpy(heads.bytes.data() + (i - ops_uploaded_) * 4, &head, 4);
-	}
-	batch.total_bytes += heads.bytes.size();
-	batch.ranges.push_back(std::move(heads));
+	vox::UploadRange h;
+	h.buffer = vox::BUF_GEN_DELTAS;
+	h.offset = uint32_t(g0 * 4);
+	h.bytes.resize((n - ops_uploaded_) * 4);
+	std::memcpy(h.bytes.data(), heads.data(), h.bytes.size());
+	batch.total_bytes += h.bytes.size();
+	batch.ranges.push_back(std::move(h));
 	ops_uploaded_ = n;
 }
 
@@ -650,7 +668,7 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 		// MB a frame.
 		const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
 		const size_t b = set_->edits().base();
-		if (ops && b < ops->size() && (*ops)[b].shape == vox::EditShape::Delta && (*ops)[b].delta != delta_on_gpu_ &&
+		if (ops && b < ops->size() && (*ops)[b].is_head() && (*ops)[b].delta != delta_on_gpu_ &&
 				b == gpu_base_ && (*ops)[b].delta->gpu.size() <= vox::GEN_DELTA_UINTS) {
 			const auto &d = (*ops)[b].delta;
 			if (!first_delta_) {
@@ -659,8 +677,8 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 			}
 			const size_t now = std::min(d->gpu.size() - delta_sent_, DELTA_BYTES_PER_FRAME / 4);
 			vox::UploadRange r;
-			r.buffer = vox::BUF_GEN_MASKS;
-			r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_MASK_UINTS + size_t(delta_half_) * vox::GEN_DELTA_UINTS + delta_sent_) * 4);
+			r.buffer = vox::BUF_GEN_DELTAS;
+			r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_PIECE_UINTS + size_t(delta_half_) * vox::GEN_DELTA_UINTS + delta_sent_) * 4);
 			r.bytes.resize(now * 4);
 			std::memcpy(r.bytes.data(), d->gpu.data() + delta_sent_, r.bytes.size());
 			batch.total_bytes += r.bytes.size();
@@ -676,7 +694,7 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 	}
 	if (!set_->compacting()) {
 		const vox::EditLog &log = set_->edits();
-		const bool want = force_compact_ || set_->wants_compaction() || log.size() - log.base() >= COMPACT_OPS || log.mask_words() > vox::GEN_MASK_UINTS / 4 ||
+		const bool want = force_compact_ || set_->wants_compaction() || log.size() - log.base() >= COMPACT_OPS || log.piece_uints() > vox::GEN_PIECE_UINTS / 4 ||
 				(gpu && log.size() - gpu_base_ > size_t(vox::GEN_MAX_OPS) * 3 / 4);
 		if (want) {
 			set_->start_compaction(gpu ? vox::GEN_DELTA_UINTS : size_t(1) << 30);
@@ -698,8 +716,8 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 		const size_t left = delta_sending_->gpu.size() - delta_sent_;
 		const size_t now = std::min(left, DELTA_BYTES_PER_FRAME / 4);
 		vox::UploadRange r;
-		r.buffer = vox::BUF_GEN_MASKS;
-		r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_MASK_UINTS + size_t(1 - delta_half_) * vox::GEN_DELTA_UINTS + delta_sent_) * 4);
+		r.buffer = vox::BUF_GEN_DELTAS;
+		r.offset = uint32_t((size_t(vox::GEN_MAX_OPS) + vox::GEN_PIECE_UINTS + size_t(1 - delta_half_) * vox::GEN_DELTA_UINTS + delta_sent_) * 4);
 		r.bytes.resize(now * 4);
 		std::memcpy(r.bytes.data(), delta_sending_->gpu.data() + delta_sent_, now * 4);
 		batch.total_bytes += r.bytes.size();
@@ -714,11 +732,12 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 	if (built) {
 		delta_on_gpu_ = delta_sending_;
 		// The log switched: every GPU op from the new base again (the Delta reads the new half), and
-		// the masks of the Mask ops still live.
+		// the data of the pieces still live.
 		delta_half_ = 1 - delta_half_;
 		gpu_base_ = set_->edits().base();
 		ops_uploaded_ = gpu_base_;
-		mask_uints_uploaded_ = 0;
+		piece_uints_uploaded_ = 0;
+		piece_sent_ = 0;
 	}
 	delta_sending_.reset();
 	delta_sent_ = 0;
@@ -726,7 +745,7 @@ void VoxelRings::step_compaction(vox::UploadBatch &batch) {
 
 void VoxelRings::emit_gpu_chunks(vox::UploadBatch &batch) {
 	last_gpu_sectors_ = 0;
-	if (!cap_.gen.first_ring || first_delta_ || set_->gpu_jobs_queued() == 0) {
+	if (!cap_.gen.first_ring || first_delta_ || ops_held_ || set_->gpu_jobs_queued() == 0) {
 		return;
 	}
 	size_t budget = size_t(std::max(1, gpu_sectors_per_frame_));
@@ -1009,12 +1028,12 @@ bool VoxelRings::add_ops_raw(const std::vector<vox::EditOp> &ops) {
 	if (!set_ || start_) {
 		return false;
 	}
-	uint64_t words = 0;
+	uint64_t uints = 0;
 	for (const vox::EditOp &op : ops) {
-		words += op.mask ? op.mask->size() : 0;
+		uints += op.piece_uints();
 	}
-	if (set_->edits().mask_words() + words > set_->mask_room()) {
-		set_->ask_for_room(words);
+	if (set_->edits().piece_uints() + uints > set_->log_room()) {
+		set_->ask_for_room(uints);
 		return false;
 	}
 	for (const vox::EditOp &op : ops) {
@@ -1075,7 +1094,7 @@ Array VoxelRings::take_detached() {
 
 void VoxelMaskEdits::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_count"), &VoxelMaskEdits::get_count);
-	ClassDB::bind_static_method("VoxelMaskEdits", D_METHOD("debug_box", "chart", "lo", "size", "mode", "value"), &VoxelMaskEdits::debug_box);
+	ClassDB::bind_static_method("VoxelMaskEdits", D_METHOD("debug_box", "chart", "lo", "size", "mode", "value", "values"), &VoxelMaskEdits::debug_box, DEFVAL(1));
 }
 
 void VoxelRings::set_mask_journal(bool on) {
@@ -1108,11 +1127,11 @@ int VoxelRings::play_mask_edits(const Ref<VoxelMaskEdits> &e) {
 	int n = 0;
 	for (const vox::EditOp &op : e->ops) {
 		vox::EditOp moved;
-		if (!same && !vox::planet_remap_mask(op, from, chart_, moved)) {
+		if (!same && !vox::planet_remap_piece(op, from, chart_, moved)) {
 			continue;  // out of this grid's reach
 		}
 		const vox::EditOp &o = same ? op : moved;
-		if (set_->edits().mask_words() + o.mask->size() > set_->mask_room()) {
+		if (set_->edits().piece_uints() + o.piece_uints() > set_->log_room()) {
 			ERR_PRINT_ONCE("VoxelRings: no room for more cut pieces in the edit log; some are not played in");
 			all_edits_ = false;
 			break;
@@ -1268,30 +1287,44 @@ void VoxelPlanetEdits::keep(int area, const Ref<VoxelRings> &rings) {
 	}
 }
 
-// PROBES: a box given as cells of `chart`'s grid, as a Mask op (as a cut or settled piece makes).
-Ref<VoxelMaskEdits> VoxelMaskEdits::debug_box(const Quaternion &q, Vector3i lo, Vector3i size, int mode, int value) {
+// PROBES: a box given as cells of `chart`'s grid, as a cut or settled piece's op. `values` from `value` on, mixed:
+// a whole brick of it takes 6 uints with one, 791 with up to 16, 4,358 with more.
+Ref<VoxelMaskEdits> VoxelMaskEdits::debug_box(const Quaternion &q, Vector3i lo, Vector3i size, int mode, int value, int values) {
 	Ref<VoxelMaskEdits> e;
 	e.instantiate();
 	e->chart[0] = float(q.x);
 	e->chart[1] = float(q.y);
 	e->chart[2] = float(q.z);
 	e->chart[3] = float(q.w);
-	vox::EditOp op;
-	op.shape = vox::EditShape::Mask;
-	op.mode = vox::EditMode(mode);
-	op.value = vox::Value(value);
+	int32_t a[3], b[3];
 	for (int k = 0; k < 3; ++k) {
-		op.a[k] = lo[k];
-		op.b[k] = lo[k] + std::max(1, int(size[k]));
+		a[k] = lo[k];
+		b[k] = lo[k] + std::max(1, int(size[k]));
 	}
-	const uint32_t wpr = op.mask_words_per_row();
-	const uint32_t last = uint32_t(op.b[0] - op.a[0]) & 63u;
-	auto m = std::make_shared<vox::EditMask>(size_t(wpr) * size_t(op.b[1] - op.a[1]) * size_t(op.b[2] - op.a[2]), ~uint64_t(0));
-	for (size_t i = wpr - 1; last != 0 && i < m->size(); i += wpr) {
-		(*m)[i] = (uint64_t(1) << last) - 1;
+	if (values <= 1) {
+		const std::vector<uint64_t> all(size_t((b[0] - a[0] + 63) / 64) * size_t(b[1] - a[1]) * size_t(b[2] - a[2]), ~uint64_t(0));
+		e->ops.push_back(vox::bits_op(a, b, all.data(), vox::EditMode(mode), vox::Value(value)));
+		return e;
 	}
-	op.mask = m;
-	e->ops.push_back(std::move(op));
+	vox::DeltaWriter w;
+	std::vector<vox::Value> dense(vox::BRICK_VOXELS);
+	uint32_t words[vox::BRICK_VOXELS / 32];
+	for (int32_t bx = a[0] >> 4; bx <= (b[0] - 1) >> 4; ++bx) {
+		for (int32_t by = a[1] >> 4; by <= (b[1] - 1) >> 4; ++by) {
+			for (int32_t bz = a[2] >> 4; bz <= (b[2] - 1) >> 4; ++bz) {
+				std::fill(words, words + vox::BRICK_VOXELS / 32, 0u);
+				for (int i = 0; i < vox::BRICK_VOXELS; ++i) {
+					const int32_t p[3] = { bx * 16 + (i & 15), by * 16 + ((i >> 4) & 15), bz * 16 + (i >> 8) };
+					if (p[0] >= a[0] && p[1] >= a[1] && p[2] >= a[2] && p[0] < b[0] && p[1] < b[1] && p[2] < b[2]) {
+						words[i >> 5] |= 1u << (i & 31);
+						dense[i] = vox::Value(value + ((p[0] + 3 * p[1] + 5 * p[2]) & 0x7FFFFFFF) % values);
+					}
+				}
+				w.add(bx, by, bz, words, dense.data());
+			}
+		}
+	}
+	e->ops.push_back(w.finish(vox::EditMode(mode)));
 	return e;
 }
 
@@ -1311,11 +1344,11 @@ Dictionary VoxelRings::get_island_stats() const {
 	d["sectors_read"] = int64_t(r.sectors_read);
 	d["fill_ms"] = r.ms;
 	d["fetch_ms"] = r.fetch_ms;
-	d["ms"] = island_ms_last_;  // main thread: taking the worker's pieces (mask ops)
+	d["ms"] = island_ms_last_;  // main thread: taking the worker's pieces (their ops)
 	d["sectors_from_region"] = int64_t(set_->detect_sectors_from_region());
 	d["sectors_generated"] = int64_t(set_->detect_sectors_generated());
-	d["mask_words"] = int64_t(set_->edits().mask_words());
-	d["mask_room"] = int64_t(set_->mask_room());
+	d["piece_uints"] = int64_t(set_->edits().piece_uints());
+	d["log_room"] = int64_t(set_->log_room());
 	const vox::IslandLimits lim;
 	d["max_voxels"] = int64_t(lim.max_voxels);
 	d["max_extent"] = int64_t(lim.max_extent);
@@ -1325,9 +1358,9 @@ Dictionary VoxelRings::get_island_stats() const {
 	d["refused_size"] = int64_t(f.size_total);
 	d["refused_size_voxels_max"] = int64_t(f.size_voxels_max);
 	d["refused_count"] = int64_t(f.count_total);
-	d["refused_mask"] = int64_t(f.mask_total);
-	d["refused_mask_never"] = int64_t(f.mask_never_total);
-	d["refused_mask_waiting"] = f.mask_waiting;
+	d["refused_room"] = int64_t(f.room_total);
+	d["refused_room_never"] = int64_t(f.room_never_total);
+	d["refused_room_waiting"] = f.room_waiting;
 	d["looks"] = int64_t(f.looks);
 	d["looks_pending"] = set_->looks_pending();
 	d["look_ms_last"] = f.look_ms_last;
@@ -1471,7 +1504,7 @@ bool VoxelRings::is_settled() const {
 	if (!set_) {
 		return false;
 	}
-	if (start_ || first_delta_) {
+	if (start_ || first_delta_ || ops_held_) {
 		return false;
 	}
 	const vox::RingSet::Stats s = set_->stats();
@@ -1509,7 +1542,7 @@ Dictionary VoxelRings::get_compaction_stats() const {
 	d["live_ops"] = int64_t(set_->edits().size() - st.base);
 	d["gpu_base"] = int64_t(gpu_base_);
 	d["delta_uints"] = int64_t(delta_on_gpu_ ? delta_on_gpu_->gpu.size() : 0);
-	d["mask_words"] = int64_t(set_->edits().mask_words());
+	d["piece_uints"] = int64_t(set_->edits().piece_uints());
 	return d;
 }
 

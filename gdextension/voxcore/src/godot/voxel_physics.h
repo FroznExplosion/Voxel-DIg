@@ -72,6 +72,10 @@ public:
 	// write_bodies: every body into the voxels where it is (before a jump). Return how many.
 	int take_bodies_from(const Ref<VoxelPhysics> &old);
 	int write_bodies();
+	// PROBES: the solid voxels of [lo, hi) as a piece, turned by `degrees` about `axis` at its corner: what taking it
+	// out of the world and writing it back cost (uints of the log's room, ms here), and how many voxels are written.
+	// The world is not changed.
+	Dictionary debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis, double degrees) const;
 	// VoxelRings.move_box (cells of the rings' grid) among the loose bodies, for the planet's walker: they stop
 	// it, it stands on them and goes with them, those that come into it push it aside, and it pushes light ones
 	// (`delta_s`: the step's seconds). `base` in the result: where its own move started.

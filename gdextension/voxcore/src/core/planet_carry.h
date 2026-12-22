@@ -18,11 +18,11 @@ namespace vox {
 // Old grid (a, b) -> new grid, continuous level-0 cells. False past the new chart's reach.
 bool planet_regrid(const PlanetFace &from, const PlanetFace &to, double a, double b, double &a2, double &b2);
 
-// A Mask op made on chart `from`, on chart `to`: each new voxel whose centre lies in one of its
-// voxels. A carve (a piece cut loose) also takes the voxels beside those: the generated ground differs
-// by up to a voxel between grids, and what the mask alone would miss stays as crumbs in the air.
+// A piece's op (EditOp::is_piece) made on chart `from`, on chart `to`: each new voxel whose centre lies in
+// one of its voxels, with that one's value. A carve (a piece cut loose) also takes the voxels beside those: the generated ground differs
+// by up to a voxel between grids, and what its voxels alone would miss stays as crumbs in the air.
 // False when nothing of it is within the new chart's reach.
-bool planet_remap_mask(const EditOp &op, const PlanetFace &from, const PlanetFace &to, EditOp &out);
+bool planet_remap_piece(const EditOp &op, const PlanetFace &from, const PlanetFace &to, EditOp &out);
 
 // A body's pose and velocities (m, m/s, rad/s in the grid's metres) taken to the other grid: the same
 // place, turned by the grids' headings there. False past its reach.

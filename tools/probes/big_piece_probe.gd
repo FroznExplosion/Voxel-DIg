@@ -149,13 +149,19 @@ func _table(what: String, size: Vector3i) -> void:
 	var around := [lo - Vector3i(60, 60, 60), hi + Vector3i(60, 20, 60)]
 	var piece := rings.debug_count_solid(lo, hi)
 	var before := rings.debug_count_solid(around[0], around[1])
-	var words := ceili((hi.x - lo.x) / 64.0) * (hi.y - lo.y) * (hi.z - lo.z)
 	var fits: bool = piece <= int(lim.max_voxels) and maxi(size.x, maxi(size.y, size.z)) < int(lim.max_extent)
-	await _until(func(): return _quiet() and (not fits or not phys.get_bodies().is_empty()), 60000)
+	# The body as it comes loose: on a busy machine it can land and be written back before the look for big pieces is over.
+	var b: Array = []
+	if fits:
+		await _until(func(): return not phys.get_bodies().is_empty(), 60000)
+		b = phys.get_bodies()
+	else:
+		await _until(_quiet, 60000)
 	var st: Dictionary = rings.get_island_stats()
-	note("%s: %.2f M voxels, box %s, about %d mask words; fill %.1f ms + fetch %.1f ms (worker), the look for big pieces %.1f + %.1f ms, %d sectors (worker)" % [
-			what, piece / 1e6, hi - lo, words, st.fill_ms - st.fetch_ms, st.fetch_ms, st.look_ms_last - st.look_fetch_ms_last, st.look_fetch_ms_last, st.look_sectors_last])
+	note("%s: %.2f M voxels, box %s; fill %.1f ms + fetch %.1f ms (worker), the look for big pieces %.1f + %.1f ms, %d sectors (worker)" % [
+			what, piece / 1e6, hi - lo, st.fill_ms - st.fetch_ms, st.fetch_ms, st.look_ms_last - st.look_fetch_ms_last, st.look_fetch_ms_last, st.look_sectors_last])
 	if not fits:
+		_cost(what, lo, hi, piece, int(lim.log_room))
 		check("%s: too big, and it says so" % what, int(st.refused_size) == 1 and int(st.refused_size_voxels_max) == piece and phys.get_bodies().is_empty(),
 				"%d refused, the largest %d voxels (it has %d)" % [st.refused_size, st.refused_size_voxels_max, piece])
 		# Dug at again: the same piece, not another.
@@ -167,7 +173,6 @@ func _table(what: String, size: Vector3i) -> void:
 				"%d refused, %d voxels gone" % [st.refused_size, before - rings.debug_count_solid(around[0], around[1])])
 		note("%s: worst main-thread update %.2f ms" % [what, worst_update])
 		return
-	var b: Array = phys.get_bodies()
 	check("%s: it comes loose as one body of its voxels" % what, b.size() == 1 and int(b[0].voxels) == piece, "%d bodies, %s of %d voxels" % [
 			b.size(), b[0].voxels if b.size() > 0 else 0, piece])
 	if b.is_empty():
@@ -191,12 +196,27 @@ func _table(what: String, size: Vector3i) -> void:
 	_no_trouble(what)
 
 
+## One op takes it out and one writes it back, whole, and the log has room for both, square or at a slant.
+func _cost(what: String, lo: Vector3i, hi: Vector3i, piece: int, room: int) -> void:
+	var most := 0
+	var off := 0
+	var ops := 0
+	for deg in [0.0, 45.0, 80.0]:
+		var c: Dictionary = phys.debug_piece_cost(lo, hi, Vector3(1.0, 0.3, 0.2), deg)
+		note("%s at %d degrees: out %d uints in %.1f ms, back %d uints in %.1f ms (%d of %d voxels)" % [
+				what, deg, c.carve_uints, c.carve_ms, c.settle_uints, c.settle_ms, c.settle_voxels, c.voxels])
+		most = maxi(most, int(c.carve_uints) + int(c.settle_uints))
+		off = maxi(off, absi(int(c.settle_voxels) - piece) - (0 if deg == 0.0 else piece / 50))
+		ops = maxi(ops, int(c.ops))
+	check("%s: one op each way, every voxel in it, and room for them" % what, ops == 1 and off <= 0 and most <= room, "%.1f MB of %.1f" % [most * 4 / 1e6, room * 4 / 1e6])
+
+
 ## Nothing refused, nothing lost.
 func _no_trouble(what: String) -> void:
 	var st: Dictionary = rings.get_island_stats()
 	var bs: Dictionary = phys.get_body_stats()
-	check("%s: nothing refused or lost" % what, int(st.refused_size) + int(st.refused_count) + int(st.refused_mask) + int(bs.refused_write) + int(bs.lost_total) == 0,
-			"size %d, count %d, mask %d, write %d, lost %d" % [st.refused_size, st.refused_count, st.refused_mask, bs.refused_write, bs.lost_total])
+	check("%s: nothing refused or lost" % what, int(st.refused_size) + int(st.refused_count) + int(st.refused_room) + int(bs.refused_write) + int(bs.lost_total) == 0,
+			"size %d, count %d, room %d, write %d, lost %d" % [st.refused_size, st.refused_count, st.refused_room, bs.refused_write, bs.lost_total])
 
 
 ## A pillar of `value` standing on the ground at (x, z), `n` voxels wide and `h` high. Returns its foot.
@@ -215,36 +235,36 @@ func _room() -> void:
 	var a := _pillar(spot.x - 4.0, spot.y, 20, 90, rock)
 	var b := _pillar(spot.x + 4.0, spot.y, 20, 90, rock)
 	await _until(_quiet, 20000)
-	# Room for one of them: 20 x 60 rows of one word (above the cut at 30).
-	rings.set_mask_room(20 * 60 + 100)
 	_vbox(a + Vector3i(-12, 26, -12), a + Vector3i(12, 30, 12), 0, 0)
 	await _until(func(): return _quiet() and phys.get_bodies().size() == 1, 20000)
 	check("room: the first piece falls", phys.get_bodies().size() == 1, "%d bodies" % phys.get_bodies().size())
+	# Room for one of them: the other is as big, give or take a brick's layer (it stands on other ground).
+	rings.set_log_room(int(rings.get_island_stats().piece_uints) * 3 / 2)
 	var done0 := int(rings.get_compaction_stats().done)
 	_vbox(b + Vector3i(-12, 26, -12), b + Vector3i(12, 30, 12), 0, 0)
-	var said := await _until(func(): return int(rings.get_island_stats().refused_mask) == 1, 20000)
-	check("room: the second has no room, and it says so", said, str(rings.get_island_stats().refused_mask))
+	var said := await _until(func(): return int(rings.get_island_stats().refused_room) == 1, 20000)
+	check("room: the second has no room, and it says so", said, str(rings.get_island_stats().refused_room))
 	var fell := await _until(func(): return phys.get_bodies().size() == 2, 30000)
 	await _until(_quiet, 20000)
 	var st: Dictionary = rings.get_island_stats()
 	check("room: it is kept, the log is compacted for it, and it falls by itself", fell and int(rings.get_compaction_stats().done) > done0 and
-			int(st.refused_mask_waiting) == 0, "%d bodies, %d compactions, %d waiting" % [phys.get_bodies().size(), int(rings.get_compaction_stats().done) - done0, st.refused_mask_waiting])
+			int(st.refused_room_waiting) == 0, "%d bodies, %d compactions, %d waiting" % [phys.get_bodies().size(), int(rings.get_compaction_stats().done) - done0, st.refused_room_waiting])
 	var n := 0
 	for p in phys.get_bodies():
 		n += int(p.voxels)
-	check("room: refused once, both pieces whole", int(st.refused_mask) == 1 and int(st.refused_mask_never) == 0 and n == 2 * 20 * 20 * 60, "%d voxels in the bodies" % n)
+	check("room: refused once, both pieces whole", int(st.refused_room) == 1 and int(st.refused_room_never) == 0 and n == 2 * 20 * 20 * 60, "%d voxels in the bodies" % n)
 	# Bigger than all the room there is: it never fits. It hangs and is counted, without a compaction a frame.
-	rings.set_mask_room(100)
+	rings.set_log_room(100)
 	var c := _pillar(spot.x, spot.y - 4.0, 20, 90, rock)
 	await _until(_quiet, 20000)
 	done0 = int(rings.get_compaction_stats().done)
 	_vbox(c + Vector3i(-12, 26, -12), c + Vector3i(12, 30, 12), 0, 0)
-	await _until(func(): return int(rings.get_island_stats().refused_mask_never) == 1, 20000)
+	await _until(func(): return int(rings.get_island_stats().refused_room_never) == 1, 20000)
 	for i in 120:
 		await _frame()
 	st = rings.get_island_stats()
-	check("room: one that can never fit is counted and asks for nothing", int(st.refused_mask_never) == 1 and int(st.refused_mask_waiting) == 0 and
-			int(rings.get_compaction_stats().done) == done0, "%d never, %d waiting, %d compactions" % [st.refused_mask_never, st.refused_mask_waiting, int(rings.get_compaction_stats().done) - done0])
+	check("room: one that can never fit is counted and asks for nothing", int(st.refused_room_never) == 1 and int(st.refused_room_waiting) == 0 and
+			int(rings.get_compaction_stats().done) == done0, "%d never, %d waiting, %d compactions" % [st.refused_room_never, st.refused_room_waiting, int(rings.get_compaction_stats().done) - done0])
 
 
 func _cap() -> void:
@@ -257,7 +277,7 @@ func _cap() -> void:
 	# A slab first; it settles on its stump and the log takes nothing more: it cannot be written.
 	_vbox(wide + Vector3i(-22, 20, -22), wide + Vector3i(22, 22, 22), 0, 0)
 	await _until(func(): return phys.get_bodies().size() == 1, 20000)
-	rings.set_mask_room(0)
+	rings.set_log_room(0)
 	var said := await _until(func(): return int(phys.get_body_stats().refused_write_waiting) == 1, 20000)
 	check("cap: a body the log has no room for waits, and it says so", said and phys.get_bodies().size() == 1, "%d waiting" % phys.get_body_stats().refused_write_waiting)
 	# A second piece over it, and room for one body only: the first is put out.
@@ -270,16 +290,16 @@ func _cap() -> void:
 	var before := rings.debug_count_solid(region[0], region[1])
 	for p in phys.get_bodies():
 		before += int(p.voxels)
-	# Room for this cut alone (12 x 20 rows of one word; the slab takes 18 x 40): in an empty log, or the slab
-	# would have a compaction made for it.
+	# Room for this cut alone (12 bricks of 134 uints at most; the slab takes over 1,900): in an empty log, or the
+	# slab would have a compaction made for it.
 	var done0 := int(rings.get_compaction_stats().done)
 	rings.compact_now()
 	await _until(func(): return int(rings.get_compaction_stats().done) > done0 and _quiet(), 20000)
-	rings.set_mask_room(12 * 20)
+	rings.set_log_room(1700)
 	_vbox(wide + Vector3i(6, 60, -6), wide + Vector3i(10, 80, 6), 0, 0)  # the arm, beside the block (4 x 6 x 6 voxels)
 	before -= 4 * 6 * 6
 	await _until(func(): return int(phys.get_body_stats().added_total) >= 2, 20000)
-	rings.set_mask_room(0)
+	rings.set_log_room(0)
 	for i in 600:
 		await _frame()
 	var bodies: Array = phys.get_bodies()
@@ -291,7 +311,7 @@ func _cap() -> void:
 	check("cap: over the cap it stays, nothing lost", bodies.size() >= 2 and int(bs.lost_total) == 0 and int(bs.evicted_total) == 0,
 			"%d bodies (%d live), %d lost, %d waiting" % [bodies.size(), bs.live, bs.lost_total, bs.refused_write_waiting])
 	check("cap: put out of the cap it is still solid: the second rests on it", y.size() >= 2 and y[-1] >= 36, "their lowest corners %s voxels over the ground (the slab is 18 high on a stump of 20)" % [y])
-	rings.set_mask_room(1 << 30)
+	rings.set_log_room(1 << 30)
 	var home := await _until(func(): return phys.get_bodies().is_empty() and _quiet(), 30000)
 	bs = phys.get_body_stats()
 	var after := rings.debug_count_solid(region[0], region[1])

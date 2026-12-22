@@ -505,7 +505,7 @@ int RingSet::apply_edits_in_place(Ring &r, const IVec3s &sector, const EditList 
 double RingSet::add_edit(const EditOp &op, double budget_ms) {
 	const auto t0 = std::chrono::steady_clock::now();
 	edits_.append(op);
-	if (journal_on_ && op.shape == EditShape::Mask) {
+	if (journal_on_ && op.is_piece()) {
 		journal_.push_back(op);
 	}
 	const uint32_t index = uint32_t(edits_.size() - 1);
@@ -534,6 +534,9 @@ double RingSet::add_edit(const EditOp &op, double budget_ms) {
 		for (int32_t z = slo[2]; z < shi[2]; ++z) {
 			for (int32_t y = slo[1]; y < shi[1]; ++y) {
 				for (int32_t x = slo[0]; x < shi[0]; ++x) {
+					if (op.delta && !op.delta->touches_sector(r.level, x, y, z)) {
+						continue;
+					}
 					if (gpu) {
 						// GPU rings regenerate the sectors it touches, with every op so far (EditPlan
 						// step 2). A sector of a slab still queued gets it anyway: its op list is made
@@ -770,60 +773,6 @@ RingSet::Stats RingSet::stats() const {
 
 namespace vox {
 
-double RingSet::detach_islands(const EditOp &op, std::vector<Detached> &out, const IslandLimits &limits) {
-	const auto t0 = std::chrono::steady_clock::now();
-	last_islands_ = IslandResult();
-	if (rings_.empty() || !rings_[0]->started) {
-		return 0.0;
-	}
-	const World &w = *rings_[0]->world;
-	int32_t lo[3], hi[3];
-	op.bounds(lo, hi);
-	for (int k = 0; k < 3; ++k) {
-		lo[k] -= 1;
-		hi[k] += 1;
-	}
-	const OccupancyFetch fetch = [this](const IVec3s &s, SectorOccupancy &o) { return sector_occupancy(0, s, o); };
-	IslandResult res = find_islands(fetch, lo, hi, limits);
-	for (Island &is : res.islands) {
-		if (edits_.mask_words() + is.bits.size() > mask_room_) {
-			refused_.mask_total++;  // the GPU's mask buffer is full: the piece stays in the world
-			continue;
-		}
-		Detached d;
-		d.values.reserve(is.voxels);
-		const int32_t ny = is.hi[1] - is.lo[1];
-		for (int32_t z = is.lo[2]; z < is.hi[2]; ++z) {
-			for (int32_t y = is.lo[1]; y < is.hi[1]; ++y) {
-				const size_t row = size_t(z - is.lo[2]) * size_t(ny) + size_t(y - is.lo[1]);
-				for (uint32_t k = 0; k < is.words_per_row; ++k) {
-					uint64_t m = is.bits[row * is.words_per_row + k];
-					while (m) {
-						const int b = std::countr_zero(m);
-						m &= m - 1;
-						const int32_t x = is.lo[0] + int32_t(k * 64) + b;
-						d.values.push_back(w.get(x & 1023, y & 1023, z & 1023));
-					}
-				}
-			}
-		}
-		EditOp m;
-		m.shape = EditShape::Mask;
-		m.mode = EditMode::Carve;
-		for (int k = 0; k < 3; ++k) {
-			m.a[k] = is.lo[k];
-			m.b[k] = is.hi[k];
-		}
-		m.mask = std::make_shared<EditMask>(is.bits);  // the same row layout
-		d.shape = std::move(is);
-		add_edit(m);
-		out.push_back(std::move(d));
-	}
-	res.islands.clear();
-	last_islands_ = std::move(res);
-	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-}
-
 bool RingSet::op_in_ring0(const EditOp &op) const {
 	if (rings_.empty() || !rings_[0]->started) {
 		return false;
@@ -916,6 +865,7 @@ void RingSet::start_detect(const EditOp &op, const IslandLimits &limits, bool ag
 					}
 				}
 			}
+			d->carves.push_back(bits_op(is.lo, is.hi, is.bits.data(), EditMode::Carve, 0));
 			det.shape = std::move(is);
 			d->found.push_back(std::move(det));
 		}
@@ -1001,7 +951,7 @@ void RingSet::count_looked() {
 RingSet::Refused RingSet::refused() const {
 	Refused r = refused_;
 	for (const NoRoom &n : no_room_) {
-		r.mask_waiting += int(n.pieces.size());
+		r.room_waiting += int(n.pieces.size());
 	}
 	std::lock_guard<std::mutex> lock(results_mutex_);
 	r.look_ms_last = look_last_.ms;
@@ -1011,9 +961,9 @@ RingSet::Refused RingSet::refused() const {
 	return r;
 }
 
-void RingSet::ask_for_room(uint64_t words) {
+void RingSet::ask_for_room(uint64_t uints) {
 	// Not when it would not fit an empty log, nor once the log was too much for one Delta.
-	room_asked_ = room_asked_ || (words <= mask_room_ && compactions_failed_ == 0);
+	room_asked_ = room_asked_ || (uints <= log_room_ && compactions_failed_ == 0);
 }
 
 bool RingSet::journal_only(const EditOp &op) {
@@ -1027,12 +977,12 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 	count_looked();
 	// Room again (a compaction landed) for pieces refused before: their cuts are looked at once more.
 	for (size_t i = 0; i < no_room_.size();) {
-		if (edits_.mask_words() + no_room_[i].words <= mask_room_) {
+		if (edits_.piece_uints() + no_room_[i].uints <= log_room_) {
 			const NoRoom n = std::move(no_room_[i]);
 			no_room_.erase(no_room_.begin() + std::ptrdiff_t(i));
 			start_detect(n.op, n.limits, true);
 		} else {
-			ask_for_room(no_room_[i].words);
+			ask_for_room(no_room_[i].uints);
 			++i;
 		}
 	}
@@ -1063,10 +1013,11 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 		}
 		refused_.count_total += d->result.cut_short && !d->again ? 1 : 0;
 		NoRoom none;
-		for (Detached &det : d->found) {
-			const uint64_t words = det.shape.bits.size();
-			if (edits_.mask_words() + words > mask_room_) {
-				// The GPU's mask buffer is full: the piece stays in the world, to be looked for again.
+		for (size_t k = 0; k < d->found.size(); ++k) {
+			Detached &det = d->found[k];
+			const uint64_t uints = d->carves[k].piece_uints();
+			if (edits_.piece_uints() + uints > log_room_) {
+				// The GPU's room for pieces is full: the piece stays in the world, to be looked for again.
 				PieceBox b;
 				std::copy(det.shape.lo, det.shape.lo + 3, b.lo);
 				std::copy(det.shape.hi, det.shape.hi + 3, b.hi);
@@ -1075,30 +1026,22 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 				for (const NoRoom &n : no_room_) {
 					known = known || std::any_of(n.pieces.begin(), n.pieces.end(), [&b](const PieceBox &p) { return boxes_meet(p, b); });
 				}
-				refused_.mask_total += known ? 0 : 1;
-				if (words > mask_room_) {
-					refused_.mask_never_total += known ? 0 : 1;
+				refused_.room_total += known ? 0 : 1;
+				if (uints > log_room_) {
+					refused_.room_never_total += known ? 0 : 1;
 					continue;
 				}
-				none.words = none.pieces.empty() ? words : std::min(none.words, words);
+				none.uints = none.pieces.empty() ? uints : std::min(none.uints, uints);
 				none.pieces.push_back(b);
 				continue;
 			}
-			EditOp m;
-			m.shape = EditShape::Mask;
-			m.mode = EditMode::Carve;
-			for (int k = 0; k < 3; ++k) {
-				m.a[k] = det.shape.lo[k];
-				m.b[k] = det.shape.hi[k];
-			}
-			m.mask = std::make_shared<EditMask>(det.shape.bits);
-			add_edit(m, 0.0);  // applied within the per-frame edit budget (B8: little main-thread time)
+			add_edit(d->carves[k], 0.0);  // applied within the per-frame edit budget (B8: little main-thread time)
 			out.push_back(std::move(det));
 		}
 		if (!none.pieces.empty()) {
 			none.op = d->op;
 			none.limits = d->limits;
-			ask_for_room(none.words);
+			ask_for_room(none.uints);
 			no_room_.push_back(std::move(none));
 		}
 	}
@@ -1111,7 +1054,7 @@ struct RingSet::Compaction {
 
 bool RingSet::start_compaction(size_t max_uints) {
 	const size_t n = edits_.size();
-	if (compacting_.load() || n <= edits_.base() + 1) {
+	if (compacting_.load() || !edits_.can_compact()) {
 		return false;
 	}
 	compacting_ = true;

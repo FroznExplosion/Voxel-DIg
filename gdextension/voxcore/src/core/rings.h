@@ -162,7 +162,7 @@ public:
 	// is spread over frames). Ring 0 sectors it changes are reported to the collision like
 	// regenerated ones; sectors generated later apply it while they are built. Returns the ms spent.
 	double add_edit(const EditOp &op, double budget_ms = 2.0);
-	// Mask ops added since the last take (pieces cut loose, bodies written back), while on: the planet
+	// Pieces' ops added since the last take (pieces cut loose, bodies written back), while on: the planet
 	// plays them into the next area's rings (Docs/PlanetPlan.md section 17).
 	void set_mask_journal(bool on) { journal_on_ = on; }
 	void take_mask_journal(std::vector<EditOp> &out) { out.swap(journal_); journal_.clear(); }
@@ -185,21 +185,18 @@ public:
 	// Ring 0's voxel (level 0): 1 solid, 0 open, -1 outside ring 0's render window. Main thread.
 	int ring0_solid(const int32_t v[3]) const;
 
-	// Islands (Docs/IslandPlan.md): after an op that may cut terrain loose (a carve), find the pieces of
-	// ring 0 near it that no longer reach the ground, read their values, and remove them from the world
-	// with a Mask carve op each (every ring, CPU and GPU). Main thread. Appends the pieces to `out`
-	// (values in the order of their set bits: z, then y, then x). Returns the main-thread ms.
+	// Islands (Docs/IslandPlan.md): a piece an op cut loose (it no longer reaches the ground), its values in
+	// the order of its set bits: z, then y, then x.
 	struct Detached {
 		Island shape;
 		std::vector<Value> values;
 	};
-	double detach_islands(const EditOp &op, std::vector<Detached> &out, const IslandLimits &limits = IslandLimits());
 	// Does ring 0 hold the op's region (its bounds and one sector around, in the render window)?
 	bool op_in_ring0(const EditOp &op) const;
-	// Islands of an op past ring 0 (Docs/BackendPlan.md B3): found on a worker from the generator and
+	// Look for the islands of an op that may cut terrain loose (a carve), on a worker, from the generator and
 	// the log (core/far_terrain), as FarSectors wakes sectors for collision. Main thread.
 	void detach_islands_far(const EditOp &op, const IslandLimits &limits = IslandLimits());
-	// Finished far detections: each piece leaves the world (a Mask carve op) and is appended to `out`.
+	// Finished far detections: each piece leaves the world (one carve op, every ring) and is appended to `out`.
 	// A detection whose pieces a later op touches is run again. Main thread.
 	void take_far_islands(std::vector<Detached> &out);
 	int far_islands_pending() const { return far_pending_.load(); }
@@ -210,9 +207,9 @@ public:
 		uint64_t size_total = 0;        // over IslandLimits (voxels or extent): they hang
 		uint32_t size_voxels_max = 0;   // the biggest of them
 		uint64_t count_total = 0;       // cuts that left more than max_islands pieces: the rest hang
-		uint64_t mask_total = 0;        // no mask room when they were found
-		uint64_t mask_never_total = 0;  // ... of them, those bigger than all the room: they hang
-		int mask_waiting = 0;           // kept: looked for again once there is room
+		uint64_t room_total = 0;        // no room in the log when they were found
+		uint64_t room_never_total = 0;  // ... of them, those bigger than all the room: they hang
+		int room_waiting = 0;           // kept: looked for again once there is room
 		double look_ms_last = 0;        // worker ms of the last look for pieces over the limits
 		double look_fetch_ms_last = 0;  // ... of it, reading sectors
 		uint32_t look_sectors_last = 0;
@@ -220,13 +217,14 @@ public:
 	};
 	Refused refused() const;
 	int looks_pending() const { return looks_pending_; }  // running, or found and not counted yet
-	// uint64 words of Mask ops the log may hold (the GPU's room by default; probes make it smaller).
-	uint64_t mask_room() const { return mask_room_; }
-	void set_mask_room(uint64_t words) { mask_room_ = std::min<uint64_t>(words, GEN_MASK_UINTS / 2); }
-	// Something of `words` words was refused for lack of mask room: a compaction would make some.
-	void ask_for_room(uint64_t words);
+	// uints of pieces' ops the log may hold (EditLog::piece_uints; the GPU's room by default; probes make it
+	// smaller).
+	uint64_t log_room() const { return log_room_; }
+	void set_log_room(uint64_t uints) { log_room_ = std::min<uint64_t>(uints, GEN_PIECE_UINTS); }
+	// Something of `uints` was refused for lack of room: a compaction would make some.
+	void ask_for_room(uint64_t uints);
 	bool wants_compaction() const { return room_asked_; }
-	// A Mask op the log had no room for, into the journal alone (these rings are being left). False when it is off.
+	// A piece's op the log had no room for, into the journal alone (these rings are being left). False when it is off.
 	bool journal_only(const EditOp &op);
 	// Where a detection worker may read a sector instead of generating it (the simulation region,
 	// B8): true and `out` when it has the sector as of the first `ops_needed` ops. Any thread.
@@ -336,6 +334,7 @@ private:
 		IslandLimits limits;
 		size_t ops_seen = 0;  // the log's size the detection read
 		std::vector<Detached> found;
+		std::vector<EditOp> carves;  // ... and the op that takes each out of the world
 		IslandResult result;
 		bool again = false;  // looked for before and refused: not counted again
 		std::shared_ptr<DetectSource> look;  // something counted as ground: to be looked at (start_look)
@@ -345,11 +344,11 @@ private:
 		int32_t lo[3], hi[3];
 		uint32_t voxels = 0;
 	};
-	// Pieces refused for lack of mask room: their cut is looked at again when the smallest fits.
+	// Pieces refused for lack of room in the log: their cut is looked at again when the smallest fits.
 	struct NoRoom {
 		EditOp op;
 		IslandLimits limits;
-		uint64_t words = 0;  // the smallest's
+		uint64_t uints = 0;  // the smallest's
 		std::vector<PieceBox> pieces;
 	};
 	std::vector<NoRoom> no_room_;
@@ -361,7 +360,7 @@ private:
 	uint64_t looks_counted_ = 0;        // ... whose finds are counted (main thread)
 	int looks_pending_ = 0;             // main thread
 	Refused refused_;
-	uint64_t mask_room_ = GEN_MASK_UINTS / 2;
+	uint64_t log_room_ = GEN_PIECE_UINTS;
 	bool room_asked_ = false;
 	void start_detect(const EditOp &op, const IslandLimits &limits, bool again);
 	void start_look(const EditOp &op, const IslandLimits &limits, std::shared_ptr<DetectSource> source);

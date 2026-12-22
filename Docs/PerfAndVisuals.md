@@ -67,7 +67,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 
 | # | Feature | What it buys | Phase | Tier | Source |
 |---|---|---|---|---|---|
-| S1 | **Debris leaves the world** and re-enters only at rest | Video: 15× faster than rewriting the world | P3a, **Built** 2026-12-11: pieces leave as Mask carve ops, become bodies, and are written back as Fill Mask ops after 30 frames asleep (Status.md) | All | The video |
+| S1 | **Debris leaves the world** and re-enters only at rest | Video: 15× faster than rewriting the world | P3a, **Built** 2026-12-11: pieces leave as one carve op each, become bodies, and are written back as one op with all their values after 30 frames asleep (Status.md) | All | The video |
 | S2 | **GPU-predicted crowd flight**: landing spot and time computed once, the GPU animates | Video: 2 → 80 fps with 4 M voxels airborne. Brickcity crumbs: worst tick 141.7 → 4–71 ms | P3a | All | The video; brickcity GpuOffload.md 2.1 |
 | S3 | **Islands by bounded flood fill**, brick level first, early exit at an anchor | Collapse detection in ms | P3a, **Built** 2026-12-10: bit-parallel rows, 0.2-1.1 ms of fill (`core/islands`); pieces over the limits are counted (`big_piece_probe`) | All | [Voxel continuity](https://legalian.github.io/voxel/2018/03/19/voxel-continuity-algorithm.html) |
 | S4 | **Box-compound bodies built on workers** (greedy box decomposition) | No main-thread spikes when parts split off | P3a, **Built** 2026-12-11: 64^3 tiles, 0.06 ms for a 99k-voxel tower (`core/bodies`) | All | Brickcity |
