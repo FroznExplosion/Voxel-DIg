@@ -37,7 +37,7 @@ public:
 	// The save at `path`, or the one before it when that is gone or broken (get_stats `previous`). Files
 	// found broken are renamed to .bad, so that no later save replaces them. NEWER, OTHER_PLANET: left alone.
 	int read(const String &path, int seed);
-	// Every edit into `edits` (new, its areas added), the spheres onto `planet`'s map too.
+	// Every edit into `edits` (new, its areas added), and onto `planet`'s map.
 	void give_edits(const Ref<VoxelPlanetEdits> &edits, const Ref<VoxelPlanet> &planet);
 	// Laid on its grid by its worker. False: it is ticking.
 	bool give_water(const Ref<VoxelWater> &water);

@@ -2,7 +2,9 @@
 // over the six faces baked once and traced by the renderer's planet pass (shaders/voxel_planet.glsl).
 #pragma once
 
+#include "core/edit_ops.h"
 #include "core/terrain_gen.h"
+#include "godot/voxel_rings.h"
 
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/vector3.hpp>
@@ -38,6 +40,10 @@ public:
 	// crosses the ball take the top of the ground after every edit so far; so do their tiles' maxima.
 	// Main thread. Returns how many texels changed. Edits are kept until create().
 	int edit_sphere(Vector3 centre, float radius, int mode);
+	// Pieces cut loose and pieces set down, the same way: under a texel's middle, the voxels of the piece's
+	// own column.
+	int edit_pieces(const Ref<VoxelMaskEdits> &e);
+	int edit_piece(const vox::EditOp &op, const float chart[4]);  // C++
 	int get_edited_texels() const { return int(columns_.size()); }
 	// The map's height (level-0 voxels) at the texel under a direction, and as stored: face f's texel
 	// (i, j) and tile (ti, tj)'s maximum.
@@ -88,6 +94,12 @@ private:
 	// Edited texels' ground: solid runs (bottom, top) in level-0 voxels, ascending.
 	std::unordered_map<uint32_t, std::vector<std::pair<float, float>>> columns_;
 
+	struct TileBox {  // tiles of a face with a changed texel
+		int lo[2] = { INT32_MAX, INT32_MAX }, hi[2] = { -1, -1 };
+	};
+	// Cut the stretches (y, voxels) out of a texel's column, or fill them in. Has its height changed?
+	bool edit_texel(int f, int i, int j, const double d[3], const std::vector<std::pair<float, float>> &stretches, bool fill, TileBox &tiles);
+	void refresh_tiles(int f, const TileBox &tiles);
 	static constexpr int32_t H_MAX = 16383;
 	static uint16_t encode(int32_t y, bool land) { return uint16_t((uint32_t(y) & 0x7FFFu) | (land ? 0x8000u : 0u)); }
 	uint16_t raw16(size_t k) const { return uint16_t(map_[k >> 1] >> (16 * (k & 1))); }

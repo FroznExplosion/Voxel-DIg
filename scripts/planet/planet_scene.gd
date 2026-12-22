@@ -245,6 +245,7 @@ func _sync_masks() -> void:
 	if e == null:
 		return
 	edits.add_masks(e)
+	planet.edit_pieces(e)  # the map drawn past the rings
 	saver.changed()
 	if pending != null:
 		pending.play_mask_edits(e)

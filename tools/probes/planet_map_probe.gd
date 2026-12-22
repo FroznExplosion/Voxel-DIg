@@ -6,7 +6,9 @@ extends SceneTree
 ##     there (VoxelRings.raycast straight down), but for rounding and the balls' rims.
 ##  2. Texels away from them are as baked; every tile's maximum is its texels'.
 ##  3. A shaft dug by many small digs shows (no skin left over it).
-##  4. What an edit costs.
+##  4. Pieces cut loose and set down (made on this grid and on another area's), at the same three places: the
+##     same comparison; a slab put on the ground and cut out again leaves the map as it was.
+##  5. What an edit costs.
 ##     godot --headless --path . --script res://tools/probes/planet_map_probe.gd
 
 const SEED := 7
@@ -24,6 +26,74 @@ func check(what: String, ok: bool, detail: String) -> void:
 	if not ok:
 		_bad += 1
 	print("[planet_map] %2d %s  %s  (%s)" % [_n, "ok  " if ok else "FAIL", what, detail])
+
+
+## [face, i, j, the direction of its middle] of the map's texels within `n` of the one under `c`, on every face.
+func _texels(planet: VoxelPlanet, c: Vector3, n: int) -> Array:
+	var out := []
+	for f in 6:
+		var gc := planet.to_grid(f, c * 2000.0)
+		if is_nan(gc.x):
+			continue
+		var ci := floori((gc.x / 32768.0 * 0.5 + 0.5) * S)
+		var cj := floori((gc.z / 32768.0 * 0.5 + 0.5) * S)
+		for j in range(maxi(0, cj - n), mini(S, cj + n + 1)):
+			for i in range(maxi(0, ci - n), mini(S, ci + n + 1)):
+				out.append([f, i, j, planet.to_world(f, Vector3(((i + 0.5) / S * 2.0 - 1.0) * 32768.0, 3600.0, ((j + 0.5) / S * 2.0 - 1.0) * 32768.0)).normalized()])
+	return out
+
+
+func _pieces(planet: VoxelPlanet, baked: VoxelPlanet, rng: RandomNumberGenerator) -> void:
+	var changed := 0
+	var off := 0
+	var worst := 0.0
+	var faces := {}
+	var ms := 0.0
+	var count := 0
+	# (Beside the balls' places.)
+	for spot: Vector3 in [Vector3(-0.3, 1.0, 0.2), Vector3(1.0, 1.0, -0.31), Vector3(1.0, -1.0, 1.0)]:
+		var c := spot.normalized()
+		var side := c.cross(Vector3(0.3, 0.5, -0.8)).normalized()
+		var own := planet.chart_centred(c, side)
+		var other := planet.chart_centred(c.rotated(side, 0.12), side.rotated(c, 0.7))
+		var rings := VoxelRings.new()
+		rings.set_planet_chart(own)
+		rings.create(1, SEED, 0)
+		for k in 24:
+			var d := c.rotated(side, rng.randf_range(-0.02, 0.02)).rotated(c.cross(side), rng.randf_range(-0.02, 0.02))
+			var chart := own if k % 3 != 0 else other
+			var g: Vector3 = planet.chart_to_grid(chart, d * (planet.surface_radius(d) + rng.randf_range(-3.0, 3.0)))
+			var e := VoxelMaskEdits.debug_box(chart, Vector3i(g), Vector3i(rng.randi_range(40, 300), rng.randi_range(20, 120), rng.randi_range(40, 300)), k % 2, 900)
+			rings.play_mask_edits(e)
+			var t0 := Time.get_ticks_usec()
+			planet.edit_pieces(e)
+			ms += (Time.get_ticks_usec() - t0) / 1000.0
+			count += 1
+		for t in _texels(planet, c, 30):
+			var y: int = planet.map_texel(t[0], t[1], t[2])
+			if y == baked.map_texel(t[0], t[1], t[2]):
+				continue
+			changed += 1
+			faces[t[0]] = true
+			var h: Dictionary = rings.raycast(t[3] * 2350.0, -t[3], 700.0)
+			var apart := absf(((h.position as Vector3).length() + 0.025 - 1820.0) / 0.05 - y) * 0.05
+			worst = maxf(worst, apart)
+			off += 1 if apart > 0.3 else 0
+	check("pieces cut loose and set down: the map's texels hold the top of the voxels", changed > 100 and faces.size() >= 4 and off <= changed / 50,
+			"%d texels changed on %d faces, %d over 0.3 m off (the pieces' edges, on another area's grid), at most %.1f m; %.3f ms a piece" % [changed, faces.size(), off, worst, ms / count])
+	# A slab on the ground, then out again.
+	var c2 := Vector3(0.2, -0.3, -1.0).normalized()
+	var q := planet.chart_centred(c2, c2.cross(Vector3.UP).normalized())
+	var at := Vector3i(planet.chart_to_grid(q, c2 * (planet.surface_radius(c2) + 2.0)))
+	var lifted := 0
+	var left := 0
+	planet.edit_pieces(VoxelMaskEdits.debug_box(q, at, Vector3i(200, 90, 200), 1, 900))
+	for t in _texels(planet, c2, 8):
+		lifted += 1 if planet.map_texel(t[0], t[1], t[2]) == at.y + 90 else 0
+	planet.edit_pieces(VoxelMaskEdits.debug_box(q, at, Vector3i(200, 90, 200), 0, 0))
+	for t in _texels(planet, c2, 8):
+		left += 1 if absi(planet.map_texel(t[0], t[1], t[2]) - baked.map_texel(t[0], t[1], t[2])) > 20 else 0
+	check("a slab set down shows at its top, and cut loose again it is gone", lifted >= 9 and left == 0, "%d texels at its top, %d still not as baked" % [lifted, left])
 
 
 func _run() -> void:
@@ -110,6 +180,8 @@ func _run() -> void:
 		planet.edit_sphere(t * (top0 - 0.5 * k), 0.8, 0)
 	var deep := top0 - (1820.0 + planet.map_texel(2, 200, 300) * 0.05)
 	check("a shaft of small digs shows", absf(deep - 12.3) < 0.3, "%.2f m deep" % deep)
+
+	_pieces(planet, baked, rng)
 
 	for r in [0.5, 4.0, 20.0]:
 		var t0 := Time.get_ticks_usec()

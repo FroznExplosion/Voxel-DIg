@@ -197,7 +197,9 @@ void VoxelPlanetSave::give_edits(const Ref<VoxelPlanetEdits> &edits, const Ref<V
 		return;
 	}
 	for (vox::PlanetEdit &e : own_) {
-		if (planet.is_valid() && !e.op.is_piece()) {
+		if (planet.is_valid() && e.op.is_piece()) {
+			planet->edit_piece(e.op, e.chart);
+		} else if (planet.is_valid()) {
 			planet->edit_sphere(Vector3(real_t(e.centre[0]), real_t(e.centre[1]), real_t(e.centre[2])), float(e.radius_m), int(e.op.mode));
 		}
 		edits->add_saved(std::move(e));

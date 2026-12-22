@@ -888,9 +888,10 @@ func _site(border: bool) -> Array:
 func _fall() -> void:
 	var cam := scene.camera
 	var site := _site(true)
-	var d: Vector3 = site[0]
-	var east: Vector3 = site[1]
+	var d: Vector3 = _texel_middle(site[0])  # where the far map looks
+	var east := d.cross(Vector3.UP).normalized()
 	var g := scene.planet.surface_radius(d)
+	var map := func(): return 1820.0 + scene.planet.map_height(d) * 0.05 - scene.planet.get_radius()
 	cam.scripted = true
 	cam.look_from(d * (g + 4.0) - east * 11.0, d * (g + 2.5))
 	await _wait_settled()
@@ -901,6 +902,7 @@ func _fall() -> void:
 	await _frames(20)
 	await _shot_here("pillar")
 	var top0 := _voxel_top(d)
+	var map0: float = map.call()
 	scene.edit_sphere(d * (g + 0.9), 0.75, 0, 0)
 	var fell: bool = await _wait(func(): return int(scene.physics.get_body_stats().bodies) > 0, 5000)
 	var c0 := Vector3.ZERO
@@ -920,6 +922,9 @@ func _fall() -> void:
 	var masks := scene.edits.get_mask_count()
 	check("it comes to rest and is voxels again", rested and top1 < top0 - 1.0 and masks >= 2,
 			"the highest voxel on the pillar's line %.2f m lower; %d entries of the pieces' edits kept" % [top0 - top1, masks])
+	var map1: float = map.call()
+	check("the far map has the pillar standing, then no more", absf(map0 - top0) < 0.3 and absf(map1 - top1) < 0.3,
+			"the map %.2f and %.2f m over the sea, the voxels %.2f and %.2f" % [map0, map1, top0, top1])
 	# Rebuilt on the same grid, and on the next area's.
 	var fan0 := _fan(cam.global_position, d * g)
 	scene._build_rings(cam.global_position)
@@ -962,6 +967,15 @@ func _fall() -> void:
 	scene.switch_margin_m = 40.0
 	check("it lies there after the rings are built anew, and in the next area's rings", same < 0.02 and switched and absf(top2 - top1) < 0.25,
 			"%.3f m apart on the same grid; highest voxel %.2f m from where it was on the next area's" % [same, absf(top2 - top1)])
+
+
+## The middle of the far map's texel under `d`.
+func _texel_middle(d: Vector3) -> Vector3:
+	var f := scene.planet.face_of(d)
+	var s := float(scene.planet.get_map_size())
+	var g := scene.planet.to_grid(f, d * 2000.0)
+	var mid := func(v: float) -> float: return ((floorf((v / 32768.0 * 0.5 + 0.5) * s) + 0.5) / s * 2.0 - 1.0) * 32768.0
+	return scene.planet.to_world(f, Vector3(mid.call(g.x), 3600.0, mid.call(g.z))).normalized()
 
 
 ## The centre of the area nearest `d` after the one it is in.
