@@ -280,6 +280,7 @@ BodySet::BodySet(PhysicsWorld &world, int threads) :
 
 BodySet::~BodySet() {
 	pool_.reset();  // workers post into shapes_
+	walker_drop();
 	for (Entry &e : entries_) {
 		remove(e);
 	}
@@ -461,6 +462,177 @@ void BodySet::add_focus(TerrainCollision &tc) const {
 	}
 }
 
+namespace {
+BodySet::Near near_of(uint32_t id, const BodyGrid *grid, const BodyPose &p, const double lo[3], const double hi[3]) {
+	BodySet::Near n;
+	n.id = id;
+	n.grid = grid;
+	const double x = p.rot[0], y = p.rot[1], z = p.rot[2], w = p.rot[3];
+	const double m[9] = { 1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
+		2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
+		2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y) };
+	std::copy(m, m + 9, n.inv);
+	for (int k = 0; k < 3; ++k) {
+		n.pos[k] = p.pos[k];
+		n.lo[k] = lo[k];
+		n.hi[k] = hi[k];
+	}
+	return n;
+}
+} // namespace
+
+bool BodySet::Near::solid(const double m[3]) const {
+	const double d[3] = { m[0] - pos[0], m[1] - pos[1], m[2] - pos[2] };
+	int32_t c[3];
+	for (int k = 0; k < 3; ++k) {
+		const double g = (inv[k * 3] * d[0] + inv[k * 3 + 1] * d[1] + inv[k * 3 + 2] * d[2]) / double(VOXEL_SIZE_M);
+		if (!(g >= 0.0 && g < double(grid->dims[k]))) {
+			return false;
+		}
+		c[k] = int32_t(g);
+	}
+	const size_t row = size_t(c[2]) * size_t(grid->dims[1]) + size_t(c[1]);
+	return (grid->bits[row * grid->words_per_row + uint32_t(c[0] >> 6)] >> (c[0] & 63)) & 1u;
+}
+
+void BodySet::near(const double lo[3], const double hi[3], std::vector<Near> &out) const {
+	for (const Entry &e : entries_) {
+		bool in = e.grid != nullptr;
+		for (int k = 0; k < 3 && in; ++k) {
+			in = e.lo[k] <= hi[k] && e.hi[k] >= lo[k];
+		}
+		if (in) {
+			out.push_back(near_of(e.id, e.grid.get(), e.pose, e.lo, e.hi));
+		}
+	}
+}
+
+bool BodySet::pose_of(uint32_t id, BodyPose &out) const {
+	for (const Entry &e : entries_) {
+		if (e.id == id) {
+			out = e.pose;
+			return true;
+		}
+	}
+	return false;
+}
+
+void BodySet::push(uint32_t id, const double at[3], const double impulse[2], double speed) {
+	for (const Entry &e : entries_) {
+		const double size = std::hypot(impulse[0], impulse[1]);
+		if (e.id != id || e.state != Entry::LIVE || size <= 0.0) {
+			continue;
+		}
+		JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+		const JPH::BodyID body(e.body);
+		const JPH::Vec3 dir(float(impulse[0] / size), 0.f, float(impulse[1] / size));
+		const double mass = double(e.density) * double(e.grid->voxels) * std::pow(double(VOXEL_SIZE_M), 3.0);
+		const double room = (speed - double(bi.GetLinearVelocity(body).Dot(dir))) * mass;
+		if (room > 0.0) {
+			bi.AddImpulse(body, dir * float(std::min(size, room)), JPH::RVec3(JPH::Real(at[0]), JPH::Real(at[1]), JPH::Real(at[2])));
+		}
+		return;
+	}
+}
+
+void BodySet::set_walker(const double centre[3], const double half[3]) {
+	for (int k = 0; k < 3; ++k) {
+		if (walker_.has_body && std::abs(walker_.half[k] - half[k]) > 0.005) {
+			walker_drop();  // the cells' size changed underfoot: a new box
+		}
+	}
+	for (int k = 0; k < 3; ++k) {
+		walker_.centre[k] = centre[k];
+		if (!walker_.has_body) {
+			walker_.half[k] = half[k];
+		}
+	}
+	walker_.on = true;
+	walker_.age = 0.f;
+}
+
+void BodySet::walker_drop() {
+	if (walker_.has_body) {
+		JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+		const JPH::BodyID id(walker_.body);
+		bi.RemoveBody(id);
+		bi.DestroyBody(id);
+		walker_.has_body = false;
+	}
+}
+
+// The walker in the Jolt world: a kinematic box a little inside its own at the sides and the feet (its walk
+// is stopped by the voxels there, not by pushing with a kinematic body's endless force), over it at the top.
+void BodySet::walker_step(float dt) {
+	walker_.age += dt;
+	if (walker_.age > 0.25f) {
+		walker_.on = false;
+	}
+	if (!walker_.on || entries_.empty()) {
+		walker_drop();
+		return;
+	}
+	constexpr double SIDE = 0.01, FEET = 0.05, HEAD = 0.01;
+	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+	const JPH::RVec3 want(JPH::Real(walker_.centre[0]), JPH::Real(walker_.centre[1] + 0.5 * (FEET + HEAD)), JPH::Real(walker_.centre[2]));
+	if (!walker_.has_body) {
+		const JPH::Vec3 half(float(walker_.half[0] - SIDE), float(walker_.half[1] - 0.5 * (FEET - HEAD)), float(walker_.half[2] - SIDE));
+		JPH::BodyCreationSettings bcs(new JPH::BoxShape(half, BODY_CONVEX_RADIUS), want, JPH::Quat::sIdentity(), JPH::EMotionType::Kinematic, Layers::MOVING);
+		bcs.mFriction = 0.1f;  // what lands on its head slides off
+		const JPH::BodyID id = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);
+		if (!id.IsInvalid()) {
+			walker_.body = id.GetIndexAndSequenceNumber();
+			walker_.has_body = true;
+		}
+		return;
+	}
+	const JPH::BodyID id(walker_.body);
+	const JPH::Vec3 d(want - bi.GetPosition(id));
+	if (d.LengthSq() > 1.0f) {
+		bi.SetPositionAndRotation(id, want, JPH::Quat::sIdentity(), JPH::EActivation::Activate);
+		bi.SetLinearVelocity(id, JPH::Vec3::sZero());
+	} else {
+		// It walks at 60 steps a second, frames may be shorter: spread over a sixtieth, or it would hit at many
+		// times its speed.
+		bi.SetLinearVelocity(id, d / std::max(dt, 1.0f / 60.0f));
+	}
+}
+
+// Any of its voxels against the walker's head or sides (a shell 4 cm out, points 5 cm apart)?
+bool BodySet::touches_walker(const Entry &e) const {
+	if (!walker_.on || !e.grid) {
+		return false;
+	}
+	constexpr double OUT = 0.04, STEP = 0.05;
+	double lo[3], hi[3];
+	for (int k = 0; k < 3; ++k) {
+		lo[k] = walker_.centre[k] - walker_.half[k] - (k == 1 ? -STEP : OUT);
+		hi[k] = walker_.centre[k] + walker_.half[k] + OUT;
+		if (e.lo[k] > hi[k] || e.hi[k] < lo[k]) {
+			return false;
+		}
+	}
+	const Near n = near_of(e.id, e.grid.get(), e.pose, e.lo, e.hi);
+	int steps[3];
+	for (int k = 0; k < 3; ++k) {
+		steps[k] = std::max(1, int(std::ceil((hi[k] - lo[k]) / STEP)));
+	}
+	for (int z = 0; z <= steps[2]; ++z) {
+		for (int y = 0; y <= steps[1]; ++y) {
+			for (int x = 0; x <= steps[0]; ++x) {
+				if (y < steps[1] && x > 0 && x < steps[0] && z > 0 && z < steps[2]) {
+					continue;  // inside, and the feet
+				}
+				const double p[3] = { lo[0] + (hi[0] - lo[0]) * x / steps[0], lo[1] + (hi[1] - lo[1]) * y / steps[1], lo[2] + (hi[2] - lo[2]) * z / steps[2] };
+				if (n.solid(p)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 void BodySet::remove(Entry &e) {
 	if (e.state == Entry::LIVE) {
 		JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
@@ -613,6 +785,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		}
 	}
 	buoyancy(dt);
+	walker_step(std::clamp(dt, 0.0f, 1.0f / 30.0f));
 	// Step.
 	const auto t0 = Clock::now();
 	world_.step(std::clamp(dt, 0.0f, 1.0f / 30.0f));
@@ -678,6 +851,14 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 			continue;
 		}
 		e.asleep = bi.IsActive(JPH::BodyID(e.body)) ? std::min(e.asleep, 0) : e.asleep + 1;
+		// Not on the walker or leaning on it: it would hang in the air once the walker went on.
+		const bool on_walker = touches_walker(e);
+		if (on_walker) {
+			e.asleep = std::min(e.asleep, 0);
+		} else if (e.on_walker) {
+			bi.ActivateBody(JPH::BodyID(e.body));
+		}
+		e.on_walker = on_walker;
 		if (e.asleep >= SETTLE_FRAMES && !e.settling) {
 			e.settling = true;
 			const uint32_t id = e.id;

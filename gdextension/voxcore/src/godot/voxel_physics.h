@@ -72,6 +72,10 @@ public:
 	// write_bodies: every body into the voxels where it is (before a jump). Return how many.
 	int take_bodies_from(const Ref<VoxelPhysics> &old);
 	int write_bodies();
+	// VoxelRings.move_box (cells of the rings' grid) among the loose bodies, for the planet's walker: they stop
+	// it, it stands on them and goes with them, those that come into it push it aside, and it pushes light ones
+	// (`delta_s`: the step's seconds). `base` in the result: where its own move started.
+	Dictionary walk_box(Vector3 pos, Vector3 half, Vector3 delta, float step, float delta_s);
 	void set_write_back(bool on) { write_back_ = on; }
 	bool get_write_back() const { return write_back_; }
 	Dictionary get_body_stats() const;
@@ -120,6 +124,11 @@ private:
 	bool land_or_wait(vox::RingSet::Detached &d, int waited);
 	std::unique_ptr<RingSource> source_;
 	std::vector<vox::IVec3s> committed_;
+	// The body the walker stands on, and where on it (its grid's metres).
+	bool stand_ = false;
+	uint32_t stand_id_ = 0;
+	vox::BodyPose stand_pose_;
+	std::vector<vox::BodySet::Near> near_;
 	double last_update_ms_ = 0.0;
 	bool last_step_ran_ = false;
 	bool write_back_ = true;

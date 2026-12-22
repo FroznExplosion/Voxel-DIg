@@ -232,6 +232,7 @@ namespace {
 struct OccCache {
 	const vox::RingSet *set;
 	bool unknown = false;
+	const std::vector<vox::BodySet::Near> *bodies = nullptr;  // solid where they are now (none: null)
 	struct Entry {
 		vox::IVec3s s;
 		bool ok;
@@ -262,7 +263,19 @@ struct OccCache {
 			unknown = true;
 			return true;
 		}
-		return (e->occ->rows[vox::occ_row(y & 63, z & 63)] >> (x & 63)) & 1u;
+		return ((e->occ->rows[vox::occ_row(y & 63, z & 63)] >> (x & 63)) & 1u) || body_at(x, y, z) != nullptr;
+	}
+	const vox::BodySet::Near *body_at(int32_t x, int32_t y, int32_t z) const {
+		if (bodies) {
+			const double vs = vox::VOXEL_SIZE_M;
+			const double m[3] = { (x + 0.5) * vs, (y + 0.5) * vs, (z + 0.5) * vs };
+			for (const vox::BodySet::Near &b : *bodies) {
+				if (b.solid(m)) {
+					return &b;
+				}
+			}
+		}
+		return nullptr;
 	}
 };
 
@@ -327,6 +340,11 @@ double sweep(OccCache &c, double p[3], const double h[3], int axis, double d, bo
 } // namespace
 
 Dictionary VoxelRings::move_box(Vector3 pos, Vector3 half, Vector3 delta, float step) {
+	return walk_box(pos, half, delta, step, Vector3(), nullptr, nullptr);
+}
+
+Dictionary VoxelRings::walk_box(Vector3 pos, Vector3 half, Vector3 delta, float step, Vector3 carry,
+		const std::vector<vox::BodySet::Near> *bodies, WalkContact *contact) {
 	Dictionary out;
 	if (!set_) {
 		return out;
@@ -335,6 +353,52 @@ Dictionary VoxelRings::move_box(Vector3 pos, Vector3 half, Vector3 delta, float 
 	c.set = set_.get();
 	double p[3] = { pos.x, pos.y, pos.z };
 	const double h[3] = { half.x, half.y, half.z };
+	if (bodies && !bodies->empty()) {
+		// Along with the body it stands on (only the ground stops that), then out of any that came into it: the
+		// shortest way that is free, to the sides or up. None: they do not count this time (it is not trapped).
+		bool any = false;
+		for (int k = 0; k < 3; ++k) {
+			sweep(c, p, h, k, carry[k], any);
+		}
+		c.bodies = bodies;
+		constexpr double SHRINK = 0.03;
+		auto range = [&](const double q[3], int32_t lo[3], int32_t hi[3]) {
+			for (int k = 0; k < 3; ++k) {
+				lo[k] = int32_t(std::floor(q[k] - h[k] + SHRINK));
+				hi[k] = int32_t(std::floor(q[k] + h[k] - SHRINK));
+			}
+		};
+		int32_t lo[3], hi[3];
+		range(p, lo, hi);
+		bool in = false;
+		for (int32_t z = lo[2]; z <= hi[2] && !in; ++z) {
+			for (int32_t y = lo[1]; y <= hi[1] && !in; ++y) {
+				for (int32_t x = lo[0]; x <= hi[0] && !in; ++x) {
+					in = c.body_at(x, y, z) != nullptr;
+				}
+			}
+		}
+		if (in) {
+			static const int DIRS[9][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 }, { 0, 1, 0 }, { 1, 0, 1 }, { 1, 0, -1 }, { -1, 0, 1 }, { -1, 0, -1 } };
+			bool out_of_it = false;
+			for (int d = 1; d <= 10 && !out_of_it; ++d) {
+				for (const auto &dir : DIRS) {
+					const double q[3] = { p[0] + dir[0] * d, p[1] + dir[1] * d, p[2] + dir[2] * d };
+					range(q, lo, hi);
+					if (!any_solid(c, lo, hi)) {
+						std::copy(q, q + 3, p);
+						out_of_it = true;
+						break;
+					}
+				}
+			}
+			if (!out_of_it) {
+				c.bodies = nullptr;
+				out["inside"] = true;
+			}
+		}
+	}
+	out["base"] = Vector3(float(p[0]), float(p[1]), float(p[2]));  // where its own move starts
 	bool hit_y = false, hit_x = false, hit_z = false;
 	sweep(c, p, h, 1, delta.y, hit_y);
 	const bool grounded = hit_y && delta.y < 0.0;
@@ -360,6 +424,37 @@ Dictionary VoxelRings::move_box(Vector3 pos, Vector3 half, Vector3 delta, float 
 			hit_x = rx;
 			hit_z = rz;
 		}
+	}
+	if (contact && c.bodies) {
+		// What it stands on, and what is in its way: the bodies in the cells right under it, and beside it.
+		auto find = [&](int axis, int side, uint32_t &id) {
+			int32_t lo[3], hi[3];
+			for (int k = 0; k < 3; ++k) {
+				lo[k] = int32_t(std::floor(q[k] - h[k] + 0.03));
+				hi[k] = int32_t(std::floor(q[k] + h[k] - 0.03));
+			}
+			lo[axis] = hi[axis] = side > 0 ? int32_t(std::floor(q[axis] + h[axis] + 0.03)) : int32_t(std::floor(q[axis] - h[axis] - 0.03));
+			double sum[3] = { 0, 0, 0 };
+			int n = 0;
+			for (int32_t z = lo[2]; z <= hi[2]; ++z) {
+				for (int32_t y = lo[1]; y <= hi[1]; ++y) {
+					for (int32_t x = lo[0]; x <= hi[0]; ++x) {
+						const vox::BodySet::Near *b = c.body_at(x, y, z);
+						if (b && (n == 0 || b->id == id)) {
+							id = b->id;
+							sum[0] += x + 0.5, sum[1] += y + 0.5, sum[2] += z + 0.5;
+							n++;
+						}
+					}
+				}
+			}
+			for (int k = 0; k < 3 && n > 0; ++k) {
+				contact->at[k] = sum[k] / n * double(vox::VOXEL_SIZE_M);
+			}
+			return n > 0;
+		};
+		contact->standing = grounded && find(1, -1, contact->stand_id);
+		contact->blocked = (hit_x && find(0, delta.x > 0 ? 1 : -1, contact->block_id)) || (hit_z && find(2, delta.z > 0 ? 1 : -1, contact->block_id));
 	}
 	out["position"] = Vector3(float(q[0]), float(q[1]), float(q[2]));
 	out["hit"] = Vector3i(hit_x ? 1 : 0, hit_y ? 1 : 0, hit_z ? 1 : 0);

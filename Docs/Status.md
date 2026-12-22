@@ -3,6 +3,14 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Walking among loose pieces on the planet
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 18.
+
+- Loose pieces stop the walker; it stands on them, rides them down, is pushed aside by them, and shoves
+  light ones. New `--planet-shots --part=bodies` 6/6.
+- The ~35 ms frame at area switches: none over 25 ms in 12 quiet runs (24 switches), worst 23.4 ms.
+
 ## 2026-12-22: Falling pieces and water on the planet
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 17.
@@ -14,8 +22,7 @@ Details: [PlanetPlan.md](PlanetPlan.md) section 17.
 - Fixed: a crash when the rings are built anew or at exit (flat world too).
 - `--planet-shots` parts fall 4/4, water 8/8, spring 2/2, the earlier parts, 20 probes and the flat
   world's fly/water/fall/flood pass. No quiet timing run.
-- Known limits: the walker passes through moving pieces; pieces set down are not on the far map; a ~35-45 ms
-  frame at some area switches.
+- Known limit: pieces set down are not on the far map.
 
 ## 2026-12-21: Caves on the planet
 

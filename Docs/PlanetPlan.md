@@ -435,10 +435,28 @@ and from the world where they come in and go out.
 - **Checked.** `--planet-shots` parts `fall` (4), `water` (8), `spring` (2) and all the earlier parts; the
   headless and GPU probes; the flat world's `--fly`, `--water`, `--fall`, `--flood`. No quiet timing run.
 
-**Known limits.** The walker does not collide with moving pieces. Pieces set down are not on the far
+**Known limits.** Pieces set down are not on the far
 map. A pond loses a little depth at a switch (1.06 -> 1.01 m). A piece dropped straight down on its own
 stump can stay standing, though its weight is to one side: probably the ragged rims, on one grid, lock.
-With the sea nearly flat and the eyes 2 cm over it, a few pixels at the horizon are black. A slow frame
-(35-45 ms) at some area switches is still there (section 16).
+With the sea nearly flat and the eyes 2 cm over it, a few pixels at the horizon are black.
 
-**Left:** edits kept per area; edits of pieces on the far map; walker against moving pieces.
+**Left:** see the end of section 18.
+
+## 18. The walker among loose pieces; the slow frame at a switch (2026-12-22)
+
+- **To the walker a loose piece is solid voxels where it is now** (`BodySet::Near`), by the rule that writes
+  a settled piece into the ground, so nothing changes underfoot when one settles. `VoxelPhysics.walk_box` is
+  `move_box` with them in it: they stop it, it climbs and stands on them.
+- **It goes with the piece it stands on**: the point under its feet is followed from step to step (it
+  walks at 60 steps a second, whatever the frame rate). A piece that comes into it pushes it the shortest
+  free way out; if there is none, pieces do not count for that step, so it is never trapped.
+- **To the pieces it is a kinematic box**, so one that falls on it stops on its head. The box is a little
+  inside the walker's own at the sides: a kinematic body pushes with endless force. Pushing is an impulse
+  instead (600 N, up to 1.5 m/s): 50 kg moves, 7 t does not.
+- A piece touching its head or sides does not settle, and is woken when it leaves.
+- **Checked.** `--planet-shots --part=bodies` (6). What it costs was not measured.
+- **The slow frame of section 16** did not come back in 12 runs of `--part=cross` one after another on a quiet
+  machine (24 switches: none over 25 ms, worst 23.4, most runs 11-14), nor in 3 with a second copy of the
+  game running (worst 21.9). Earlier ones (35-45 ms) were with more running at once.
+
+**Left:** edits kept per area; pieces set down on the far map.

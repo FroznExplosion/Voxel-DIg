@@ -39,6 +39,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
 	ClassDB::bind_method(D_METHOD("take_bodies_from", "old"), &VoxelPhysics::take_bodies_from);
 	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
+	ClassDB::bind_method(D_METHOD("walk_box", "pos", "half", "delta", "step", "delta_s"), &VoxelPhysics::walk_box);
 	ClassDB::bind_method(D_METHOD("set_write_back", "on"), &VoxelPhysics::set_write_back);
 	ClassDB::bind_method(D_METHOD("get_write_back"), &VoxelPhysics::get_write_back);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "write_back"), "set_write_back", "get_write_back");
@@ -314,6 +315,55 @@ int VoxelPhysics::write_bodies() {
 		rings_->add_ops_raw(ops);
 	}
 	return n;
+}
+
+Dictionary VoxelPhysics::walk_box(Vector3 pos, Vector3 half, Vector3 delta, float step, float delta_s) {
+	if (rings_.is_null()) {
+		return Dictionary();
+	}
+	if (!bodies_) {
+		return rings_->move_box(pos, half, delta, step);
+	}
+	const double vs = vox::VOXEL_SIZE_M;
+	constexpr double REACH_M = 1.0;
+	Vector3 carry;
+	vox::BodyPose now;
+	if (stand_ && bodies_->pose_of(stand_id_, now)) {
+		// Where the point of the body under its feet has gone since.
+		const Vector3 feet(pos.x * vs, (pos.y - half.y) * vs, pos.z * vs);
+		const auto quat = [](const vox::BodyPose &p) { return Quaternion(p.rot[0], p.rot[1], p.rot[2], p.rot[3]); };
+		const Vector3 from(stand_pose_.pos[0], stand_pose_.pos[1], stand_pose_.pos[2]), to(now.pos[0], now.pos[1], now.pos[2]);
+		carry = (to - from) + quat(now).xform(quat(stand_pose_).xform_inv(feet - from)) - (feet - from);
+		carry = carry.length() < REACH_M ? carry / vs : Vector3();
+	}
+	double lo[3], hi[3];
+	for (int k = 0; k < 3; ++k) {
+		const double r = (half[k] + std::abs(delta[k]) + std::abs(carry[k]) + step) * vs + 0.6;
+		lo[k] = pos[k] * vs - r;
+		hi[k] = pos[k] * vs + r;
+	}
+	near_.clear();
+	bodies_->near(lo, hi, near_);
+	VoxelRings::WalkContact c;
+	const Dictionary out = rings_->walk_box(pos, half, delta, step, carry, &near_, &c);
+	stand_ = false;
+	if (out.is_empty() || bool(out["unknown"])) {
+		return out;
+	}
+	stand_ = c.standing && bodies_->pose_of(c.stand_id, stand_pose_);
+	stand_id_ = c.stand_id;
+	if (c.blocked && delta_s > 0.0f) {
+		constexpr double FORCE_N = 600.0;  // a hard shove
+		const double len = std::hypot(double(delta.x), double(delta.z));
+		if (len > 1e-6) {
+			const double impulse[2] = { delta.x / len * FORCE_N * delta_s, delta.z / len * FORCE_N * delta_s };
+			bodies_->push(c.block_id, c.at, impulse, 1.5);
+		}
+	}
+	const Vector3 p = out["position"];
+	const double centre[3] = { p.x * vs, p.y * vs, p.z * vs }, h[3] = { half.x * vs, half.y * vs, half.z * vs };
+	bodies_->set_walker(centre, h);
+	return out;
 }
 
 Dictionary VoxelPhysics::get_body_stats() const {

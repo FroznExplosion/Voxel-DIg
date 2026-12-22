@@ -1,6 +1,7 @@
 // Thin GDExtension class around the engine-agnostic RingSet (src/core/rings.h): the Phase 1 LOD rings.
 #pragma once
 
+#include "core/bodies.h"
 #include "core/gpu_packer.h"
 #include "core/rings.h"
 #include "core/sim_region.h"
@@ -159,6 +160,13 @@ public:
 	// as solid. Returns {position, hit: Vector3i (1 where an axis was stopped), grounded, unknown
 	// (ring 0 does not hold some of the voxels looked at), stepped (units climbed)}.
 	Dictionary move_box(Vector3 pos, Vector3 half, Vector3 delta, float step);
+	// C++ (VoxelPhysics::walk_box): the same among loose bodies: first `carry` cells with the one it stands on.
+	struct WalkContact {
+		bool standing = false, blocked = false;
+		uint32_t stand_id = 0, block_id = 0;
+		double at[3] = {};  // where it is blocked (metres)
+	};
+	Dictionary walk_box(Vector3 pos, Vector3 half, Vector3 delta, float step, Vector3 carry, const std::vector<vox::BodySet::Near> *bodies, WalkContact *contact);
 	// Probe helper: what ring `ring` should hold at absolute ring-level voxel p: the generator and
 	// every edit op in order, evaluated directly.
 	int expected_voxel(int ring, Vector3i p) const;
