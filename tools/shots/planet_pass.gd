@@ -104,6 +104,8 @@ func _run() -> void:
 		await _seam_jump()
 	if part == "" or part == "build":
 		await _exact_build()
+	if part == "" or part == "keep":
+		await _kept()
 	if part == "" or part == "far":
 		await _far_edits()
 	if part == "" or part == "map":
@@ -211,7 +213,7 @@ func _walk(land: Vector3, east: Vector3) -> void:
 	var again: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, 10.0)
 	var d2 := cam.global_position.distance_to(again.position) if not again.is_empty() else -1.0
 	check("the hole survives the rings being built anew", absf(d2 - d1) < 0.1,
-			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.size()])
+			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.get_count()])
 
 
 ## Low over the ground (3 m) at 60 m/s for 900 m: into the next area (its rings built out of sight and
@@ -355,6 +357,79 @@ func _seam_jump() -> void:
 			"worst %.2f degrees off square, cell sides %.1f..%.1f cm" % [skew, sizes.x * 100.0, sizes.y * 100.0])
 
 
+## The view as the mean of 32 frames (each is jittered, the voxels' grain with it) in blocks of 16 x 16
+## pixels: [r, g, b, ...] of 255.
+func _picture(eye: Vector3, at: Vector3) -> PackedFloat32Array:
+	scene.camera.look_from(eye, at)
+	await _frames(5)
+	await _wait_settled()
+	await _frames(20)
+	var sum := PackedFloat32Array()
+	for k in 32:
+		await get_tree().process_frame
+		var img := get_viewport().get_texture().get_image()
+		img.convert(Image.FORMAT_RGB8)
+		for i in 4:
+			img.shrink_x2()
+		var px := img.get_data()
+		sum.resize(px.size())
+		for i in px.size():
+			sum[i] += px[i] / 32.0
+	return sum
+
+
+## Share of the blocks that differ by more than 6 of 255 in a channel.
+func _blocks_apart(x: PackedFloat32Array, y: PackedFloat32Array) -> float:
+	var n := 0
+	for i in range(0, x.size(), 3):
+		if absf(x[i] - y[i]) > 6.0 or absf(x[i + 1] - y[i + 1]) > 6.0 or absf(x[i + 2] - y[i + 2]) > 6.0:
+			n += 1
+	return float(n) / (x.size() / 3.0)
+
+
+## Edits kept per area (section 19): digs and fills 60-150 m off, drawn from the GPU's rings. The area is
+## left with its log as it is, then with it compacted (its next rings start with a Delta): the picture on
+## coming back is the one before. Controls: the picture without the edits, and again without leaving.
+func _kept() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var land := _find(40.0, 120.0, true)
+	var ground := scene.planet.surface_radius(land)
+	var east := land.cross(Vector3.UP if absf(land.y) < 0.9 else Vector3.RIGHT).normalized()
+	var eye := land * (ground + 60.0)
+	var at := (land * 2000.0 + east * 90.0).normalized()
+	at *= scene.planet.surface_radius(at)
+	var bare: PackedFloat32Array = await _picture(eye, at)
+	var dirt: int = VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
+	for k in 8:
+		var d := (land * 2000.0 + east * (50.0 + 12.0 * k) + land.cross(east) * (14.0 * (k % 3 - 1))).normalized()
+		scene.edit_sphere(d * scene.planet.surface_radius(d), 7.0, k % 2, dirt)
+	var before: PackedFloat32Array = await _picture(eye, at)
+	var again: PackedFloat32Array = await _picture(eye, at)
+	var still := _blocks_apart(before, again)
+	var seen := _blocks_apart(before, bare)
+	var area0 := scene.area
+	var far := (land + east * 0.75).normalized()
+	for compacted in [false, true]:
+		if compacted:
+			scene.world.compact_now()
+			await _wait(func(): return int(scene.world.get_compaction_stats().get("done", 0)) > 0, 40000)
+			await _shot_here("kept_before")
+			var alone := _blocks_apart(before, await _picture(eye, at))
+			check("compacting the log does not change the picture", alone <= seen / 20.0, "%.3f%% of it differs" % (alone * 100.0))
+		var done := int(scene.world.get_compaction_stats().get("done", 0))
+		cam.look_from(far * (scene.planet.surface_radius(far) + 40.0), far * 2000.0 + east * 50.0)
+		await _frames(5)
+		await _wait_settled()
+		var away := scene.area
+		var back: PackedFloat32Array = await _picture(eye, at)
+		var off := _blocks_apart(before, back)
+		check("left%s and come back to, the edits are drawn as before" % (" with the log compacted" if compacted else ""),
+				away != area0 and scene.area == area0 and (done > 0) == compacted and seen > 0.02 and off <= seen / 20.0 and still <= seen / 20.0,
+				"%.3f%% of the picture differs (%.3f%% without leaving, %.1f%% without the edits); %s" % [off * 100.0, still * 100.0, seen * 100.0, scene.world.get_start_stats()])
+	await _shot_here("kept")
+
+
 ## Built, left, back (section 13): fills and a dig near the camera; the rings built in another area
 ## 1.5 km off; then back at the same place: every one of 225 rays meets the ground at the same point as
 ## before, to the bit (the same area, the same grid, the same edits mapped the same way).
@@ -412,7 +487,7 @@ func _exact_build() -> void:
 		if k != area0 and c.dot(d0) > other_dot:
 			other_dot = c.dot(d0)
 			other = k
-	scene.world = scene._new_rings(scene.areas[other][1])
+	scene.world = scene._new_rings(other)
 	scene.renderer.set_rings(scene.world)
 	await _frames(5)
 	while not scene.is_settled():
@@ -834,7 +909,7 @@ func _fall() -> void:
 	await _frames(20)
 	await _shot_here("fallen")
 	var top1 := _voxel_top(d)
-	var masks := scene.edits.filter(func(e): return e is VoxelMaskEdits).size()
+	var masks := scene.edits.get_mask_count()
 	check("it comes to rest and is voxels again", rested and top1 < top0 - 1.0 and masks >= 2,
 			"the highest voxel on the pillar's line %.2f m lower; %d entries of the pieces' edits kept" % [top0 - top1, masks])
 	# Rebuilt on the same grid, and on the next area's.
@@ -865,8 +940,10 @@ func _fall() -> void:
 		var at: Vector3 = carried[0].centre
 		off = at.distance_to(d2 * at.length())
 		up0 = at.length()
+	var masks1 := scene.edits.get_mask_count()
 	var landed: bool = await _wait(func(): return int(scene.physics.get_body_stats().bodies) == 0, 25000)
-	check("a piece falling through an area switch goes on falling in the next area's grid", carried.size() == 1 and off < 0.3 and landed and scene.edits.back() is VoxelMaskEdits,
+	await _frames(3)
+	check("a piece falling through an area switch goes on falling in the next area's grid", carried.size() == 1 and off < 0.3 and landed and scene.edits.get_mask_count() > masks1,
 			"%d piece(s) carried, %.2f m off its line, %.1f m up; back in the ground: %s" % [carried.size(), off, up0 - g2, landed])
 	await _wait_settled()
 	cam.look_from(d * (g + 4.0) - east * 11.0, d * (g + 2.5))
@@ -896,6 +973,9 @@ func _apart(a: Array, b: Array) -> float:
 	for i in a.size():
 		if a[i] is Vector3 and b[i] is Vector3 and a[i] != Vector3.INF and b[i] != Vector3.INF:
 			sum += (a[i] as Vector3).distance_to(b[i])
+			n += 1
+		elif (a[i] == Vector3.INF) != (b[i] == Vector3.INF):
+			sum += 10.0  # the ray meets something in one of them only
 			n += 1
 	return sum / maxf(1.0, n)
 

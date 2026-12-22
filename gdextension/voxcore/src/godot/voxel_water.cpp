@@ -385,7 +385,12 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 	}
 	// New edit ops wake the water they touch. The region serves a sector again only once it shows them
 	// (ops_needed_), so the water reads the new ground or waits for it, never the old one.
-	if (rings_.is_valid() && rings_->ring_set()) {
+	if (rings_.is_valid() && rings_->ring_set() && !rings_->is_waiting_for_edits()) {
+		// Edits its rings started with, gathered after the water was attached: no wake either.
+		if (ops_seen_ < rings_->ops_at_start()) {
+			ops_seen_ = rings_->ops_at_start();
+			ops_needed_->store(ops_seen_);
+		}
 		const vox::EditLog &elog = rings_->ring_set()->edits();
 		const size_t n = elog.size();
 		if (n > ops_seen_) {

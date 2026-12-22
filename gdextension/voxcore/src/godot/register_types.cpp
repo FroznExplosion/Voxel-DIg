@@ -21,6 +21,7 @@ static void initialize_voxcore(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(VoxCore);
 	GDREGISTER_CLASS(VoxelWorld);
 	GDREGISTER_CLASS(VoxelMaskEdits);
+	GDREGISTER_CLASS(VoxelPlanetEdits);
 	GDREGISTER_CLASS(VoxelRings);
 	GDREGISTER_CLASS(VoxelRenderer);
 	GDREGISTER_CLASS(VoxelPhysics);

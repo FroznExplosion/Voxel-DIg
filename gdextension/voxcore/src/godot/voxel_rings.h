@@ -3,6 +3,7 @@
 
 #include "core/bodies.h"
 #include "core/gpu_packer.h"
+#include "core/planet_edits.h"
 #include "core/rings.h"
 #include "core/sim_region.h"
 
@@ -18,6 +19,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace godot {
@@ -34,8 +37,48 @@ protected:
 
 public:
 	int get_count() const { return int(ops.size()); }
+	static Ref<VoxelMaskEdits> debug_box(const Quaternion &chart, Vector3i lo, Vector3i size, int mode, int value);
 	std::vector<vox::EditOp> ops;
 	float chart[4] = { 0, 0, 0, 1 };
+};
+
+class VoxelRings;
+
+// Every edit made on the planet, kept per area (core/planet_edits.h, Docs/PlanetPlan.md section 19).
+// Rings get theirs with start_rings; what is edited after that goes both here and into them.
+class VoxelPlanetEdits : public RefCounted {
+	GDCLASS(VoxelPlanetEdits, RefCounted)
+
+protected:
+	static void _bind_methods();
+
+public:
+	int add_area(Vector3 dir, const Quaternion &chart);
+	void add_sphere(Vector3 centre, float radius, int mode, int value);
+	void add_masks(const Ref<VoxelMaskEdits> &e);
+	int get_count() const { return int(edits.size()); }
+	int get_mask_count() const { return int(masks_); }
+	int get_count_within(int area) const;  // edits its rings are given
+	// `rings`, just created on area `area`'s chart, get the edits within its reach. The log is made on
+	// a thread; until it is done their update() does nothing (nothing of them is built).
+	void start_rings(int area, const Ref<VoxelRings> &rings);
+	// Rings on area `area` about to be dropped, which have had every edit so far: their log is kept
+	// for its next rings (the KEPT_LOGS areas left last).
+	static constexpr size_t KEPT_LOGS = 16;
+	void keep(int area, const Ref<VoxelRings> &rings);
+	int get_kept_count() const { return int(kept_.size()); }
+
+	vox::PlanetEdits edits;  // main thread adds; workers read those there are (they do not move)
+
+private:
+	struct Kept {
+		vox::EditLog log;
+		size_t seen = 0;  // the edits it has had
+		uint64_t used = 0;
+	};
+	std::unordered_map<int, Kept> kept_;
+	uint64_t clock_ = 0;
+	size_t masks_ = 0;
 };
 
 class VoxelRings : public RefCounted {
@@ -142,6 +185,13 @@ public:
 	void set_mask_journal(bool on);
 	Ref<VoxelMaskEdits> take_mask_edits();
 	int play_mask_edits(const Ref<VoxelMaskEdits> &e);
+	// C++ (VoxelPlanetEdits::start_rings): start with the log `from` and the store's edits from
+	// number `seen` on, made on a thread. While it is being made is_waiting_for_edits().
+	void start_log(const Ref<VoxelPlanetEdits> &store, int area, const vox::EditLog &from, size_t seen);
+	bool is_waiting_for_edits() const { return start_ != nullptr; }
+	bool has_all_edits() const { return !start_ && all_edits_; }  // false: some did not fit
+	size_t ops_at_start() const { return ops_at_start_; }  // of the log, those it started with
+	Dictionary get_start_stats() const;
 	// No cut waits to be looked at for loose pieces, and none found waits to be taken.
 	bool are_islands_idle() const;
 	Dictionary get_island_stats() const;
@@ -183,6 +233,25 @@ public:
 	static uint32_t heights_per_ring() { return vox::heights_layout(vox::RING_SECTORS, vox::RING_SECTORS).total; }
 
 private:
+	struct LogStart {
+		Ref<VoxelPlanetEdits> store;  // holds the edits the thread reads
+		int area = -1;
+		size_t seen = 0;
+		std::vector<const vox::PlanetEdit *> edits;
+		vox::TerrainGen gen;
+		float chart[4];
+		vox::EditLog from, log;
+		bool whole = true;
+		double ms = 0.0;
+		std::atomic<bool> cancel{ false }, done{ false };
+		std::thread thread;
+	};
+	std::unique_ptr<LogStart> start_;
+	bool all_edits_ = true;
+	size_t ops_at_start_ = 0;
+	double start_ms_ = 0.0, start_land_ms_ = 0.0;
+	void stop_start();
+	bool land_start();  // false: still being made
 	std::unique_ptr<vox::RingSet> set_;
 	std::unique_ptr<vox::GpuPacker> packer_;
 	vox::GpuCapacity cap_;
@@ -224,6 +293,7 @@ private:
 	int delta_half_ = 0;
 	std::shared_ptr<const vox::EditDelta> delta_sending_;
 	size_t delta_sent_ = 0;
+	bool first_delta_ = false;  // the log started with a Delta still being sent: no op before it is there
 	std::shared_ptr<const vox::EditDelta> delta_on_gpu_;  // the Delta whose data is in half delta_half_
 	bool force_compact_ = false;
 	void step_compaction(vox::UploadBatch &batch);

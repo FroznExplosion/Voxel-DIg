@@ -460,4 +460,33 @@ With the sea nearly flat and the eyes 2 cm over it, a few pixels at the horizon 
   machine (24 switches: none over 25 ms, worst 23.4, most runs 11-14), nor in 3 with a second copy of the
   game running (worst 21.9). Earlier ones (35-45 ms) were with more running at once.
 
-**Left:** edits kept per area; pieces set down on the far map.
+**Left:** see the end of section 19.
+
+## 19. Edits kept per area (2026-12-22)
+
+Until now every edit of the whole planet was played into every new set of rings, on the main thread. A log
+also holds 8 MB of cut pieces' masks at most: past that the rest were left out, so after a few very big
+falls pieces could be missing in the next area.
+
+- **`VoxelPlanetEdits`** (core/planet_edits) keeps each edit once, in the order made, under the area it lies
+  in. New rings get those of the areas their grid reaches only (~1.9 km); an edit past it is not theirs.
+- **An area's log is kept when it is left** (the 16 left last), compacted or not. Come back to, it starts with
+  that and what was made within its reach since.
+- **The log is made on a thread**; until it is done (a frame, usually) the rings' `update` does nothing:
+  none of the ground is built without its edits. Where they are more than a log holds, it is compacted there first,
+  so nothing is left out. A log that starts compacted is sent to the GPU 4 MB a frame, before any sector.
+- **Fixed on the way (the flat world too): holes filled up when seen from afar.** Compacting noted only the voxels
+  that differ from the 5 cm ground. The coarser rings' ground stands a little over that, and a film of it
+  came back over every hole. Air that was carved within 12.8 m over the ground is now noted too.
+- **Checked.** `planet_store_probe` (6): the same voxels as playing every edit in turn, in 4 areas, left and come
+  back to (compacted or not, edited meanwhile); of 24 big pieces none lost, 8 the old way. `--planet-shots
+  --part=keep` (3): the drawn picture is the same after leaving and after compacting (0.8% of it changed by
+  compacting before the fix; the edits are 2.4%).
+- **Cost** (other programs running, so rough): with 100,000 edits over the planet 1-2 ms on the main thread, 15 ms on
+  the thread; the old way 45-60 ms on the main thread. 24 big pieces: 1.4-2 s on the thread, once.
+
+**Known limits.** Edits are not saved to disk. Two checks depend on how busy the machine is, with and
+without this change: a plank in a stream sometimes sticks (`water_ring_probe` 17), and the pond of
+`--part=water` can read 2.29 m deep before a switch and 1.07 after (check 7).
+
+**Left:** pieces set down on the far map; saving a planet.

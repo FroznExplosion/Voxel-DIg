@@ -175,6 +175,8 @@ public:
 	// Replace the log with a saved one. Only before the rings start (the first set_camera): sectors
 	// already built keep what they had.
 	bool load_edits(const uint8_t *data, size_t size) { return edits_.load(data, size); }
+	// The log it starts with. Before the first set_camera().
+	void set_edits(EditLog &&log) { edits_ = std::move(log); }
 	// The first solid voxel of ring 0 along a ray (level-0 voxel units: origin, direction, at most
 	// `max_dist` voxels), inside ring 0's render window. `hit` is that voxel, `before` the air voxel
 	// the ray came from. Main thread (reads ring 0's World).

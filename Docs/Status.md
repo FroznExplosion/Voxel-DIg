@@ -3,6 +3,16 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: The planet's edits kept per area
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 19.
+
+- An area gets the edits within its reach only, gathered on a thread, and keeps its log for the next visit.
+  Big cut pieces are no longer left out when there are many.
+- Fixed, flat world too: once the edit log was compacted, holes seen from afar were filmed over with ground.
+- New `planet_store_probe` 6/6, `--planet-shots --part=keep` 3/3; the other parts and probes pass, but for two checks
+  that fail now and then on a busy machine, the same without this change (`water_ring_probe` 17, `--part=water` 7).
+
 ## 2026-12-22: Walking among loose pieces on the planet
 
 Details: [PlanetPlan.md](PlanetPlan.md) section 18.
