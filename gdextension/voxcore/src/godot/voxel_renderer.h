@@ -101,6 +101,10 @@ public:
 	// default) not asked for.
 	void set_ambient_share(float v) { ambient_share_ = v; }
 	float get_ambient_share() const { return ambient_share_; }
+	// With FSR2: how reactive a surface that was not there last frame is (voxel_composite.glsl), so that the ground
+	// dug away does not show in the hole. 0: never, as it was (tests).
+	void set_new_reactive(float v) { new_reactive_ = v; }
+	float get_new_reactive() const { return new_reactive_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
 	float get_lod_distance() const { return lod_distance_; }
 	// The GPU sector pass: false (default) = one workgroup per sector (gen_sectors.glsl); true =
@@ -149,6 +153,7 @@ private:
 	std::atomic<bool> hidden_{ false };
 	std::atomic<int> march_flags_{ 0 };
 	std::atomic<int> sun_shadows_{ 0 };
+	std::atomic<float> new_reactive_{ 0.9f };
 	std::atomic<int> ambient_shade_{ 0 };
 	std::atomic<float> corner_dark_{ 0.5f };
 	std::atomic<float> ambient_share_{ -1.0f };
@@ -217,7 +222,7 @@ private:
 	// The planet pass over the images (keep_voxels: the march drew first). Push: sun, sky, ground.
 	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart = nullptr);
 	// Into Godot's framebuffer: the images' colour, velocity and depth. False without a velocity buffer.
-	bool run_composite(const Ref<RenderSceneBuffersRD> &rb);
+	bool run_composite(const Ref<RenderSceneBuffersRD> &rb, RenderSceneDataRD *sd, Vector2i size);
 	RID water_shader_, water_pipeline_, water_tiles_buf_, water_cols_buf_, water_far_buf_;
 	std::vector<vox::WaterUpload> water_ups_;
 	std::vector<vox::WaterFarUpload> water_far_ups_;
@@ -256,6 +261,8 @@ private:
 	vox::GpuCapacity cap_;
 	uint64_t world_generation_ = 0;
 	RID img_color_, img_depth_, img_normal_, img_velocity_;
+	RID img_prev_depth_;          // last frame's img_depth_ (they change places)
+	bool prev_depth_ok_ = false;  // the frame before was drawn here, at this size
 	RID img_sun_;  // rgba16f: the sun's part while it is kept apart (RINGS_FLAG_SUN_SPLIT)
 	Vector2i img_size_;
 	RID stats_buf_;

@@ -3,6 +3,28 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-23: Dug holes no longer show the old ground under FSR2
+
+- **Why they did:** FSR2 looks for newly seen ground in a last frame's depth that it works out from this frame's depth and motion (AMD's README).
+  Ground that is dug away does not move, so it found nothing and went on averaging the old ground in.
+- **Now** the renderer keeps last frame's own depth (`img_prev_depth_`), and `voxel_composite.glsl` gives a surface that is not in it to FSR2 as
+  reactive (0.9, AMD's most) for that one frame. Compared with the depths of 3 x 3 pixels there, so jitter, slopes and edges do not count.
+  Only with FSR2. Forgetting FSR2's whole picture on that frame did no better: no pixel that matters is missed.
+- Of the old picture, a 1 m ball of stone dug from 4 m, camera still, after 1, 5, 10 and 20 frames (`--shadow --part=ambient-ghost`):
+
+  | | Without | With |
+  |---|---|---|
+  | Flat, spawn | 26 13 10 6% | 12 2 2 1% |
+  | Flat, steep | 55 35 27 19% | 28 7 6 5% |
+  | Planet, steep | 20 11 9 6% | 14 4 3 2% |
+  | Planet, ground | 16 8 6 4% | 11 4 3 2% |
+
+  The measure is fair: right after a cut, with no old frames at all, it says 0-2%. What is left of the first frame is FSR2's own.
+- Nothing else moves more (still, with the water running, walking: all within 0.03 of 255 or 2%). GPU time: the composite takes 0.003-0.007 ms more
+  (0.015-0.023 before). Without FSR2 the picture is the one before, to the byte.
+- `--fall` 7, `--water` 24, planet fall 5 and water 8, `--part=soft` 6; `--fly` GPU frame 1.39 ms, no frame over 17.5.
+- Not covered: a hole through which the sky is seen (Godot draws the sky, without our mask).
+
 ## 2026-12-23: Ambient light, step 2: corner shade (setting `ambient_shade`: Off, Corners)
 
 Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds. **Off is the default until the user has chosen the look.**
@@ -21,7 +43,7 @@ Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds. **Off is the defa
     from the settled one, for the detail it has.
   - `ambient-hole`: without FSR2 a hole and its shade are whole in the first frame, to the byte.
   - `ambient-shots`: open ground, a pit, an overhang, a cave.
-- **FSR2 keeps a dug hole's old picture longer than written down below (97% new in the first frame; how that was measured is not known).** The same
+- (Mended the same day, above.) **FSR2 keeps a dug hole's old picture longer than written down below (97% new in the first frame; how that was measured is not known).** The same
   1 m ball dug from 4 m, camera still, corner shade off: 14-57% of the old picture shows in the first frame, 6-27% after ten, 4-18%
   after 20. Corner shade adds up to 5 points in the first frame and 1-2 after 20.
 - GPU time, uncapped, RTX 3070 Ti, other chats' headless probes at times: **the pass 0.031-0.079 ms near the ground in the flat world, 0.047-0.073
