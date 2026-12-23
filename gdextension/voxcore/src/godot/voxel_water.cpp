@@ -503,7 +503,7 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	const int n = sim_->columns_per_tile();
 	const size_t spans = size_t(n) * size_t(n) * vox::WATER_SPANS;
-	const size_t uints = spans + size_t(n) * size_t(n);  // the spans, then the motion words
+	const size_t uints = spans + size_t(n) * size_t(n) * 2;  // the spans, the motion words, the bank words
 	const uint32_t C = uint32_t(sim_->column_vox());
 	constexpr int32_t E = int32_t(vox::WATER_TABLE_EDGE), HALF = E / 2;
 	auto entry = [](int32_t tx, int32_t tz) { return uint32_t(tx & (E - 1)) + uint32_t(E) * uint32_t(tz & (E - 1)); };
@@ -604,12 +604,16 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		t.version = w.version;
 		vox::WaterUpload u = header(e, w.tx, w.tz, 1u | (uint32_t(t.pool) << 8));
 		u.cols.resize(uints);
-		sim_->pack_tile(w.tx, w.tz, u.cols.data());
+		int32_t bank_base = 0;
+		bool bank_sea = false;
+		sim_->pack_tile(w.tx, w.tz, u.cols.data(), bank_base, bank_sea);
+		u.header[2] |= bank_sea ? 2u : 0u;
+		u.header[3] |= uint32_t(bank_base) << 8;
 		t.ylo = INT32_MAX;
 		t.yhi = INT32_MIN;
 		for (size_t k = 0; k < spans; ++k) {
 			const uint32_t sp = u.cols[k];
-			if ((sp >> 30) != 0) {  // 0: none, or a bank's mask
+			if (sp != 0) {
 				const int32_t b = int32_t(sp << 12) >> 12;  // water_pack_span: bits 0-19 signed
 				const int32_t top = b + int32_t((sp >> 20) & 0x3FFu);
 				t.ylo = std::min(t.ylo, b);
@@ -618,6 +622,14 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 				if ((m & 15u) != 0u && ((m >> 14) & 1u) == k % vox::WATER_SPANS) {
 					t.yhi = std::max(t.yhi, top + int32_t((m >> 4) & 255u));
 				}
+			}
+		}
+		for (size_t k = spans / vox::WATER_SPANS * 3; k < uints; ++k) {
+			if (const uint32_t b = u.cols[k]) {
+				const int32_t top = bank_base + int32_t((b >> 16) & 1023u);
+				const int32_t d = int32_t(b >> 26);
+				t.yhi = std::max(t.yhi, top);
+				t.ylo = std::min(t.ylo, top - (d <= 32 ? d : 32 + (d - 32) * (d - 32)));
 			}
 		}
 		bytes += uints * 4;

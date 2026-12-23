@@ -2828,18 +2828,31 @@ void WaterSim::tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &we
 	wet = t ? t->wet : 0u;
 }
 
-bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out) const {
+bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out, int32_t &bank_base, bool &bank_sea) const {
 	const Tile *t = tile_c(tx, tz);
+	bank_base = 0;
+	bank_sea = false;
 	if (!t || ((t->wet == 0 || t->spans.empty()) && t->banks == 0)) {
 		return false;
 	}
 	pack_epoch_++;
 	const size_t cols = size_t(n_) * size_t(n_);
 	const size_t n = cols * WATER_SPANS;
-	std::fill(out, out + n + cols, 0u);
+	std::fill(out, out + n + cols * 2, 0u);
+	const bool banks = t->banks > 0 && !t->bank.empty();
+	if (banks) {
+		bank_base = INT32_MAX;
+		for (const Bank &b : t->bank) {
+			if (b.open) {
+				bank_base = std::min(bank_base, b.top);
+				bank_sea = bank_sea || (b.kind == WATER_SOURCE && b.top == sea_level_);
+			}
+		}
+	}
 	for (size_t i = 0; i < cols; ++i) {
 		const WaterSpan *s = t->spans.empty() ? nullptr : &t->spans[i * WATER_SPANS];
-		if (s && (s[0].depth > 0 || s[1].depth > 0)) {
+		const bool own = s && (s[0].depth > 0 || s[1].depth > 0);
+		if (own) {
 			for (size_t k = 0; k < WATER_SPANS; ++k) {
 				WaterSpan v = s[k];
 				if (v.depth > 0 && !t->low.empty()) {
@@ -2852,16 +2865,13 @@ bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out) const {
 				out[i * WATER_SPANS + k] = water_pack_span(v);
 			}
 			out[n + i] = motion(*t, int(i));
-		} else if (!t->bank.empty() && t->bank[i].open) {
+		}
+		if (banks && t->bank[i].open) {
 			const Bank &b = t->bank[i];
-			WaterSpan v;
-			v.bottom = b.bottom;
-			v.depth = uint16_t(b.top - b.bottom);
-			v.kind = b.kind;
-			out[i * WATER_SPANS] = water_pack_span(v);
-			out[i * WATER_SPANS + 1] = bank_cells(b.open);
-			// It foams and drifts as the water it comes from; nothing falls into it.
-			out[n + i] = motion_word(tx * n_ + int(i) % n_ + b.dx, tz * n_ + int(i) / n_ + b.dz) & 0xFFFF0000u;
+			out[n + cols + i] = water_pack_bank(bank_cells(b.open), b.top - bank_base, b.top - b.bottom);
+			if (!own) {  // it foams and drifts as the water it comes from; nothing falls into it
+				out[n + i] = motion_word(tx * n_ + int(i) % n_ + b.dx, tz * n_ + int(i) / n_ + b.dz) & 0xFFFF0000u;
+			}
 		}
 	}
 	return true;

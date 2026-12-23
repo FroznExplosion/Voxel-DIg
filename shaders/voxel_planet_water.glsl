@@ -146,8 +146,11 @@ void leave_box(PRay r, inout ivec3 c, ivec2 lo, ivec2 hi, inout float t, inout i
 	c = nc;
 }
 
-// The simulated water near the camera, a column at a time, a dry tile in one step.
-void near_walk(PRay ray, float t_end, inout WaterHit h) {
+// The simulated water near the camera, a column at a time, a dry tile in one step. t_sea: where the ray went
+// into the sea (1e30: nowhere): what is past that is under it, and other water there (a pocket under a
+// ledge) has no surface of its own to see.
+void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
+	t_sea = 1e30;
 	ivec3 blo = ivec3(tiles[4096].xyz), bhi = ivec3(tiles[4097].xyz);
 	if (any(greaterThan(blo, bhi))) {
 		return;
@@ -167,60 +170,37 @@ void near_walk(PRay ray, float t_end, inout WaterHit h) {
 		ivec2 col = ivec2(pw_floor_div(c.x, C), pw_floor_div(c.z, C));
 		ivec2 tile = ivec2(pw_floor_div(col.x, n), pw_floor_div(col.y, n));
 		uvec4 hd = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
-		if (int(hd.x) != tile.x || int(hd.y) != tile.y || (hd.z & 1u) == 0u || int(hd.w) != C) {
+		if (int(hd.x) != tile.x || int(hd.y) != tile.y || (hd.z & 1u) == 0u || int(hd.w & 255u) != C) {
 			leave_box(ray, c, tile * 64, tile * 64 + 64, t, axis, side, t_max);
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint slot = (hd.z >> 8u) * uint(n * n * 3);
+		uint slot = (hd.z >> 8u) * uint(n * n * 4);
 		uint base = slot + uint(l.y * n + l.x) * 2u;
 		uint s0 = cols[base], s1 = cols[base + 1u];
+		uint bank = cols[slot + uint(n * n * 3) + uint(l.y * n + l.x)];
+		bool sea_bank = pw_bank_sea(bank, hd.zw, pc.sea.x);  // the planet pass draws it
+		ivec3 c_in = c;
 		float t_in = t;
 		int ax_in = axis, side_in = side;
 		ivec2 clo = col * C;
-		if (pw_bank(s0, s1) && !(((s0 >> 30u) & 3u) == 2u && pw_top(s0) == pc.sea.x)) {
-			// A bank: from cell to cell of it, those with water.
-			int cs = max(C / 4, 1);
-			for (int m = 0; m < 8 && t <= t_max; m++) {
-				ivec2 lo = clo + clamp((c.xz - clo) / cs, ivec2(0), ivec2(C / cs - 1)) * cs;
-				bool in_cell = pw_in(s0, s1, lo - clo, C);
-				float a = t;
-				int ax = axis, sd = side;
-				leave_box(ray, c, lo, lo + cs, t, axis, side, t_max);
-				float b = t;
-				if (in_cell) {
-					shell(ray, pw_bottom(s0), pw_top(s0), a, b, ax, sd);
-					if (a < b && a < t_end) {
-						h.hit = true;
-						h.t = a;
-						h.t_out = b;
-						h.axis = ax;
-						h.side = sd;
-						h.kind = (s0 >> 30u) & 3u;
-						h.top = pw_top(s0);
-						h.col = col;
-						return;
-					}
-				}
-				if (any(lessThan(c.xz, clo)) || any(greaterThanEqual(c.xz, clo + C))) {
-					break;
-				}
-			}
-			continue;
-		}
 		leave_box(ray, c, clo, clo + C, t, axis, side, t_max);
-		if ((s0 | s1) == 0u) {
+		if ((s0 | s1 | bank) == 0u) {
 			continue;
 		}
 		float best = 1e30;
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = k == 0u ? s0 : s1;
-			if ((s >> 30u) == 0u || (((s >> 30u) & 3u) == 2u && pw_top(s) == pc.sea.x)) {
-				continue;  // a sea column is the planet pass's
+			if (s == 0u) {
+				continue;
 			}
 			float a = t_in, b = t;
 			int ax = ax_in, sd = side_in;
 			shell(ray, pw_bottom(s), pw_top(s), a, b, ax, sd);
+			if ((s >> 30u) == 2u && pw_top(s) == pc.sea.x) {
+				t_sea = a < b ? min(t_sea, a) : t_sea;  // a sea column is the planet pass's
+				continue;
+			}
 			if (a < b && a < best) {
 				best = a;
 				h.t_out = b;
@@ -264,6 +244,42 @@ void near_walk(PRay ray, float t_end, inout WaterHit h) {
 					h.top = top + fall;
 				}
 			}
+		}
+		if (bank != 0u) {
+			// Its bank: from cell to cell of it, to the first with water.
+			int cs = max(C / 4, 1);
+			int bot = pw_bank_bottom(bank, hd.zw), top = pw_bank_top(bank, hd.zw);
+			float tb = t_in;
+			int bax = ax_in, bsd = side_in;
+			for (int m = 0; m < 8 && tb <= t_max && tb < best; m++) {
+				ivec2 lo = clo + clamp((c_in.xz - clo) / cs, ivec2(0), ivec2(C / cs - 1)) * cs;
+				float a = tb;
+				int ax = bax, sd = bsd;
+				leave_box(ray, c_in, lo, lo + cs, tb, bax, bsd, t_max);
+				if (pw_bank_in(bank, lo - clo, C)) {
+					float b = tb;
+					shell(ray, bot, top, a, b, ax, sd);
+					if (a < b && sea_bank) {
+						t_sea = min(t_sea, a);
+						break;
+					}
+					if (a < b && a < best) {
+						best = a;
+						h.t_out = b;
+						h.axis = ax;
+						h.side = sd;
+						h.kind = 1u;
+						h.top = top;
+						break;
+					}
+				}
+				if (any(lessThan(c_in.xz, clo)) || any(greaterThanEqual(c_in.xz, clo + C))) {
+					break;
+				}
+			}
+		}
+		if (t_sea <= best && t_sea < 1e30) {
+			return;
 		}
 		if (best < t_end) {
 			h.hit = true;
@@ -360,8 +376,9 @@ void main() {
 	h.top = 0;
 	h.col = ivec2(0);
 	bool near_hit = false;
+	float t_sea = 1e30;
 	if ((pc.sea.w & 1) != 0) {
-		near_walk(ray, t_terrain, h);
+		near_walk(ray, t_terrain, h, t_sea);
 		near_hit = h.hit;
 	}
 	float t_end = t_terrain;
@@ -380,7 +397,7 @@ void main() {
 		}
 		WaterHit f = h;
 		f.hit = false;
-		float lim = h.hit ? h.t : t_ground;
+		float lim = h.hit ? h.t : min(t_ground, t_sea);
 		if (k == 0) {
 			far_walk(0u, uint(FAR_BOX), uint(FAR_POOL), FAR_CELL, FAR_CELLS, FAR_EDGE, ray, lim, f);
 		} else {

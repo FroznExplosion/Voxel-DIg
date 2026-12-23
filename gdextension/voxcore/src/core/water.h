@@ -178,6 +178,24 @@ inline uint32_t water_pack_span(const WaterSpan &s) {
 	return (uint32_t(s.bottom) & 0xFFFFFu) | (d << 20) | (uint32_t(s.kind & 3u) << 30);
 }
 
+// A column's bank (core/water_bank.cpp) as the GPU reads it: bits 0-15 its cells with water, 16-25 its top
+// over the tile's bank base (voxels), 26-31 its depth: 1-32 as it is, 32 + k past that 32 + k * k, rounded
+// up (into the ground). 0 = none; also where the top is more than 51 m over the base.
+inline uint32_t water_pack_bank(uint32_t cells, int32_t top, int32_t depth) {
+	if (cells == 0 || top < 0 || top > 1023 || depth <= 0) {
+		return 0u;
+	}
+	uint32_t d = uint32_t(depth);
+	if (d > 32) {
+		uint32_t k = 1;
+		while (k < 31 && 32 + k * k < d) {
+			++k;
+		}
+		d = 32 + k;
+	}
+	return (cells & 0xFFFFu) | (uint32_t(top) << 16) | (d << 26);
+}
+
 // One water tile slot's upload (gpu_layout.h, water buffers): the slot's header and, when it has
 // water, its packed columns (empty: only the header is written).
 struct WaterUpload {
@@ -364,7 +382,9 @@ public:
 	// uints, column (lx, lz) at (lz * n + lx) * WATER_SPANS, then n*n motion words (motion_word) at
 	// n*n*WATER_SPANS + lz * n + lx. A dry column with bank water: its span, then its voxels' mask
 	// (gpu_layout.h). False when the tile has nothing to draw.
-	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out) const;
+	// ... then n*n bank words (water_pack_bank), their tops over `bank_base`; `bank_sea`: those at the
+	// sea's level are the sea's.
+	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out, int32_t &bank_base, bool &bank_sea) const;
 	// The tile's far summary (gpu_layout.h, far pool): WATER_FAR_SLOT_UINTS cells. False when no cell
 	// holds water (a dry tile, or only the sea).
 	bool pack_far(int32_t tx, int32_t tz, uint32_t *out) const;
@@ -388,7 +408,7 @@ private:
 		// 2 + k), then the layers neither empty nor full, 64 rows of 64 bits each.
 		std::vector<uint64_t> fine;
 	};
-	// A dry column's drawn bank water (core/water_bank.cpp; Docs/WaterPlan.md section 23).
+	// A column's drawn bank water, over any of its own (core/water_bank.cpp; Docs/WaterPlan.md section 23).
 	struct Bank {
 		uint64_t open = 0;               // its voxels with water, (x, z) at z * C + x; 0: none
 		int32_t bottom = 0, top = 0;

@@ -5,8 +5,8 @@
 // down only two voxels), open voxels beside the water hold none: gaps up to a column wide. Here those
 // voxels are found, for the drawing alone (the simulation, its volume and what is saved know nothing of
 // them): at the layer under a neighbour's surface the water runs voxel by voxel from the wet column into
-// the open voxels it touches, through at most two dry columns, and stays where ground is under it. A
-// wall one voxel thick stops it; it does not hang over a drop.
+// the open voxels it touches, through at most two columns the simulation takes for walls, and down to the
+// ground under them, or to the water a column has lower down. A wall one voxel thick stops it.
 //
 // And a span rests on the highest voxel of its column's floor: the lower voxels under it are drawn full
 // too (`low`), so a film on rough ground does not float at its edge.
@@ -25,8 +25,8 @@ namespace {
 constexpr int BDX[4] = { 1, -1, 0, 0 };
 constexpr int BDZ[4] = { 0, 0, 1, -1 };
 constexpr int REACH = 2;        // columns from the water a bank is filled
-constexpr int DEEP = 64;        // open this far down under the surface: taken as held
-constexpr int MAX_DEPTH = 1023; // water_pack_span's
+constexpr int DROP = 200;       // voxels a bank runs down at most to the ground under it (10 m)
+constexpr int FLOOR = 60;       // ... and a wet column's rough floor
 
 inline int32_t fdiv(int32_t a, int32_t b) {
 	return a >= 0 ? a / b : -((-a + b - 1) / b);
@@ -180,34 +180,39 @@ uint64_t WaterSim::bank_fill(const Col &c, int32_t top, int32_t bottom, uint64_t
 	if (solid == ~0ull || solid == L.all) {
 		return 0;
 	}
-	if (solid == 0 && (bottom >= y || solid_bits(c, y - 1) == 0)) {
-		return 0;  // open ground: the simulation's to fill (a spill's own edge, a drop)
+	// Its own water: there already, or what the bank comes down to.
+	int32_t end = y - DROP;
+	const WaterSpan *own = c.spans();
+	const bool full = own && own[0].depth > 0 && own[WATER_SPANS - 1].depth > 0;
+	if (solid == 0 && !full && (bottom >= y || solid_bits(c, y - 1) == 0)) {
+		return 0;  // open ground: the simulation's to fill (a spill's own edge, a drop), where it has a span left
 	}
-	const uint64_t open = ~solid & L.all;
-	uint64_t m = L.flood(seeds, open);
+	for (int k = 0; own && k < WATER_SPANS; ++k) {
+		if (own[k].depth > 0 && own[k].bottom <= y) {
+			if (own[k].top() > y) {
+				return 0;
+			}
+			end = std::max(end, own[k].top());
+		}
+	}
+	const uint64_t m = L.flood(seeds, ~solid & L.all);
 	if (m == 0) {
 		return 0;
 	}
-	// Held up: ground under it, no more than a column's rough floor below the water's bottom.
+	// Down to the ground under each of its voxels, or to that water.
 	uint64_t held = 0;
-	const int32_t end = std::max(bottom - C_ - 1, y - DEEP);
 	low = y;
-	for (int32_t yy = y - 1; yy >= end; --yy) {
-		const uint64_t b = solid_bits(c, yy) & m & ~held;
-		if (b) {
-			held |= b;
-			low = yy + 1;
-			if (held == m) {
-				break;
-			}
+	for (int32_t yy = y - 1; yy >= end && held != m; --yy) {
+		const uint64_t b = solid_bits(c, yy);
+		if (b == ~0ull) {
+			break;  // not known
+		}
+		held |= b & m;
+		if (held != m) {
+			low = yy;
 		}
 	}
-	if (held != m && end == y - DEEP) {
-		held = m;
-		low = bottom;
-	}
-	low = std::max(low, top - MAX_DEPTH);
-	return held == m ? m : L.flood(seeds, held);
+	return m;
 }
 
 void WaterSim::bank_tile(const BankWork &b) {
@@ -236,14 +241,14 @@ void WaterSim::bank_tile(const BankWork &b) {
 		const WaterSpan *s = c.spans();
 		return s && (s[0].depth > 0 || s[1].depth > 0);
 	};
-	// First the dry columns beside water, one column more each way than asked for.
+	// First the columns beside water, one column more each way than asked for.
 	const int gx = b.x0 - 1, gz = b.z0 - 1, gw = b.x1 - b.x0 + 3, gh = b.z1 - b.z0 + 3;
 	bank_first_.assign(size_t(gw) * size_t(gh), none);
 	bool any = false;
 	for (int lz = gz; lz < gz + gh; ++lz) {
 		for (int lx = gx; lx < gx + gw && cfg_.banks; ++lx) {
 			Col c;
-			if (!at(lx, lz, c) || wet(c)) {
+			if (!at(lx, lz, c)) {
 				continue;
 			}
 			const WaterSpan *ns[4] = {};
@@ -305,7 +310,7 @@ void WaterSim::bank_tile(const BankWork &b) {
 			Bank v;
 			Col c;
 			at(lx, lz, c);
-			if (any && !wet(c)) {
+			if (any) {
 				const size_t g = size_t(lz - gz) * size_t(gw) + size_t(lx - gx);
 				v = bank_first_[g];
 				const Bank *nb[4] = { &bank_first_[g + 1], &bank_first_[g - 1], &bank_first_[g + size_t(gw)], &bank_first_[g - size_t(gw)] };
@@ -323,7 +328,7 @@ void WaterSim::bank_tile(const BankWork &b) {
 						v.dz = int8_t(v.dz + BDZ[from]);
 					}
 				}
-				if (v.top > v.bottom) {
+				if (v.top > v.rest) {
 					uint64_t seeds = v.open;
 					for (int d = 0; d < 4; ++d) {
 						if (nb[d]->open && nb[d]->top == v.top) {
@@ -379,7 +384,14 @@ void WaterSim::bank_tile(const BankWork &b) {
 					}
 					uint64_t held = 0;
 					uint8_t drop = 0;
-					for (int j = 1; j <= C_ + 1 && held != L.all; ++j) {
+					int32_t end = s.bottom - FLOOR;  // down to the water under it at most
+					for (int kk = 0; kk < WATER_SPANS; ++kk) {
+						const WaterSpan &u = c.spans()[kk];
+						if (u.depth > 0 && u.bottom < s.bottom) {
+							end = std::max(end, u.top());
+						}
+					}
+					for (int j = 1; s.bottom - j >= end && held != L.all; ++j) {
 						const uint64_t sb = solid_bits(c, s.bottom - j);
 						if (sb == ~0ull && C_ < 8) {
 							break;  // not known
@@ -387,9 +399,9 @@ void WaterSim::bank_tile(const BankWork &b) {
 						if (j == 1 && sb == 0) {
 							break;  // falling, not resting
 						}
-						if (sb & ~held) {
-							held |= sb;
-							drop = uint8_t(j - 1);
+						held |= sb;
+						if (held != L.all) {
+							drop = uint8_t(j);
 						}
 					}
 					changed = changed || l.drop != drop;

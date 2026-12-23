@@ -102,15 +102,13 @@ bool sim_sea(vec3 d, inout float bed) {
 	if (!pw_column(ivec2(floor(g / float(C))), C, b, m)) {
 		return false;
 	}
-	for (uint k = 0u; k < 2u; k++) {
-		uint s = cols[b + k];
-		if (s != 0u && ((s >> 30u) & 3u) == 2u && pw_top(s) == PL_SEA_Y) {
-			ivec2 v = ivec2(floor(g)) - ivec2(floor(g / float(C))) * C;
-			if (!pw_in(cols[b], cols[b + 1u], v, C)) {
-				return false;
-			}
+	ivec2 v = ivec2(floor(g)) - ivec2(floor(g / float(C))) * C;
+	bool bank = pw_bank_sea(pw_bank, pw_tile, PL_SEA_Y) && pw_bank_in(pw_bank, v, C);
+	for (uint k = 0u; k < 3u; k++) {
+		uint s = k < 2u ? cols[b + k] : 0u;
+		if (k == 2u ? bank : (s != 0u && ((s >> 30u) & 3u) == 2u && pw_top(s) == PL_SEA_Y)) {
 			// Dug out of the land: no surf there (its floor, a column's, would whiten in squares).
-			bed = bed < float(PL_SEA_Y) ? min(bed, float(pw_bottom(s))) : float(PL_SEA_Y) - 100.0;
+			bed = bed < float(PL_SEA_Y) ? min(bed, float(k == 2u ? pw_bank_bottom(pw_bank, pw_tile) : pw_bottom(s))) : float(PL_SEA_Y) - 100.0;
 			return true;
 		}
 	}
@@ -129,7 +127,11 @@ bool sim_sea_beside(vec3 d) {
 	for (int k = 0; k < 4; k++) {
 		uint b, m;
 		int s = (k & 1) * 2 - 1;
-		if (pw_column(col + (k < 2 ? ivec2(s, 0) : ivec2(0, s)), C, b, m) && (cols[b] >> 30u) == 2u && pw_top(cols[b]) == PL_SEA_Y) {
+		if (!pw_column(col + (k < 2 ? ivec2(s, 0) : ivec2(0, s)), C, b, m)) {
+			continue;
+		}
+		uint s0 = cols[b], s1 = cols[b + 1u];
+		if (((s0 >> 30u) == 2u && pw_top(s0) == PL_SEA_Y) || ((s1 >> 30u) == 2u && pw_top(s1) == PL_SEA_Y) || pw_bank_sea(pw_bank, pw_tile, PL_SEA_Y)) {
 			return true;
 		}
 	}
@@ -497,6 +499,8 @@ void main() {
 			}
 			float clarity = exp(-under * 0.25);
 			vec3 water = mix(vec3(0.012, 0.05, 0.09), below * vec3(0.45, 0.75, 0.8), clarity);
+			// The water's own colour in the shallows too: dark soil under a hand of water looked dry.
+			water += vec3(0.012, 0.055, 0.062) * clarity * (1.0 - exp(-under * 3.0));
 			vec3 lit = sun_transmit(p) * pc.sun_color.rgb;
 			float fres = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
 			// The sky it reflects: the atmosphere along the reflected ray (as the sky shader draws it).
