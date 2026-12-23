@@ -85,7 +85,9 @@ time does not change. A pixel with no sun part (facing away, sky, night) does no
 with the kind of shadow a setting in the game, and to keep shadows as dark as they are.
 
 **Step 3: built and checked (2026-12-22), numbers in Status.md.** Over the planet's cost gate with a low sun (1.0 ms on the
-ground at 16 degrees, 0.51 at 45). Half resolution was tried and got 2-8% of the pixels wrong.
+ground at 16 degrees, 0.51 at 45), accepted by the user. Half resolution was tried and got 2-8% of the pixels wrong.
+
+**Step 4: built and checked (2026-12-23), numbers in Status.md.** Soft costs what Hard does.
 
 ## Gate
 
@@ -106,6 +108,7 @@ ground at 16 degrees, 0.51 at 45). Half resolution was tried and got 2-8% of the
 
 - Godot's own meshes (the bucket) neither cast onto voxels nor receive their shadows.
 - Water's glints, foam and caustics keep their full sun under a shadow.
+- The planet's land past the rings (the planet pass's far map) neither casts nor receives.
 - **Caves and overhangs stay as bright as open shade**, because the ambient light has no occlusion. Shadows
   make this more visible. Voxel-corner AO (V5) and short ambient rays (V10) are the next step.
 

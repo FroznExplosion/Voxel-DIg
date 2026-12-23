@@ -654,6 +654,10 @@ func _soft_edge() -> void:
 	var away := -(sun * Vector3(1, 0, 1)).normalized()
 	var tip := c + away * (3.0 / tan(deg_to_rad(25.0)) - 0.4)
 	await _look([tip + Vector3(0, 2.2, 0) + away * 0.8, tip])
+	for m in [1, 2]:  # as the game draws it, for the eye
+		scene.renderer.set_sun_shadows(m)
+		await _frames(90)
+		_image().save_png("res://shots/shadow_edge_close_%s.png" % ["", "hard", "soft"][m])
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 	get_viewport().scaling_3d_scale = 1.0
 	_view(true)

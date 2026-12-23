@@ -198,7 +198,7 @@ Shadow and AO rays switch to coarser levels as they travel, like cone tracing:
 | 3 | Beam pre-pass | March at 1/8 resolution to get a conservative start depth per 8×8 tile | 0.4 ms |
 | 4 | Primary march | Rings, 64-tree, colour fetch, writes albedo, normal, depth, **motion vectors** | 2.5 ms |
 | 5 | Objects | Vehicles and debris grids. Per-tile object lists, ray into each object's grid in object space | 0.8 ms |
-| 6 | Sun shadow | Low: lookup into a cached light-space shadow map (updated time-sliced and on edits). High: per-pixel rays | 0.6 ms |
+| 6 | Sun shadow | **Built:** a ray a pixel towards the sun, hard or soft, on every tier (0.3 ms flat, 0.5-1.2 on the planet). No shadow map: not needed | 0.6 ms |
 | 7 | AO | Low: voxel-corner AO at the hit from neighbour masks (near). Medium and up: half-res RT AO | 0.4 ms |
 | 8 | Shade | Sun, sky ambient, AO, emissive, per-material response, fog and aerial perspective | 0.6 ms |
 | 9 | Godot passes | Opaque meshes if any (characters), particles, transparent, UI | 1.5 ms |
@@ -225,7 +225,7 @@ voxel pixels.
 | Per-column max-height skip for all rays | Video: worst case 20 → 56 fps | Kept |
 | Beam pre-pass (coarse start depth) | ESVO-style. Fewer steps for primary rays | New |
 | Secondary rays on coarser rings (cone rule) | Cheap far shadows and AO | New |
-| Cached light-space sun shadow map, time-sliced + dirty-region updates | Replaces a per-pixel ray on Low (the sun moves slowly, edits are local) | New |
+| Cached light-space sun shadow map, time-sliced + dirty-region updates | Not needed: the ray a pixel is cheap enough (Status.md, sun shadows) | Dropped |
 | Half-res AO and shadows, bilateral upsample | ~4× fewer secondary rays | Kept |
 | Debris leaves the world; GPU-predicted crowd flight | Video: 15× faster; 2 → 80 fps | Kept (brickcity built the same for crumbs) |
 | 8×8 thread tiles in Morton order | Ray coherence | New |
@@ -258,7 +258,7 @@ voxel pixels.
 | **Voxel-corner AO** from neighbour occupancy at the hit | Crisp contact darkening, readable edges near the camera | Low | All |
 | **Physically based sky + aerial perspective** ([Hillaire 2020](https://diglib.eg.org/handle/10.1111/cgf14050), LUT-based, used in Unreal) | Depth and scale in the far view, and hides LOD | Low (small LUTs) | All |
 | Height fog | Valleys and atmosphere | Low | All |
-| Soft sun shadows (jittered rays + TAA) | Long evening shadows | Medium | Medium+ |
+| Soft sun shadows (jittered rays + TAA) | Long evening shadows. **Built** | Medium | Medium+ |
 | Ray-traced AO, half res | Large-scale occlusion indoors | Medium | Medium+ |
 | Face-edge lines (a faux bevel) near the camera, fading with distance | Teardown-like crispness on 5 cm cubes. Fades out to avoid shimmer | Low | Optional |
 | Volumetric light shafts (froxels, shadowed by coarse occupancy) | Dust and god rays after destruction | Medium | High+ |
@@ -321,7 +321,7 @@ voxel pixels.
 | LOD pixel factor k | 1 | 1.25 | 2 | 2–3 |
 | LOD rings (view distance at 720p, k = 1) | 7 (~3 km) | 8 | 9 | 10 (13 km+) |
 | Simulation region | 192 m | 256 m | 384 m | 384 m+ |
-| Sun shadows | Cached light-space map | Map + near rays | Per-pixel rays, soft | Soft, more samples |
+| Sun shadows | Per-pixel rays, hard | Per-pixel rays, hard | Per-pixel rays, soft | Soft, more samples |
 | AO | Voxel corners | + half-res RT AO | Full-res RT AO | + longer range |
 | GI | Sky ambient | Face cache, low budget | Face cache | Face cache, high budget |
 | Volumetrics | Height fog | Height fog | Light shafts | Shafts, higher resolution |
