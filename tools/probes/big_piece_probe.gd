@@ -8,9 +8,13 @@ extends "res://tools/probes/probe.gd"
 ##   - `room`: no room in the edit log for a cut piece: it is kept, a compaction is asked for, and it falls after
 ##     it by itself. Every voxel is still there;
 ##   - `cap`: a body put out by the cap (32; 1 here) while the log takes nothing: it stays, solid (a second piece
-##     lands on it) and counted as waiting, is not lost, and is written once there is room.
+##     lands on it) and counted as waiting, is not lost, and is written once there is room;
+##   - `drawn`: with a renderer (a pretended one) a piece leaves the world only once its grid is on the GPU: held
+##     until then; looked at again when the world changed under it meanwhile; with the pool full it waits and is
+##     said to; one bigger than the pool hangs and is said to; a renderer that never answers does not hold it for
+##     ever; leaving the world (write_bodies) loses none.
 ## Times are printed, not checked: worker ms, and the main thread's worst update.
-##     godot --headless --path . --script res://tools/probes/big_piece_probe.gd [-- --part=table|room|cap] [--piece=N]
+##     godot --headless --path . --script res://tools/probes/big_piece_probe.gd [-- --part=table|room|cap|drawn] [--piece=N]
 
 const SEED := 1
 const RINGS := 6
@@ -51,6 +55,8 @@ func _run() -> void:
 		await _room()
 	if part in ["", "cap"]:
 		await _cap()
+	if part in ["", "drawn"]:
+		await _drawn()
 
 
 ## A world around the flattest ground for something `across` metres wide, near the origin (`spot`).
@@ -201,6 +207,9 @@ func _cost(what: String, lo: Vector3i, hi: Vector3i, piece: int, room: int) -> v
 	var most := 0
 	var off := 0
 	var ops := 0
+	var pool := 0
+	var wrong := 0
+	var kept := true
 	for deg in [0.0, 45.0, 80.0]:
 		var c: Dictionary = phys.debug_piece_cost(lo, hi, Vector3(1.0, 0.3, 0.2), deg)
 		note("%s at %d degrees: out %d uints in %.1f ms, back %d uints in %.1f ms (%d of %d voxels)" % [
@@ -208,14 +217,20 @@ func _cost(what: String, lo: Vector3i, hi: Vector3i, piece: int, room: int) -> v
 		most = maxi(most, int(c.carve_uints) + int(c.settle_uints))
 		off = maxi(off, absi(int(c.settle_voxels) - piece) - (0 if deg == 0.0 else piece / 50))
 		ops = maxi(ops, int(c.ops))
+		pool = int(c.pool_uints)
+		wrong += int(c.grid_wrong)
+		kept = kept and bool(c.save_same)
 	check("%s: one op each way, every voxel in it, and room for them" % what, ops == 1 and off <= 0 and most <= room, "%.1f MB of %.1f" % [most * 4 / 1e6, room * 4 / 1e6])
+	check("%s: saved while it falls and read back it is the same piece" % what, kept)
+	var has := int(phys.get_body_stats().pool_uints)
+	check("%s: its grid holds the world's voxels, and the objects pass has room for it" % what, wrong == 0 and pool <= has, "%d voxels wrong, %.2f MB of %.1f" % [wrong, pool * 4 / 1e6, has * 4 / 1e6])
 
 
 ## Nothing refused, nothing lost.
 func _no_trouble(what: String) -> void:
 	var st: Dictionary = rings.get_island_stats()
 	var bs: Dictionary = phys.get_body_stats()
-	check("%s: nothing refused or lost" % what, int(st.refused_size) + int(st.refused_count) + int(st.refused_room) + int(bs.refused_write) + int(bs.lost_total) == 0,
+	check("%s: nothing refused or lost" % what, int(st.refused_size) + int(st.refused_count) + int(st.refused_room) + int(st.refused_pool) + int(bs.refused_write) + int(bs.lost_total) == 0,
 			"size %d, count %d, room %d, write %d, lost %d" % [st.refused_size, st.refused_count, st.refused_room, bs.refused_write, bs.lost_total])
 
 
@@ -318,3 +333,110 @@ func _cap() -> void:
 	check("cap: with room again all are written back", home and int(bs.lost_total) == 0 and int(bs.refused_write_waiting) == 0,
 			"%d bodies left, %d evicted, %d settled" % [phys.get_bodies().size(), bs.evicted_total, bs.settled_total])
 	check("cap: no voxel lost (within 2% of the pieces')", absi(after - before) <= (40 * 40 * 18 + 12 * 12 * 20) / 50, "%d before, %d after" % [before, after])
+
+
+const UNSENT := 0
+const NO_ROOM := 1
+const DRAWABLE := 2
+const TOP := 20 * 20 * 60  # voxels of a _pillar(20, 90) cut through from 26 to 30
+
+
+func _drawn() -> void:
+	if not check("drawn: the world settles", await _world(16.0)):
+		return
+	var rock := VoxelRings.make_value(Color(0.55, 0.5, 0.45), 3)
+	phys.write_back = false
+	var feet := []
+	for i in 6:
+		feet.append(_pillar(spot.x + (i % 3 - 1) * 4.0, spot.y + (i / 3) * 4.0 - 2.0, 20, 90, rock))
+	await _until(_quiet, 20000)
+	var cut := func(f: Vector3i) -> void: _vbox(f + Vector3i(-12, 26, -12), f + Vector3i(12, 30, 12), 0, 0)
+	var left := func(f: Vector3i) -> int: return rings.debug_count_solid(f + Vector3i(-10, 30, -10), f + Vector3i(10, 90, 10))
+	var offered := func() -> bool: return phys.get_offered_count() > 0
+	var bodies := func() -> int: return phys.get_bodies().size()
+	var voxels := func() -> int:
+		var n := 0
+		for p in phys.get_bodies():
+			n += int(p.voxels)
+		return n
+
+	# Held while it is sent.
+	phys.debug_fake_gpu(UNSENT)
+	cut.call(feet[0])
+	await _until(offered, 20000)
+	for i in 60:
+		await _frame()
+	check("drawn: while its grid is on its way a piece stays in the world", bodies.call() == 0 and left.call(feet[0]) == TOP and not rings.are_islands_idle(),
+			"%d bodies, %d of %d voxels in the world" % [bodies.call(), left.call(feet[0]), TOP])
+	phys.debug_fake_gpu(DRAWABLE)
+	await _until(_quiet, 20000)
+	check("drawn: once it is there it falls, whole", bodies.call() == 1 and voxels.call() == TOP and left.call(feet[0]) == 0,
+			"%d bodies of %d voxels, %d left" % [bodies.call(), voxels.call(), left.call(feet[0])])
+
+	# Dug at while it waits: what falls is what is there now.
+	phys.debug_fake_gpu(UNSENT)
+	cut.call(feet[1])
+	await _until(offered, 20000)
+	_vbox(feet[1] + Vector3i(-10, 86, -10), feet[1] + Vector3i(-6, 90, -6), 0, 0)
+	for i in 30:
+		await _frame()
+	var held: bool = bodies.call() == 1
+	phys.debug_fake_gpu(DRAWABLE)
+	await _until(_quiet, 20000)
+	check("drawn: dug at while it waits, it falls once and as it is now", held and bodies.call() == 2 and voxels.call() == 2 * TOP - 64 and left.call(feet[1]) == 0,
+			"%d bodies of %d voxels (%d), %d left" % [bodies.call(), voxels.call(), 2 * TOP - 64, left.call(feet[1])])
+
+	# The pool full.
+	phys.debug_fake_gpu(NO_ROOM)
+	cut.call(feet[2])
+	await _until(func(): return int(rings.get_island_stats().refused_pool_waiting) == 1, 20000)
+	_vbox(feet[2] + Vector3i(-10, 86, -10), feet[2] + Vector3i(-6, 90, -6), 0, 0)
+	for i in 200:  # longer than a silent renderer is waited for
+		await _frame()
+	var st: Dictionary = rings.get_island_stats()
+	check("drawn: with the pool full it waits in the world, counted once, and nothing waits for it", bodies.call() == 2 and left.call(feet[2]) == TOP - 64 and
+			int(st.refused_pool) == 1 and int(st.refused_pool_never) == 0 and int(st.refused_pool_waiting) >= 1 and rings.are_islands_idle(),
+			"%d bodies, %d voxels in the world, %d counted, %d waiting" % [bodies.call(), left.call(feet[2]), st.refused_pool, st.refused_pool_waiting])
+	phys.debug_fake_gpu(DRAWABLE)
+	await _until(func(): return bodies.call() == 3 and _quiet(), 20000)
+	for i in 30:
+		await _frame()
+	st = rings.get_island_stats()
+	check("drawn: with room again it falls by itself, once", bodies.call() == 3 and voxels.call() == 3 * TOP - 128 and left.call(feet[2]) == 0 and
+			int(st.refused_pool) == 1 and int(st.refused_pool_waiting) == 0, "%d bodies of %d voxels (%d), %d left, %d waiting" % [
+			bodies.call(), voxels.call(), 3 * TOP - 128, left.call(feet[2]), st.refused_pool_waiting])
+
+	# Bigger than the pool.
+	rings.set_pool_room(100)
+	cut.call(feet[3])
+	await _until(func(): return int(rings.get_island_stats().refused_pool_never) == 1, 20000)
+	_vbox(feet[3] + Vector3i(-10, 86, -10), feet[3] + Vector3i(-6, 90, -6), 0, 0)
+	await _until(_quiet, 20000)
+	st = rings.get_island_stats()
+	check("drawn: one bigger than the pool hangs, counted once", bodies.call() == 3 and left.call(feet[3]) == TOP - 64 and int(st.refused_pool_never) == 1 and
+			int(st.refused_pool) == 2 and int(st.refused_pool_waiting) == 0, "%d never, %d in all, %d waiting" % [st.refused_pool_never, st.refused_pool, st.refused_pool_waiting])
+	rings.set_pool_room(1 << 30)
+
+	# A renderer that does not answer.
+	phys.debug_fake_gpu(UNSENT)
+	cut.call(feet[4])
+	await _until(offered, 20000)
+	var frames := 0
+	while bodies.call() == 3 and frames < 400:
+		await _frame()
+		frames += 1
+	check("drawn: a renderer that never answers holds it 2 s, not for ever", bodies.call() == 4 and frames > 100 and frames < 140, "%d updates" % frames)
+
+	# The world is left while one waits.
+	await _until(_quiet, 20000)
+	cut.call(feet[5])
+	await _until(offered, 20000)
+	var around := [feet[1] - Vector3i(260, 60, 160), feet[1] + Vector3i(260, 160, 240)]
+	var before: int = rings.debug_count_solid(around[0], around[1]) + voxels.call()
+	phys.write_bodies()
+	await _until(_quiet, 20000)
+	var after := rings.debug_count_solid(around[0], around[1])
+	var bs: Dictionary = phys.get_body_stats()
+	check("drawn: leaving the world while one waits loses none (within 2% of the pieces')", bodies.call() == 0 and int(bs.lost_total) == 0 and absi(after - before) <= 5 * TOP / 50,
+			"%d before, %d after, %d lost" % [before, after, bs.lost_total])
+	phys.debug_fake_gpu(-1)

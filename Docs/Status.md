@@ -3,6 +3,39 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Loose pieces are bricks, and never missing from the picture (big pieces, step 3)
+
+Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as they were: nothing bigger falls yet.
+
+- A piece's voxels are stored by 16^3 brick (`core/body_grid.h`), the same for physics and the GPU: a brick of one value is one
+  record, others are bits and 4-bit palette indices. The objects pass crosses empty bricks in one step
+  (`shaders/object_grid.glslinc`). MB in its 16.8 MB pool, before (the handoff's count) and now:
+
+  | Piece | Before | Now |
+  |---|---|---|
+  | 3 x 5 x 3 m | 1.4 | 0.14 |
+  | 5 m cube | 4.0 | 0.43 |
+  | 8 m cube | 17.2 | 0.84 |
+  | 10 m cube | 34.2 | 1.57 |
+  | 6 x 30 x 6 m | 34.6 | 0.98 |
+  | 6 x 45 x 6 m | 51.9 | 1.29 |
+
+- **A piece is cut out of the world only once its grid is on the GPU**, sent at most 4 MB a frame. If the world changes under
+  it meanwhile it is looked at again. With the pool full it waits in the world and falls by itself once there is room; one
+  bigger than the pool hangs; F1 says both. A renderer that never answers holds it for 120 updates, no longer. On the planet
+  the renderer of the next area is sent the pieces before the switch.
+- Drawn, a 3 m and a 10 m block of ground as loose pieces look exactly as they did in the world: 0.00% of the pixels differ in
+  normals, depth and albedo (new `--fall --pieces`).
+- Objects pass, RTX 3070 Ti, uncapped, one piece: median 0.017-0.034 ms for all sizes to 6 x 45 x 6 m, filling the view or at
+  three times the distance (no other Godot running).
+- Planet saves are unchanged on disk: a falling piece is written in the old form and read back into bricks.
+- `big_piece_probe` 63 (new part `drawn`: held, dug at while held, pool full, too big for it, no answer, leaving the world; and
+  each piece saved and read back), `--fall` 7 (the tower's top is in every frame while it waits and as it comes loose), `--fall
+  --pieces` 2, `--planet-shots` parts fall 5, bodies 6, save 3 and load 8, cross 2, map 3, keep 3. Every other probe passes;
+  `edit_probe` 3 (6.7 ms, limit 6) and `water_bench_probe` 3 (128 ms, limit 100) failed with four probes at once and passed alone.
+- Known: a piece still waiting for room in the pool when the planet is saved is saved as ground, and hangs after loading
+  until it is dug at.
+
 ## 2026-12-22: Sun shadows, step 2: the flat world's terrain casts and receives
 
 Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). Setting `sun_shadows`: Off or Hard (the default), in the

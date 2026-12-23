@@ -63,7 +63,7 @@ time does not change. A pixel with no sun part (facing away, sky, night) does no
 **Loose pieces**, both ways:
 - a piece's pixel starts its ray half a voxel out along its normal, in the finest ring there, with
   `in_solid = true` (a piece may sit slightly in the ground);
-- every sun ray also tests the live pieces' boxes and walks their bits, as `voxel_objects.glsl` does, only
+- every sun ray also tests the live pieces' boxes and walks their voxels, as `voxel_objects.glsl` does (`object_walk` in `object_grid.glslinc`, made to be shared: include it after the `pool[]` buffer), only
   when there are any. A piece must not vanish from the shadow in the frame it leaves the ground.
 
 **Setting** `sun_shadows`: Off, Hard (default), and Soft once step 4 lands. Both scenes, with a debug view.

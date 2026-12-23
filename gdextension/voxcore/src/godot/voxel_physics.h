@@ -14,7 +14,9 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 
 namespace godot {
 
@@ -93,11 +95,25 @@ public:
 	// Bodies as {id, position (grid corner, m), rotation (Quaternion), size (voxels), voxels}.
 	Array get_bodies() const;
 	// C++ (the renderer's objects pass): this frame's bodies.
-	void objects_snapshot(std::vector<vox::ObjectView> &out) const {
-		if (bodies_) {
-			bodies_->snapshot(out);
-		}
+	void objects_snapshot(std::vector<vox::ObjectView> &out) const;
+	// For probes: what is solid in the box [lo, hi) (voxels) drawn as a loose piece, moved by `offset` (m) and
+	// turned about its middle; no body, and the world keeps it. Returns the uints it takes on the GPU.
+	int64_t debug_show_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees);
+	void debug_show_none();
+	// Pieces found but still in the world until their grids are on the GPU (RingSet::set_drawn). Any thread.
+	void offered_snapshot(std::vector<std::shared_ptr<const vox::BodyGrid>> &out) const {
+		std::lock_guard<std::mutex> lock(offered_mutex_);
+		out = offered_;
 	}
+	// For probes without a renderer: as if there were one, and all the grids it is offered were in this state
+	// (BodyGrid::Gpu: 0 not sent, 1 no room, 2 drawable). -1: no renderer.
+	void debug_fake_gpu(int state) { fake_gpu_ = std::min(state, 2); }
+	int get_offered_count() const {
+		std::lock_guard<std::mutex> lock(offered_mutex_);
+		return int(offered_.size());
+	}
+	// A renderer draws these bodies (VoxelRenderer::set_physics).
+	void set_drawn(bool on) { drawn_ = on; }
 	// For probes: 0 = XZY (terraces), 1 = XYZ (walls).
 	void set_box_order(int order);
 
@@ -128,6 +144,12 @@ private:
 	std::unique_ptr<vox::PlayerCharacter> player_;
 	std::unique_ptr<vox::BodySet> bodies_;
 	std::vector<vox::RingSet::Detached> detached_;
+	mutable std::mutex offered_mutex_;
+	std::vector<std::shared_ptr<const vox::BodyGrid>> offered_;
+	std::vector<vox::ObjectView> shown_;  // debug_show_piece (under offered_mutex_)
+	std::atomic<bool> drawn_{ false };
+	int fake_gpu_ = -1;
+	void take_offered();
 	// Specks waiting for the sectors under them (B7), with frames waited.
 	std::vector<std::pair<vox::RingSet::Detached, int>> specks_;
 	uint64_t specks_landed_ = 0, specks_voxels_ = 0;

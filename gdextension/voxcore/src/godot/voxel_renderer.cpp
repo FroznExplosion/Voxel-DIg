@@ -121,7 +121,7 @@ static_assert(sizeof(GenPush) == 80, "push constant layout");
 
 // One body for shaders/voxel_objects.glsl (std430, 192 bytes): rows of the object-to-world
 // matrix with the grid corner relative to the camera (m) in w, the same for the last frame (corner
-// relative to this frame's camera), dims + words per row, pool offsets of bits, prefix, values + id.
+// relative to this frame's camera), dims + the grid's shift, pool offsets of its directory and its data + the grid's id.
 struct ObjectRow {
 	float rot[12];
 	float prev_rot[12];
@@ -268,6 +268,9 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_rings"), &VoxelRenderer::get_rings);
 	ClassDB::bind_method(D_METHOD("set_physics", "physics"), &VoxelRenderer::set_physics);
 	ClassDB::bind_method(D_METHOD("get_physics"), &VoxelRenderer::get_physics);
+	ClassDB::bind_method(D_METHOD("set_object_pool_room", "uints"), &VoxelRenderer::set_object_pool_room);
+	ClassDB::bind_method(D_METHOD("set_object_bytes_per_frame", "bytes"), &VoxelRenderer::set_object_bytes_per_frame);
+	ClassDB::bind_method(D_METHOD("set_physics_ahead", "physics"), &VoxelRenderer::set_physics_ahead);
 	ClassDB::bind_method(D_METHOD("set_water", "water"), &VoxelRenderer::set_water);
 	ClassDB::bind_method(D_METHOD("get_water"), &VoxelRenderer::get_water);
 	ClassDB::bind_method(D_METHOD("set_planet", "planet"), &VoxelRenderer::set_planet);
@@ -353,7 +356,19 @@ Ref<VoxelRings> VoxelRenderer::get_rings() const {
 
 void VoxelRenderer::set_physics(const Ref<VoxelPhysics> &p) {
 	std::lock_guard<std::mutex> lock(settings_mutex_);
+	if (physics_.is_valid()) {
+		physics_->set_drawn(false);
+	}
 	physics_ = p;
+	if (physics_.is_valid()) {
+		physics_->set_drawn(true);
+	}
+	physics_ahead_ = Ref<VoxelPhysics>();
+}
+
+void VoxelRenderer::set_physics_ahead(const Ref<VoxelPhysics> &p) {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	physics_ahead_ = p;
 }
 
 Ref<VoxelPhysics> VoxelRenderer::get_physics() const {
@@ -1158,6 +1173,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		}
 	}
 	sync_world();
+	send_grids();
 	if (hidden_) {
 		std::lock_guard<std::mutex> lock(stats_mutex_);
 		callback_cpu_ms_ = ms_since(t0);
@@ -1709,31 +1725,97 @@ void VoxelRenderer::pool_free(PoolRange r) {
 	}
 }
 
-// The objects pass (Docs/IslandPlan.md step 4): the bodies of physics_ drawn over the ring march's
-// images. Grids are uploaded once per body id (buffer_update: an upload, never a read-back) and their
-// pool ranges freed when the id is gone. Returns the objects dispatched (0: no dispatch).
-uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart) {
-	Ref<VoxelPhysics> phys;
+// Grids to the GPU's pool, object_bytes_per_frame_ of them a frame: the bodies' first, then the pieces still in
+// the world that wait to be drawable (their grids are told, BodyGrid::gpu), then those of the physics ahead
+// (set_physics_ahead: its bodies come here at an area switch). A grid's range is freed when nothing holds it
+// any more. Every frame, hidden or not.
+void VoxelRenderer::send_grids() {
+	Ref<VoxelPhysics> phys, ahead;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
 		phys = physics_;
+		ahead = physics_ahead_;
 	}
-	obj_views_.clear();
-	if (phys.is_valid()) {
-		phys->objects_snapshot(obj_views_);
-	}
-	phys = Ref<VoxelPhysics>();
-	// Free the ranges of bodies that are gone.
-	for (auto it = obj_ranges_.begin(); it != obj_ranges_.end();) {
-		const uint32_t id = it->first;
-		const bool alive = std::any_of(obj_views_.begin(), obj_views_.end(), [id](const vox::ObjectView &o) { return o.id == id; });
-		if (!alive) {
-			pool_free(it->second);
-			it = obj_ranges_.erase(it);
+	for (auto it = obj_grids_.begin(); it != obj_grids_.end();) {
+		if (it->second.grid.expired()) {
+			pool_free(it->second.range);
+			it = obj_grids_.erase(it);
 		} else {
 			++it;
 		}
 	}
+	obj_views_.clear();
+	if ((phys.is_null() && ahead.is_null()) || !objects_pipeline_.is_valid()) {
+		return;
+	}
+	uint64_t left = object_bytes_per_frame_.load() / 4;
+	std::vector<std::shared_ptr<const vox::BodyGrid>> offered;
+	if (phys.is_valid()) {
+		// What is offered first: a piece that becomes a body between the two is then in both, not in neither.
+		phys->offered_snapshot(offered);
+		phys->objects_snapshot(obj_views_);
+		for (const vox::ObjectView &o : obj_views_) {
+			send_grid(o.grid, left);
+		}
+		for (const auto &g : offered) {
+			const bool room = send_grid(g, left);
+			const GridOnGpu *on = room ? &obj_grids_.at(g->id) : nullptr;
+			g->gpu.store(!room ? vox::BodyGrid::NO_ROOM : (on->sent == on->range.len ? vox::BodyGrid::DRAWABLE : vox::BodyGrid::UNSENT));
+		}
+	}
+	if (ahead.is_valid()) {
+		std::vector<vox::ObjectView> views;
+		ahead->offered_snapshot(offered);
+		ahead->objects_snapshot(views);
+		for (const auto &g : offered) {
+			send_grid(g, left);
+		}
+		for (const vox::ObjectView &o : views) {
+			send_grid(o.grid, left);
+		}
+	}
+}
+
+// The next part of a grid, `left` uints at most (what it took is off it). False: no room in the pool.
+bool VoxelRenderer::send_grid(const std::shared_ptr<const vox::BodyGrid> &g, uint64_t &left) {
+	if (!g) {
+		return false;
+	}
+	auto it = obj_grids_.find(g->id);
+	if (it == obj_grids_.end()) {
+		const uint64_t need = g->gpu_uints();
+		uint32_t off = 0;
+		if (need == 0 || need > POOL_UINTS || pool_used_ + need > object_pool_room_.load() || !pool_alloc(uint32_t(need), off)) {
+			return false;
+		}
+		it = obj_grids_.emplace(g->id, GridOnGpu{ PoolRange{ off, uint32_t(need) }, 0, g }).first;
+	}
+	GridOnGpu &on = it->second;
+	const uint32_t n = uint32_t(std::min<uint64_t>(left, on.range.len - on.sent));
+	if (n == 0) {
+		return true;
+	}
+	PackedByteArray bytes;
+	bytes.resize(int64_t(n) * 4);
+	uint8_t *dst = bytes.ptrw();
+	// uints [sent, sent + n) of dir, then the bricks.
+	const uint32_t n_dir = uint32_t(g->dir.size());
+	const uint32_t from_dir = on.sent < n_dir ? std::min(n, n_dir - on.sent) : 0;
+	if (from_dir) {
+		std::memcpy(dst, g->dir.data() + on.sent, size_t(from_dir) * 4);
+	}
+	if (n > from_dir) {
+		std::memcpy(dst + size_t(from_dir) * 4, g->delta->gpu.data() + (on.sent + from_dir - n_dir), size_t(n - from_dir) * 4);
+	}
+	rd_->buffer_update(pool_buf_, (on.range.off + on.sent) * 4u, n * 4u, bytes);
+	on.sent += n;
+	left -= n;
+	return true;
+}
+
+// The objects pass (Docs/IslandPlan.md step 4): the bodies of physics_ (send_grids took them and sent their
+// grids) drawn over the ring march's images. Returns the objects dispatched (0: no dispatch).
+uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart) {
 	for (auto it = obj_unseen_.begin(); it != obj_unseen_.end();) {
 		const uint32_t id = *it;
 		const bool alive = std::any_of(obj_views_.begin(), obj_views_.end(), [id](const vox::ObjectView &o) { return o.id == id; });
@@ -1758,28 +1840,18 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 			continue;
 		}
 		const vox::BodyGrid &g = *o.grid;
-		auto it = obj_ranges_.find(o.id);
-		if (it == obj_ranges_.end()) {
-			const uint64_t need = g.gpu_uints();
-			uint32_t off = 0;
-			if (need == 0 || need > POOL_UINTS || !pool_alloc(uint32_t(need), off)) {
-				skipped++;
-				objects_unseen_total_ += obj_unseen_.insert(o.id).second ? 1 : 0;
-				continue;
-			}
-			obj_unseen_.erase(o.id);
-			PackedByteArray bytes;
-			bytes.resize(int64_t(need * 4));
-			uint8_t *dst = bytes.ptrw();
-			std::memcpy(dst, g.bits.data(), g.bits.size() * 8);  // little-endian: low uint first
-			dst += g.bits.size() * 8;
-			std::memcpy(dst, g.prefix.data(), g.prefix.size() * 4);
-			dst += g.prefix.size() * 4;
-			std::memcpy(dst, g.values.data(), g.values.size() * 4);
-			rd_->buffer_update(pool_buf_, off * 4u, uint32_t(need * 4), bytes);
-			it = obj_ranges_.emplace(o.id, PoolRange{ off, uint32_t(need) }).first;
+		const auto it = obj_grids_.find(g.id);
+		if (it == obj_grids_.end()) {
+			skipped++;
+			objects_unseen_total_ += obj_unseen_.insert(o.id).second ? 1 : 0;
+			continue;
 		}
-		const uint32_t off = it->second.off;
+		obj_unseen_.erase(o.id);
+		if (it->second.sent < it->second.range.len) {
+			skipped++;  // still on its way
+			continue;
+		}
+		const uint32_t off = it->second.range.off;
 		ObjectRow r{};
 		const double now[3] = { o.pose.pos[0] - c[0], o.pose.pos[1] - c[1], o.pose.pos[2] - c[2] };
 		const double prev[3] = { o.prev.pos[0] - c[0], o.prev.pos[1] - c[1], o.prev.pos[2] - c[2] };
@@ -1799,11 +1871,10 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 		r.dims[0] = uint32_t(g.dims[0]);
 		r.dims[1] = uint32_t(g.dims[1]);
 		r.dims[2] = uint32_t(g.dims[2]);
-		r.dims[3] = g.words_per_row;
+		r.dims[3] = uint32_t(g.shift[0] | (g.shift[1] << 4) | (g.shift[2] << 8));
 		r.offs[0] = off;
-		r.offs[1] = off + uint32_t(g.bits.size() * 2);
-		r.offs[2] = r.offs[1] + uint32_t(g.prefix.size());
-		r.offs[3] = o.id;
+		r.offs[1] = off + uint32_t(g.dir.size());
+		r.offs[3] = g.id;  // the same for the piece's whole life (an area switch gives the body a new one)
 		rows.push_back(r);
 	}
 	objects_skipped_ = skipped;

@@ -834,38 +834,11 @@ void RingSet::start_detect(const EditOp &op, const IslandLimits &limits, bool ag
 		const OccupancyFetch fetch = [&source](const IVec3s &s, SectorOccupancy &o) { return (*source)(s, o); };
 		d->result = find_islands(fetch, lo, hi, limits);
 		d->look = d->result.anchored > 0 ? source : nullptr;
-		// Values brick by brick (a height column per brick, not per voxel).
-		std::unordered_map<uint64_t, std::vector<Value>> bricks;
-		auto value_at = [&](int32_t x, int32_t y, int32_t z) {
-			IVec3s b;
-			b[0] = x >> 4;
-			b[1] = y >> 4;
-			b[2] = z >> 4;
-			std::vector<Value> &v = bricks[sector_key(b)];
-			if (v.empty()) {
-				v.resize(BRICK_VOXELS);
-				generate_brick_values(gen_, ops.get(), b[0], b[1], b[2], v.data());
-			}
-			return v[dense_index(x & 15, y & 15, z & 15)];
-		};
+		const BrickValues values = [&](int32_t bx, int32_t by, int32_t bz, Value *dense) { generate_brick_values(gen_, ops.get(), bx, by, bz, dense); };
 		for (Island &is : d->result.islands) {
 			Detached det;
-			det.values.reserve(is.voxels);
-			const int32_t ny = is.hi[1] - is.lo[1];
-			for (int32_t z = is.lo[2]; z < is.hi[2]; ++z) {
-				for (int32_t y = is.lo[1]; y < is.hi[1]; ++y) {
-					const size_t row = size_t(z - is.lo[2]) * size_t(ny) + size_t(y - is.lo[1]);
-					for (uint32_t k = 0; k < is.words_per_row; ++k) {
-						uint64_t m = is.bits[row * is.words_per_row + k];
-						while (m) {
-							const int b = std::countr_zero(m);
-							m &= m - 1;
-							det.values.push_back(value_at(is.lo[0] + int32_t(k * 64) + b, y, z));
-						}
-					}
-				}
-			}
-			d->carves.push_back(bits_op(is.lo, is.hi, is.bits.data(), EditMode::Carve, 0));
+			d->carves.emplace_back();
+			det.grid = make_body_grid(is, values, &d->carves.back());
 			det.shape = std::move(is);
 			d->found.push_back(std::move(det));
 		}
@@ -908,8 +881,8 @@ void RingSet::start_look(const EditOp &op, const IslandLimits &limits, std::shar
 }
 
 namespace {
-template <typename B>
-bool boxes_meet(const B &a, const B &b) {
+template <class A, class B>
+bool boxes_meet(const A &a, const B &b) {
 	for (int k = 0; k < 3; ++k) {
 		if (a.lo[k] >= b.hi[k] || b.lo[k] >= a.hi[k]) {
 			return false;
@@ -928,28 +901,33 @@ void RingSet::count_looked() {
 		looks_counted_ = looks_;
 	}
 	for (const PieceBox &b : seen) {
-		bool known = false;
-		for (PieceBox &h : hanging_) {
-			if (boxes_meet(b, h)) {
-				h = b;  // dug at again
-				known = true;
-				break;
-			}
+		if (note_hanging(hanging_, b)) {
+			refused_.size_total++;
+			refused_.size_voxels_max = std::max(refused_.size_voxels_max, b.voxels);
 		}
-		if (known) {
-			continue;
-		}
-		refused_.size_total++;
-		refused_.size_voxels_max = std::max(refused_.size_voxels_max, b.voxels);
-		if (hanging_.size() >= HANGING_KEPT) {
-			hanging_.erase(hanging_.begin());
-		}
-		hanging_.push_back(b);
 	}
+}
+
+// True when this piece is not in `list` yet (one dug at again is).
+bool RingSet::note_hanging(std::vector<PieceBox> &list, const PieceBox &b) {
+	for (PieceBox &h : list) {
+		if (boxes_meet(b, h)) {
+			h = b;
+			return false;
+		}
+	}
+	if (list.size() >= HANGING_KEPT) {
+		list.erase(list.begin());
+	}
+	list.push_back(b);
+	return true;
 }
 
 RingSet::Refused RingSet::refused() const {
 	Refused r = refused_;
+	for (const auto &d : offered_) {
+		r.pool_waiting += d->idle ? int(d->found.size()) : 0;
+	}
 	for (const NoRoom &n : no_room_) {
 		r.room_waiting += int(n.pieces.size());
 	}
@@ -992,57 +970,128 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 		done.swap(far_done_);
 	}
 	for (auto &d : done) {
-		far_pending_--;
-		const std::shared_ptr<const EditList> ops = edits_.snapshot();
-		bool stale = false;
-		std::vector<uint32_t> later;
-		for (const Detached &det : d->found) {
-			if (ops && ops->size() > d->ops_seen) {
-				ops->touching(d->ops_seen, 0, det.shape.lo, det.shape.hi, later);
-			}
-			stale = stale || !later.empty();
+		offered_.push_back(std::move(d));
+	}
+	for (size_t i = 0; i < offered_.size();) {
+		if (take_offered(*offered_[i], out)) {
+			far_pending_ -= offered_[i]->idle ? 0 : 1;
+			offered_.erase(offered_.begin() + std::ptrdiff_t(i));
+		} else {
+			++i;
 		}
-		if (stale) {
-			start_detect(d->op, d->limits, d->again);  // the world changed under it: look again
+	}
+}
+
+// One detection's pieces out of the world. True when it is done with (false: some wait to be drawable).
+bool RingSet::take_offered(FarDetect &d, std::vector<Detached> &out) {
+	auto waits_for_pool = [this](const Detached &det) { return drawn_ && det.grid->gpu.load() == BodyGrid::NO_ROOM; };
+	if (drawn_ && !d.found.empty()) {
+		// All of them at once: what is cut out first would otherwise look like a change under the others.
+		bool sending = false, any = false;
+		for (const Detached &det : d.found) {
+			const bool never = det.grid->gpu_uints() > pool_room_;
+			sending = sending || (!never && det.grid->gpu.load() == BodyGrid::UNSENT);
+			any = any || never || !waits_for_pool(det);
+		}
+		// Nothing drawn for a while (a minimised window): they fall unseen rather than hang.
+		if (sending && ++d.waited < DRAWN_WAIT) {
+			return false;
+		}
+		if (!any && d.taken) {
+			return false;  // every one left waits for the pool
+		}
+	}
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	std::vector<uint32_t> later;
+	for (const Detached &det : d.found) {
+		if (ops && ops->size() > d.ops_seen) {
+			ops->touching(d.ops_seen, 0, det.shape.lo, det.shape.hi, later);
+		}
+		if (!later.empty()) {
+			start_detect(d.op, d.limits, d.again || d.taken);  // the world changed under it: look again
+			return true;
+		}
+	}
+	if (!d.taken) {
+		d.taken = true;
+		last_islands_ = d.result;
+		const IslandLimits wide = look_limits();
+		if (d.look && !d.again && (d.limits.max_voxels < wide.max_voxels || d.limits.max_extent < wide.max_extent)) {
+			start_look(d.op, d.limits, std::move(d.look));
+		}
+		refused_.count_total += d.result.cut_short && !d.again ? 1 : 0;
+	}
+	NoRoom none;
+	std::vector<Detached> left;
+	std::vector<EditOp> left_carves;
+	for (size_t k = 0; k < d.found.size(); ++k) {
+		Detached &det = d.found[k];
+		PieceBox box;
+		std::copy(det.shape.lo, det.shape.lo + 3, box.lo);
+		std::copy(det.shape.hi, det.shape.hi + 3, box.hi);
+		box.voxels = det.shape.voxels;
+		if (det.grid->gpu_uints() > pool_room_) {
+			// It could never be drawn: it stays in the world.
+			const int n = note_hanging(undrawable_, box) && !d.again ? 1 : 0;
+			refused_.pool_total += n;
+			refused_.pool_never_total += n;
 			continue;
 		}
-		last_islands_ = d->result;
-		const IslandLimits wide = look_limits();
-		if (d->look && !d->again && (d->limits.max_voxels < wide.max_voxels || d->limits.max_extent < wide.max_extent)) {
-			start_look(d->op, d->limits, std::move(d->look));
+		if (waits_for_pool(det)) {
+			// Dug at while it waits, it is found again by that op: the same piece.
+			bool known = d.again || d.idle;
+			for (const auto &o : offered_) {
+				known = known || (o.get() != &d && o->idle && std::any_of(o->found.begin(), o->found.end(), [&box](const Detached &p) { return boxes_meet(p.shape, box); }));
+			}
+			refused_.pool_total += known ? 0 : 1;
+			left.push_back(std::move(det));
+			left_carves.push_back(std::move(d.carves[k]));
+			continue;
 		}
-		refused_.count_total += d->result.cut_short && !d->again ? 1 : 0;
-		NoRoom none;
-		for (size_t k = 0; k < d->found.size(); ++k) {
-			Detached &det = d->found[k];
-			const uint64_t uints = d->carves[k].piece_uints();
-			if (edits_.piece_uints() + uints > log_room_) {
-				// The GPU's room for pieces is full: the piece stays in the world, to be looked for again.
-				PieceBox b;
-				std::copy(det.shape.lo, det.shape.lo + 3, b.lo);
-				std::copy(det.shape.hi, det.shape.hi + 3, b.hi);
-				b.voxels = det.shape.voxels;
-				bool known = d->again;
-				for (const NoRoom &n : no_room_) {
-					known = known || std::any_of(n.pieces.begin(), n.pieces.end(), [&b](const PieceBox &p) { return boxes_meet(p, b); });
-				}
-				refused_.room_total += known ? 0 : 1;
-				if (uints > log_room_) {
-					refused_.room_never_total += known ? 0 : 1;
-					continue;
-				}
-				none.uints = none.pieces.empty() ? uints : std::min(none.uints, uints);
-				none.pieces.push_back(b);
+		const uint64_t uints = d.carves[k].piece_uints();
+		if (edits_.piece_uints() + uints > log_room_) {
+			// The GPU's room for pieces is full: the piece stays in the world, to be looked for again.
+			bool known = d.again;
+			for (const NoRoom &n : no_room_) {
+				known = known || std::any_of(n.pieces.begin(), n.pieces.end(), [&box](const PieceBox &p) { return boxes_meet(p, box); });
+			}
+			refused_.room_total += known ? 0 : 1;
+			if (uints > log_room_) {
+				refused_.room_never_total += known ? 0 : 1;
 				continue;
 			}
-			add_edit(d->carves[k], 0.0);  // applied within the per-frame edit budget (B8: little main-thread time)
-			out.push_back(std::move(det));
+			none.uints = none.pieces.empty() ? uints : std::min(none.uints, uints);
+			none.pieces.push_back(box);
+			continue;
 		}
-		if (!none.pieces.empty()) {
-			none.op = d->op;
-			none.limits = d->limits;
-			ask_for_room(none.uints);
-			no_room_.push_back(std::move(none));
+		add_edit(d.carves[k], 0.0);  // applied within the per-frame edit budget (B8: little main-thread time)
+		out.push_back(std::move(det));
+	}
+	if (!none.pieces.empty()) {
+		none.op = d.op;
+		none.limits = d.limits;
+		ask_for_room(none.uints);
+		no_room_.push_back(std::move(none));
+	}
+	d.found = std::move(left);
+	d.carves = std::move(left_carves);
+	if (d.found.empty()) {
+		return true;
+	}
+	// The rest wait for others to settle and leave the pool. Nothing else waits for them (is_settled).
+	d.ops_seen = edits_.size();
+	far_pending_ -= d.idle ? 0 : 1;
+	d.idle = true;
+	d.waited = 0;  // once there is room, sending it is a wait of its own
+	return false;
+}
+
+void RingSet::offered_grids(std::vector<std::shared_ptr<const BodyGrid>> &out) const {
+	for (const auto &d : offered_) {
+		for (const Detached &det : d->found) {
+			if (det.grid->gpu_uints() <= pool_room_) {
+				out.push_back(det.grid);
+			}
 		}
 	}
 }

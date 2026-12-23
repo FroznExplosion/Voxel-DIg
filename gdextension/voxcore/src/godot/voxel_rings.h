@@ -187,6 +187,11 @@ public:
 	// next rings (the mask journal). False when it is not on: those voxels are lost.
 	bool add_ops_leaving(const std::vector<vox::EditOp> &ops);
 	// PROBES: the uints of pieces the log may hold (at most, and by default, the GPU's room).
+	void set_pool_room(int64_t uints) {
+		if (set_) {
+			set_->set_pool_room(uint64_t(std::max<int64_t>(0, uints)));
+		}
+	}
 	void set_log_room(int64_t uints) {
 		if (set_) {
 			set_->set_log_room(uint64_t(std::max<int64_t>(0, uints)));

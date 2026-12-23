@@ -83,6 +83,8 @@ void voxelize(const BodyGrid &g, const BodyPose &pose, std::vector<EditOp> &ops,
 	std::vector<Value> dense(BRICK_VOXELS);
 	uint32_t words[BRICK_VOXELS / 32];
 	DeltaWriter out;
+	int32_t at[3] = { -1, -1, -1 };  // the grid's brick looked in last
+	EditDelta::Brick from;
 	// A world point relative to the grid corner, into the grid frame (R^T), in voxels.
 	auto to_grid = [&](double wx, double wy, double wz, double l[3]) {
 		const double d[3] = { wx * vs - pose.pos[0], wy * vs - pose.pos[1], wz * vs - pose.pos[2] };
@@ -105,18 +107,16 @@ void voxelize(const BodyGrid &g, const BodyPose &pose, std::vector<EditOp> &ops,
 					if (gx < 0 || gy < 0 || gz < 0 || gx >= g.dims[0] || gy >= g.dims[1] || gz >= g.dims[2]) {
 						continue;
 					}
-					const size_t row = size_t(gz) * size_t(g.dims[1]) + size_t(gy);
-					const size_t word = row * g.words_per_row + size_t(gx >> 6);
-					const uint64_t bitsw = g.bits[word];
-					if (!((bitsw >> (gx & 63)) & 1u)) {
+					const int32_t cx = gx + g.shift[0], cy = gy + g.shift[1], cz = gz + g.shift[2];
+					if ((cx >> 4) != at[0] || (cy >> 4) != at[1] || (cz >> 4) != at[2]) {
+						at[0] = cx >> 4;
+						at[1] = cy >> 4;
+						at[2] = cz >> 4;
+						from = g.brick(at[0], at[1], at[2]);
+					}
+					if (!from.get(uint32_t(dense_index(cx & 15, cy & 15, cz & 15)), dense[i])) {
 						continue;
 					}
-					uint32_t idx = g.prefix[row];
-					for (size_t k = row * g.words_per_row; k < word; ++k) {
-						idx += uint32_t(std::popcount(g.bits[k]));
-					}
-					idx += uint32_t(std::popcount(bitsw & ((uint64_t(1) << (gx & 63)) - 1)));
-					dense[i] = g.values[idx];
 					words[i >> 5] |= 1u << (i & 31);
 				}
 				out.add(bx, by, bz, words, dense.data());
@@ -196,31 +196,14 @@ bool BodySet::land_speck(const RingSet::Detached &d, const OccupancySource *src,
 		drop = 0;  // nothing under it within reach: it stays where it was cut
 	}
 	dropped = drop;
-	// The piece as a grid at its landing place (no rotation): voxelize gives the Fill op.
-	BodyGrid g;
-	for (int k = 0; k < 3; ++k) {
-		g.dims[k] = is.hi[k] - is.lo[k];
-	}
-	g.words_per_row = is.words_per_row;
-	g.bits = is.bits;
-	g.values = d.values;
-	g.voxels = is.voxels;
-	const size_t rows = size_t(g.dims[1]) * size_t(g.dims[2]);
-	g.prefix.resize(rows);
-	uint32_t n = 0;
-	for (size_t r = 0; r < rows; ++r) {
-		g.prefix[r] = n;
-		for (uint32_t k = 0; k < g.words_per_row; ++k) {
-			n += uint32_t(std::popcount(g.bits[r * g.words_per_row + k]));
-		}
-	}
+	// At its landing place, not turned: voxelize gives the Fill op.
 	BodyPose pose;
 	const double vs = double(VOXEL_SIZE_M);
 	pose.pos[0] = double(is.lo[0]) * vs;
 	pose.pos[1] = double(is.lo[1] - drop) * vs;
 	pose.pos[2] = double(is.lo[2]) * vs;
 	uint32_t count = 0;
-	voxelize(g, pose, ops, count);
+	voxelize(*d.grid, pose, ops, count);
 	return true;
 }
 
@@ -237,40 +220,10 @@ BodySet::~BodySet() {
 	}
 }
 
-void BodyGrid::index_rows() {
-	const size_t rows = size_t(dims[1]) * size_t(dims[2]);
-	prefix.resize(rows);
-	uint32_t n = 0;
-	for (size_t r = 0; r < rows; ++r) {
-		prefix[r] = n;
-		for (uint32_t k = 0; k < words_per_row; ++k) {
-			n += uint32_t(std::popcount(bits[r * words_per_row + k]));
-		}
-	}
-	voxels = n;
-}
-
 void BodySet::add(RingSet::Detached &&d) {
-	auto g = std::make_shared<BodyGrid>();
-	for (int k = 0; k < 3; ++k) {
-		g->dims[k] = d.shape.hi[k] - d.shape.lo[k];
-	}
-	g->words_per_row = d.shape.words_per_row;
-	g->bits = std::move(d.shape.bits);
-	g->values = std::move(d.values);
-	g->index_rows();
 	Entry e;
-	if (density_ > 0.f) {
-		e.density = density_;
-	} else {
-		// By material: the mean of its voxels' densities.
-		double sum = 0.0;
-		for (const Value v : g->values) {
-			sum += double(material_density(value_material(v)));
-		}
-		e.density = g->values.empty() ? 2000.f : float(sum / double(g->values.size()));
-	}
-	e.grid = g;
+	e.grid = std::move(d.grid);
+	e.density = density_ > 0.f ? density_ : e.grid->density;
 	for (int k = 0; k < 3; ++k) {
 		e.pose.pos[k] = double(d.shape.lo[k]) * double(VOXEL_SIZE_M);
 	}
@@ -368,19 +321,7 @@ void BodySet::add_entry(Entry &&e) {
 		for (int32_t tz = 0; tz < dm[2]; tz += 64) {
 			for (int32_t ty = 0; ty < dm[1]; ty += 64) {
 				for (int32_t tx = 0; tx < dm[0]; tx += 64) {
-					bool any = false;
-					for (int z = 0; z < 64; ++z) {
-						for (int y = 0; y < 64; ++y) {
-							uint64_t m = 0;
-							if (tz + z < dm[2] && ty + y < dm[1]) {
-								const size_t row = size_t(tz + z) * size_t(dm[1]) + size_t(ty + y);
-								m = grid->bits[row * grid->words_per_row + uint32_t(tx >> 6)];
-							}
-							occ->rows[occ_row(y, z)] = m;
-							any = any || m != 0;
-						}
-					}
-					if (!any) {
+					if (!grid->tile(tx, ty, tz, *occ)) {
 						continue;
 					}
 					boxes.clear();
@@ -460,8 +401,8 @@ bool BodySet::Near::solid(const double m[3]) const {
 		}
 		c[k] = int32_t(g);
 	}
-	const size_t row = size_t(c[2]) * size_t(grid->dims[1]) + size_t(c[1]);
-	return (grid->bits[row * grid->words_per_row + uint32_t(c[0] >> 6)] >> (c[0] & 63)) & 1u;
+	Value v;
+	return grid->get(c[0], c[1], c[2], v);
 }
 
 void BodySet::near(const double lo[3], const double hi[3], std::vector<Near> &out) const {

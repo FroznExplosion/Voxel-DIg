@@ -42,6 +42,10 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
 	ClassDB::bind_method(D_METHOD("take_bodies_from", "old"), &VoxelPhysics::take_bodies_from);
 	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
+	ClassDB::bind_method(D_METHOD("debug_show_piece", "lo", "hi", "offset", "axis", "degrees"), &VoxelPhysics::debug_show_piece);
+	ClassDB::bind_method(D_METHOD("debug_show_none"), &VoxelPhysics::debug_show_none);
+	ClassDB::bind_method(D_METHOD("debug_fake_gpu", "state"), &VoxelPhysics::debug_fake_gpu);
+	ClassDB::bind_method(D_METHOD("get_offered_count"), &VoxelPhysics::get_offered_count);
 	ClassDB::bind_method(D_METHOD("debug_piece_cost", "lo", "hi", "axis", "degrees"), &VoxelPhysics::debug_piece_cost);
 	ClassDB::bind_method(D_METHOD("is_piece_at", "p"), &VoxelPhysics::is_piece_at);
 	ClassDB::bind_method(D_METHOD("walk_box", "pos", "half", "delta", "step", "delta_s"), &VoxelPhysics::walk_box);
@@ -116,6 +120,18 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 		}
 	}
 	if (rings_.is_valid() && bodies_) {
+		rings_->ring_set()->set_drawn(drawn_.load() || fake_gpu_ >= 0);
+		std::vector<std::shared_ptr<const vox::BodyGrid>> offered;
+		rings_->ring_set()->offered_grids(offered);
+		for (const auto &g : offered) {
+			if (fake_gpu_ >= 0) {
+				g->gpu = uint8_t(fake_gpu_);
+			}
+		}
+		{
+			std::lock_guard<std::mutex> lock(offered_mutex_);
+			offered_.swap(offered);
+		}
 		detached_.clear();
 		rings_->take_detached_raw(detached_);
 		// Specks (B7) drop straight onto what is under them, written at once; the rest are bodies.
@@ -279,10 +295,26 @@ void VoxelPhysics::step_bodies(float delta) {
 	}
 }
 
+// Pieces found that were still to be sent to the renderer: these rings are being left, so they fall now.
+void VoxelPhysics::take_offered() {
+	rings_->ring_set()->set_drawn(false);
+	detached_.clear();
+	rings_->ring_set()->take_far_islands(detached_);
+	for (auto &d : detached_) {
+		if (write_back_ && d.shape.voxels < vox::BodySet::SPECK_VOXELS) {
+			specks_.push_back({ std::move(d), 0 });
+		} else {
+			bodies_->add(std::move(d));
+		}
+	}
+	detached_.clear();
+}
+
 int VoxelPhysics::take_bodies_from(const Ref<VoxelPhysics> &old) {
 	if (old.is_null() || !old->bodies_ || !bodies_ || rings_.is_null() || old->rings_.is_null()) {
 		return 0;
 	}
+	old->take_offered();
 	std::vector<vox::BodySet::Carried> all;
 	old->bodies_->take_all(all);
 	const vox::PlanetFace from = vox::planet_chart(old->rings_->planet_chart_q()), to = vox::planet_chart(rings_->planet_chart_q());
@@ -315,6 +347,81 @@ int VoxelPhysics::take_bodies_from(const Ref<VoxelPhysics> &old) {
 	return n;
 }
 
+namespace {
+// What is solid in the box [a, b), as if cut loose (probes).
+vox::Island box_island(const int32_t a[3], const int32_t b[3], const vox::BrickValues &values) {
+	vox::Island is;
+	for (int k = 0; k < 3; ++k) {
+		is.lo[k] = a[k];
+		is.hi[k] = b[k];
+	}
+	is.words_per_row = uint32_t((b[0] - a[0] + 63) / 64);
+	is.bits.assign(size_t(b[1] - a[1]) * size_t(b[2] - a[2]) * is.words_per_row, 0);
+	std::vector<vox::Value> dense(vox::BRICK_VOXELS);
+	for (int32_t bz = a[2] >> 4; bz <= (b[2] - 1) >> 4; ++bz) {
+		for (int32_t by = a[1] >> 4; by <= (b[1] - 1) >> 4; ++by) {
+			for (int32_t bx = a[0] >> 4; bx <= (b[0] - 1) >> 4; ++bx) {
+				values(bx, by, bz, dense.data());
+				for (int i = 0; i < vox::BRICK_VOXELS; ++i) {
+					const int32_t x = bx * 16 + (i & 15), y = by * 16 + ((i >> 4) & 15), z = bz * 16 + (i >> 8);
+					if (dense[i] != 0 && x >= a[0] && y >= a[1] && z >= a[2] && x < b[0] && y < b[1] && z < b[2]) {
+						is.set(x, y, z);
+					}
+				}
+			}
+		}
+	}
+	is.voxels = 0;
+	for (const uint64_t w : is.bits) {
+		is.voxels += uint32_t(std::popcount(w));
+	}
+	return is;
+}
+} // namespace
+
+int64_t VoxelPhysics::debug_show_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees) {
+	if (rings_.is_null()) {
+		return 0;
+	}
+	const std::shared_ptr<const vox::EditList> ops = rings_->ring_set()->edits().snapshot();
+	const int32_t a[3] = { lo.x, lo.y, lo.z }, b[3] = { hi.x, hi.y, hi.z };
+	const vox::BrickValues values = [&](int32_t bx, int32_t by, int32_t bz, vox::Value *dense) {
+		vox::generate_brick_values(rings_->ring_set()->generator(), ops.get(), bx, by, bz, dense);
+	};
+	vox::ObjectView o;
+	o.grid = vox::make_body_grid(box_island(a, b, values), values);
+	o.id = 0x80000000u + o.grid->id;
+	const Quaternion q(axis.normalized(), float(Math::deg_to_rad(degrees)));
+	const float rot[4] = { float(q.x), float(q.y), float(q.z), float(q.w) };
+	// Turned about its middle.
+	const Vector3 half = Vector3(hi - lo) * (0.5f * vox::VOXEL_SIZE_M);
+	const Vector3 pos = Vector3(lo) * vox::VOXEL_SIZE_M + offset + half - q.xform(half);
+	for (int k = 0; k < 4; ++k) {
+		o.pose.rot[k] = rot[k];
+	}
+	for (int k = 0; k < 3; ++k) {
+		o.pose.pos[k] = degrees == 0.0 && offset == Vector3() ? double(a[k]) * double(vox::VOXEL_SIZE_M) : double(pos[k]);
+	}
+	o.prev = o.pose;
+	const int64_t uints = int64_t(o.grid->gpu_uints());
+	std::lock_guard<std::mutex> lock(offered_mutex_);
+	shown_.push_back(std::move(o));
+	return uints;
+}
+
+void VoxelPhysics::debug_show_none() {
+	std::lock_guard<std::mutex> lock(offered_mutex_);
+	shown_.clear();
+}
+
+void VoxelPhysics::objects_snapshot(std::vector<vox::ObjectView> &out) const {
+	if (bodies_) {
+		bodies_->snapshot(out);
+	}
+	std::lock_guard<std::mutex> lock(offered_mutex_);
+	out.insert(out.end(), shown_.begin(), shown_.end());
+}
+
 Dictionary VoxelPhysics::debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis, double degrees) const {
 	Dictionary d;
 	if (rings_.is_null()) {
@@ -323,43 +430,57 @@ Dictionary VoxelPhysics::debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis
 	using Clock = std::chrono::steady_clock;
 	auto ms_since = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
 	const std::shared_ptr<const vox::EditList> ops = rings_->ring_set()->edits().snapshot();
-	auto g = std::make_shared<vox::BodyGrid>();
 	const int32_t a[3] = { lo.x, lo.y, lo.z }, b[3] = { hi.x, hi.y, hi.z };
-	for (int k = 0; k < 3; ++k) {
-		g->dims[k] = b[k] - a[k];
-	}
-	g->words_per_row = uint32_t((g->dims[0] + 63) / 64);
-	g->bits.assign(size_t(g->dims[1]) * size_t(g->dims[2]) * g->words_per_row, 0);
-	std::vector<vox::Value> all(size_t(g->dims[0]) * size_t(g->dims[1]) * size_t(g->dims[2]), 0);
+	const vox::BrickValues values = [&](int32_t bx, int32_t by, int32_t bz, vox::Value *dense) {
+		vox::generate_brick_values(rings_->ring_set()->generator(), ops.get(), bx, by, bz, dense);
+	};
+	const vox::Island is = box_island(a, b, values);
 	std::vector<vox::Value> dense(vox::BRICK_VOXELS);
+	auto t = Clock::now();
+	vox::EditOp carve;
+	const std::shared_ptr<const vox::BodyGrid> g = vox::make_body_grid(is, values, &carve);
+	d["carve_ms"] = ms_since(t);  // with the grid, its values generated
+	d["carve_uints"] = int64_t(carve.piece_uints());
+	// The grid holds what the world does.
+	int64_t wrong = 0;
 	for (int32_t bz = a[2] >> 4; bz <= (b[2] - 1) >> 4; ++bz) {
 		for (int32_t by = a[1] >> 4; by <= (b[1] - 1) >> 4; ++by) {
 			for (int32_t bx = a[0] >> 4; bx <= (b[0] - 1) >> 4; ++bx) {
-				vox::generate_brick_values(rings_->ring_set()->generator(), ops.get(), bx, by, bz, dense.data());
+				values(bx, by, bz, dense.data());
 				for (int i = 0; i < vox::BRICK_VOXELS; ++i) {
 					const int32_t x = bx * 16 + (i & 15) - a[0], y = by * 16 + ((i >> 4) & 15) - a[1], z = bz * 16 + (i >> 8) - a[2];
-					if (dense[i] != 0 && x >= 0 && y >= 0 && z >= 0 && x < g->dims[0] && y < g->dims[1] && z < g->dims[2]) {
-						const size_t row = size_t(z) * size_t(g->dims[1]) + size_t(y);
-						g->bits[row * g->words_per_row + size_t(x >> 6)] |= uint64_t(1) << (x & 63);
-						all[row * size_t(g->dims[0]) + size_t(x)] = dense[i];
+					if (x >= 0 && y >= 0 && z >= 0 && x < g->dims[0] && y < g->dims[1] && z < g->dims[2]) {
+						vox::Value v = 0;
+						wrong += (g->get(x, y, z, v) ? v : 0) != dense[i] ? 1 : 0;
 					}
 				}
 			}
 		}
 	}
-	for (size_t i = 0; i < all.size(); ++i) {
-		if (i % size_t(g->dims[0]) == 0) {
-			g->prefix.push_back(uint32_t(g->values.size()));
-		}
-		if (all[i] != 0) {
-			g->values.push_back(all[i]);
+	d["grid_wrong"] = wrong;
+	// As a save holds it: the bits as they were cut, the values in their order; and read back, the same piece.
+	std::vector<uint64_t> bits;
+	std::vector<vox::Value> flat;
+	t = Clock::now();
+	vox::body_grid_flat(*g, bits, flat);
+	d["save_write_ms"] = ms_since(t);
+	bool same = bits == is.bits && flat.size() == size_t(g->voxels);
+	t = Clock::now();
+	const std::shared_ptr<const vox::BodyGrid> back = vox::body_grid_from_flat(g->dims, std::move(bits), flat);
+	d["save_read_ms"] = ms_since(t);
+	same = same && back && back->voxels == g->voxels && std::abs(back->density - g->density) < 0.01f;
+	size_t at = 0;
+	for (int32_t z = 0; same && z < g->dims[2]; ++z) {
+		for (int32_t y = 0; y < g->dims[1]; ++y) {
+			for (int32_t x = 0; x < g->dims[0]; ++x) {
+				vox::Value v = 0, w = 0;
+				const bool in = g->get(x, y, z, v), in2 = back->get(x, y, z, w);
+				same = same && in == in2 && (!in || (v == w && at < flat.size() && flat[at] == v));
+				at += in ? 1 : 0;
+			}
 		}
 	}
-	g->voxels = uint32_t(g->values.size());
-	auto t = Clock::now();
-	const vox::EditOp carve = vox::bits_op(a, b, g->bits.data(), vox::EditMode::Carve, 0);
-	d["carve_ms"] = ms_since(t);
-	d["carve_uints"] = int64_t(carve.piece_uints());
+	d["save_same"] = same;
 	vox::BodySet::Carried c;
 	c.grid = g;
 	const Quaternion q(axis.normalized(), float(Math::deg_to_rad(degrees)));
@@ -436,6 +557,7 @@ int VoxelPhysics::write_bodies() {
 	if (!bodies_ || rings_.is_null()) {
 		return 0;
 	}
+	take_offered();
 	const int n = bodies_->stats().bodies;
 	// One by one: a big one the log has no room for does not take the others with it.
 	std::vector<vox::BodySet::Carried> all;

@@ -12,6 +12,7 @@
 // Nothing here waits on a worker (D4): poll() takes what is finished, within a time budget (D6).
 #pragma once
 
+#include "core/body_grid.h"
 #include "core/edit_ops.h"
 #include "core/gpu_layout.h"
 #include "core/islands.h"
@@ -185,11 +186,10 @@ public:
 	// Ring 0's voxel (level 0): 1 solid, 0 open, -1 outside ring 0's render window. Main thread.
 	int ring0_solid(const int32_t v[3]) const;
 
-	// Islands (Docs/IslandPlan.md): a piece an op cut loose (it no longer reaches the ground), its values in
-	// the order of its set bits: z, then y, then x.
+	// Islands (Docs/IslandPlan.md): a piece an op cut loose (it no longer reaches the ground), and its voxels.
 	struct Detached {
 		Island shape;
-		std::vector<Value> values;
+		std::shared_ptr<const BodyGrid> grid;
 	};
 	// Does ring 0 hold the op's region (its bounds and one sector around, in the render window)?
 	bool op_in_ring0(const EditOp &op) const;
@@ -199,6 +199,10 @@ public:
 	// Finished far detections: each piece leaves the world (one carve op, every ring) and is appended to `out`.
 	// A detection whose pieces a later op touches is run again. Main thread.
 	void take_far_islands(std::vector<Detached> &out);
+	// A renderer draws the bodies (off by default): a found piece then leaves the world only once its grid is
+	// on the GPU (BodyGrid::gpu), so it is never missing from the picture. offered_grids: those to send.
+	void set_drawn(bool on) { drawn_ = on; }
+	void offered_grids(std::vector<std::shared_ptr<const BodyGrid>> &out) const;
 	int far_islands_pending() const { return far_pending_.load(); }
 
 	// Pieces that could not leave the world (Docs/Handoff-BigPieces.md step 1). Each is counted once, however
@@ -210,6 +214,9 @@ public:
 		uint64_t room_total = 0;        // no room in the log when they were found
 		uint64_t room_never_total = 0;  // ... of them, those bigger than all the room: they hang
 		int room_waiting = 0;           // kept: looked for again once there is room
+		uint64_t pool_total = 0;        // no room in the objects pass's pool when they were found
+		uint64_t pool_never_total = 0;  // ... of them, those bigger than all of it: they hang
+		int pool_waiting = 0;           // kept: they fall once it has room
 		double look_ms_last = 0;        // worker ms of the last look for pieces over the limits
 		double look_fetch_ms_last = 0;  // ... of it, reading sectors
 		uint32_t look_sectors_last = 0;
@@ -220,6 +227,8 @@ public:
 	// uints of pieces' ops the log may hold (EditLog::piece_uints; the GPU's room by default; probes make it
 	// smaller).
 	uint64_t log_room() const { return log_room_; }
+	// The biggest grid the objects pass can hold (probes make it small).
+	void set_pool_room(uint64_t uints) { pool_room_ = std::min<uint64_t>(uints, OBJECT_POOL_UINTS); }
 	void set_log_room(uint64_t uints) { log_room_ = std::min<uint64_t>(uints, GEN_PIECE_UINTS); }
 	// Something of `uints` was refused for lack of room: a compaction would make some.
 	void ask_for_room(uint64_t uints);
@@ -338,7 +347,14 @@ private:
 		IslandResult result;
 		bool again = false;  // looked for before and refused: not counted again
 		std::shared_ptr<DetectSource> look;  // something counted as ground: to be looked at (start_look)
+		int waited = 0;      // calls it has waited for the renderer
+		bool taken = false;  // its result counted; `found` is what is left of it
+		bool idle = false;   // ... which waits for the pool, and is not in far_pending_ any more
 	};
+	std::vector<std::unique_ptr<FarDetect>> offered_;  // done, their pieces not all out of the world yet
+	bool drawn_ = false;
+	static constexpr int DRAWN_WAIT = 120;
+	bool take_offered(FarDetect &d, std::vector<Detached> &out);
 	// A piece as far as counting it goes.
 	struct PieceBox {
 		int32_t lo[3], hi[3];
@@ -354,6 +370,9 @@ private:
 	std::vector<NoRoom> no_room_;
 	std::vector<PieceBox> hanging_;     // too big, counted already (the last HANGING_KEPT)
 	static constexpr size_t HANGING_KEPT = 64;
+	std::vector<PieceBox> undrawable_;  // bigger than the objects pass's pool, likewise
+	static bool note_hanging(std::vector<PieceBox> &list, const PieceBox &b);
+	uint64_t pool_room_ = OBJECT_POOL_UINTS;
 	std::vector<PieceBox> looked_;      // found by looks since the last take (under results_mutex_)
 	IslandResult look_last_;            // under results_mutex_ (its islands dropped)
 	uint64_t looks_ = 0;                // under results_mutex_: done

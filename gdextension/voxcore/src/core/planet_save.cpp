@@ -169,8 +169,11 @@ std::vector<uint8_t> planet_save_bytes(const PlanetSave &s, const std::vector<co
 		o.put(b.body.spin);
 		o.put(b.body.density);
 		o.put(b.body.grid->dims);
-		o.list(b.body.grid->bits);
-		o.list(b.body.grid->values);
+		std::vector<uint64_t> bits;
+		std::vector<Value> values;
+		body_grid_flat(*b.body.grid, bits, values);
+		o.list(bits);
+		o.list(values);
 	}
 	o.end(at);
 
@@ -239,26 +242,22 @@ bool planet_save_read(const uint8_t *data, size_t size, PlanetSave &s, std::vect
 				in.get(b.body.vel);
 				in.get(b.body.spin);
 				b.body.density = in.get<float>();
-				auto g = std::make_shared<BodyGrid>();
-				in.get(g->dims);
-				if (!in.list(g->bits) || !in.list(g->values) || !finite(b.body.pose.pos, 3)) {
+				int32_t dims[3];
+				in.get(dims);
+				std::vector<uint64_t> bits;
+				std::vector<Value> values;
+				if (!in.list(bits) || !in.list(values) || !finite(b.body.pose.pos, 3)) {
 					return false;
 				}
 				for (int k = 0; k < 3; ++k) {
-					if (g->dims[k] < 1 || g->dims[k] > 4096) {
+					if (dims[k] < 1 || dims[k] > 4096) {
 						return false;
 					}
 				}
-				g->words_per_row = uint32_t(g->dims[0] + 63) / 64;
-				const size_t rows = size_t(g->dims[1]) * size_t(g->dims[2]);
-				if (g->bits.size() != rows * g->words_per_row) {
+				b.body.grid = body_grid_from_flat(dims, std::move(bits), values);
+				if (!b.body.grid) {
 					return false;
 				}
-				g->index_rows();
-				if (g->voxels == 0 || g->voxels != g->values.size()) {
-					return false;
-				}
-				b.body.grid = std::move(g);
 				s.bodies.push_back(std::move(b));
 			}
 		} else if (t == SCENE) {
