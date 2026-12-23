@@ -57,7 +57,17 @@ func _hold(place: String) -> void:
 	p.scene.set_process(false)
 	p._exact(true)
 	p._view(false)
-	await p._frames(6)
+	# Some of the ground can still be on its way after a jump, the scene settled or not: until three pictures are the same.
+	var was: PackedByteArray = await _picture()
+	var same := 0
+	for i in 60:
+		await p._frames(10)
+		var now: PackedByteArray = p._image().get_data()
+		same = same + 1 if now == was else 0
+		was = now
+		if same == 3:
+			return
+	print("[ambient] %s: the picture never stood still" % place)
 
 
 func _let_go() -> void:
@@ -133,6 +143,7 @@ func _apart_part() -> void:
 			_light(true)
 			_share(-1.0)
 			var plain := await _picture()
+			var again := _apart(plain, await _picture())  # the picture against itself: what the pass has no part in
 			_share(1.0)
 			var whole := await _picture()
 			_share(0.0)
@@ -143,7 +154,7 @@ func _apart_part() -> void:
 			_light(true)
 			var d := _apart(plain, whole)
 			# With shadows Off the sun's part goes through a second image: rounded once more.
-			p._check("%s: with all the ambient light left nothing changes" % name, d[1] <= (1 if mode == 0 else 0), "%d of %d pixels apart, by %d of 255 at most" % [d[0], d[2], d[1]])
+			p._check("%s: with all the ambient light left nothing changes" % name, d[1] <= (1 if mode == 0 else 0), "%d of %d pixels apart, by %d of 255 at most; two pictures without the pass: %d, by %d" % [d[0], d[2], d[1], again[0], again[1]])
 			var e := _apart(none, black)
 			var far := _apart(none, plain)
 			p._check("%s: with none left it is the picture of a black sky" % name, e[1] <= 1 and far[0] > 20000, "%d pixels apart, by %d of 255 at most (from the full picture %d, by %d)" % [e[0], e[1], far[0], far[1]])

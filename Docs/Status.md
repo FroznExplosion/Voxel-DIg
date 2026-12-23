@@ -3,6 +3,26 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-23: Ambient light, step 1: a pass that knows the ambient part (off; nothing looks different)
+
+Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Nothing is darker yet, and no setting leads here.
+
+- New `voxel_ambient.glsl`, after the march and the loose pieces and before the sun pass: it works out the fog again from the depth,
+  and what is left of the colour is the ambient part. **The marches and the objects pass are not changed.** (Handing the fog over in the
+  sun image's alpha, the handoff's idea, made the flat march 0.002-0.007 ms slower in every pair of runs.)
+- With shadows Off, the pass has the sun's part kept apart as well, and adds it itself.
+- `VoxelRenderer.ambient_share` (tests only): below 0, the default, the pass does not run; 0 to 1 is the share of the ambient light left.
+- New parts of `--shadow`, both worlds, a loose piece in every picture (`tools/shots/ambient_tests.gd`):
+  - `ambient-same`: with the pass off, the picture is the build before's **to the byte**: 12 views, shadows Off and Hard.
+  - `ambient-apart`: with all the light left, to the byte the picture without the pass (at most 1 of 255 with shadows Off: 16-bit floats
+    rounded twice). With none left, the picture of a world with a black sky, at most 1 of 255 apart. 36 checks in each world.
+  - These wait until three pictures are the same: just after a jump some ground is still on its way, though the scene says it is settled.
+- GPU time, uncapped, RTX 3070 Ti, other chats' headless probes running at times: the pass 0.008-0.017 ms when on (`ambient_gpu_ms`), nothing
+  when off. March 0.29-0.81 flat, 0.49-1.03 planet, the same with it on or off. `--fly`: march 0.689, sun 0.296, GPU frame 1.45 ms (1.46
+  before), no frame over 17.5 ms (worst 6.9). `--shadow` pieces 5 and 2.
+- Seen on the way, in the build before too: after the 1.2 km jump from `--shadow`'s valley to its steep place, some ground came out magenta
+  (the GPU's brick pages ran out). Not looked into.
+
 ## 2026-12-23: Big pieces break when they land hard (breaking on impact, steps 2 and 3)
 
 Plan and the falls it was measured on: [BreakPlan.md](BreakPlan.md). On in both worlds (`VoxelPhysics.breaking`).
