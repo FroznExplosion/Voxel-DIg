@@ -3,6 +3,53 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-23: Pieces up to 16.8 M voxels and 51 m fall (big pieces, step 5)
+
+Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). `IslandLimits` are 2^24 voxels and 1,024 long (was 262,144 and 256), raised in
+three stages with the probes run at each. A piece past them still hangs, and F1 says so.
+
+- Natural ground cut out, dropped and written back (`big_piece_probe`): **not a voxel fewer**, across a compaction while it falls.
+  Worker times:
+
+  | Piece | Voxels | Found | Write back at 80 degrees | Out of the world to falling |
+  |---|---|---|---|---|
+  | 5 m cube | 0.99 M | 48 ms | 21 ms | 16 ms |
+  | 8 m cube | 4.5 M | 115 ms | 68 ms | 36 ms |
+  | 10 m cube | 8.9 M | 108 ms | 116 ms (the handoff's 982) | 0.07 s |
+  | 6 x 30 x 6 m | 8.9 M | 99 ms | 129 ms (1,254) | 0.05 s |
+  | 6 x 45 x 6 m | 13.2 M | 94 ms | 135 ms (2,366) | 0.38 s |
+
+- **In the window, every frame from the cut to the write-back** (new `--fall --big`; RTX 3070 Ti, uncapped, sun shadows on, nothing else
+  running): 10 m cube worst 7.4 ms, 30 m tower toppling 9.5, 45 m tower toppling 5.4; means 1.8-1.9. The towers are in the
+  picture in every frame. The gate was 20 and 33 ms.
+- What it took:
+  - Writing back walks the piece's bricks, not every voxel of its turned box, for the very same op. It has a worker of its own, so it does
+    not hold up new pieces' shapes.
+  - A settled piece stays drawn and solid until the ground that replaces it is in the picture and has its collision (a second at most);
+    it blinked for some frames before. A loosened one is drawn as a body from the very frame the ground lets go of it, and
+    starts to fall once the whole cut is through.
+  - The ground's collision around a piece that is gone is dropped 0.5 ms a frame (was 15 ms in one).
+  - A cut that leaves more than 16 pieces takes the next ones when there is room under the 32-body cap: 40 at once all fall.
+  - The planet: a piece cut or settled while the next area is prepared is worked out for its grid on a worker (100 ms on the main thread
+    before), later edits wait their turn, and the switch waits for it. A 12 m ball (7.2 M voxels) falls through a switch
+    whole; slowest frame 12-23 ms, as a switch without it (`--planet-shots --part=big`).
+  - Planet saves hold falling pieces as their bricks (older saves are read). A piece that waits for room in the GPU's pool is saved as
+    cut loose, and falls after loading (`--part=save --waiting`).
+- Step 4's single long physics steps (25-240 ms) were other programs: on a quiet machine the 45 m tower's worst is 1.9 ms, but for
+  6.5 at the first step when it is dropped tilted; the 10 m cube's 3.3.
+- **What was too big to fall before now does.** `--shadow`'s pillar stood on a slab of 18 x 18 m in mid-air, which fell with it: it has a post now.
+- Checks: `big_piece_probe` 93, `island_probe` 7 (its slab is 18 M voxels now, and a 52 m bar), `body_probe` 11; every other headless probe;
+  `gpu_gen` 12, `gpu_ring` 56, `gpu_caps` 9; `--fall` 7, `--pieces` 2; `--shadow` check 13 and pieces 5, on the planet 10 and 2;
+  `--planet-shots` cross 2, keep 3, map 3, fall 5, bodies 6, big 1, spring 3, save 3 and load 8. With the CPU busy `water_bench_probe` 3
+  and 9 and `edit_probe` 3 (timings) fail now and then, in main too.
+- Known:
+  - A piece lands whole however hard it falls (breaking is the next work), and a tower on a neck one voxel wide still stands.
+  - The log's compacted head holds 8.4 M uints, about four 45 m towers lying at a slant. Past that a compaction fails, and
+    new pieces that find no room stay in the ground, counted on F1.
+  - Pieces refused for lack of room in the log, or still being looked for (0.1 s after the cut), are saved as ground: loaded, they hang
+    until they are dug at.
+  - A long thin piece at a slant takes up to 130 MB for a moment while it is found (a bit per voxel of its box).
+
 ## 2026-12-23: Water placed by hand (F)
 
 - F makes a ball of water as big as the dig size, standing on the ground aimed at (planet: within 60 m; flat world too). It is
@@ -34,7 +81,7 @@ Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as t
   | 6 x 45 x 6 m | 3,797-10,756 | 3.6-17 | 0.02-0.08 | 0.03-0.10 | 1.2 (one run 10.6) |
 
   Medians over a fall, the range over the six ways. Other programs were running (most during the tower's): single steps of 25 to 240 ms
-  in its runs come and go with the load and are to be looked at again on a quiet machine in step 5.
+  in its runs come and go with the load (step 5: they were the load).
 - All of them come to rest, none in the ground by a layer of voxels (at most 520 voxels of 9 million), and no step was without room for
   a contact; F1 says so if one ever is. A 5 m and a 10 m cube falling in a slot 5 cm wider than they are, and a pile of 16: the same.
 - `body_probe` 11, `debris_probe` 4, `island_probe` 6, `player_probe` 8, `jolt_probe` 3, `big_piece_probe` 63, `water_ring_probe` 18 and

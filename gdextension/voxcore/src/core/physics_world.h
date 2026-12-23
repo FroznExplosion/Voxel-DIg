@@ -57,7 +57,9 @@ public:
 	~TerrainCollision();
 
 	// The regions that need collision this frame ([lo, hi] in metres). Sectors overlapping one get a
-	// body; sectors farther than `keep_m` from every region are dropped.
+	// body; sectors farther than `keep_m` from every region are dropped, DROP_MS a frame (a big piece's hundreds
+	// at once were 15 ms, Docs/Handoff-BigPieces.md step 5).
+	static constexpr double DROP_MS = 0.5;
 	void clear_focus() { focus_.clear(); }
 	void add_focus(const double lo[3], const double hi[3]);
 	void set_keep_margin(double keep_m) { keep_m_ = keep_m; }
@@ -95,6 +97,7 @@ private:
 		bool has_body = false;
 		uint32_t body = 0;       // JPH::BodyID index+sequence
 		int boxes = 0;
+		bool far = false;        // out of every focus, to be dropped when there is time: not built any more
 	};
 	struct Result;
 	static uint64_t key(const IVec3s &s);

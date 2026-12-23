@@ -7,9 +7,10 @@ extends Node
 ## walked over an edge, the next face's rings swap in with no frame lacking them; T reaches all 20.
 ##     godot --path . res://scenes/planet.tscn -- --planet-shots --no-vsync   (worktree with override.cfg)
 ## Not of them, for it takes two runs with one file, one after the other (section 20): `--part=save --save=FILE` changes
-## the planet and ends (`--die`: killed instead, after a save), `--part=load --save=FILE` finds it all there.
+## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
+## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|water|spring` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -118,6 +119,8 @@ func _run() -> void:
 		await _fall()
 	if part == "" or part == "bodies":
 		await _bodies()
+	if part == "" or part == "big":
+		await _big()
 	if part == "" or part == "water":
 		await _water()
 	if part == "" or part == "spring":
@@ -1372,6 +1375,68 @@ func _spring() -> void:
 			"%.2f m3 of %.2f, %.2f m deep; %s" % [made, want, depth, scene.tool.last_action])
 
 
+## A ball 12 m across on a stem (7 M voxels, Docs/Handoff-BigPieces.md), cut through as the next area's rings are
+## ready: it falls through the switch, whole, and is ground again there.
+func _big() -> void:
+	var cam := scene.camera
+	var site := _site(true)
+	var d: Vector3 = _texel_middle(site[0])
+	var east := d.cross(Vector3.UP).normalized()
+	var g := scene.planet.surface_radius(d)
+	cam.scripted = true
+	cam.look_from(d * (g + 12.0) - east * 24.0, d * (g + 7.0))
+	await _wait_settled()
+	var rock := VoxelRings.make_value(Color(0.55, 0.5, 0.45), 3)
+	for k in 12:
+		scene.edit_sphere(d * (g + 0.4 * k), 0.8, 1, rock)
+	scene.edit_sphere(d * (g + 9.0), 6.0, 1, VoxelRings.make_value(Color(0.75, 0.15, 0.1), 3))
+	await _wait_settled()
+	await _frames(20)
+	await _shot_here("big_ball")
+	var area0 := scene.area
+	var next: Vector3 = _next_area(d)
+	scene.switch_margin_m = 0.0
+	var away := d.slerp(next, 45.0 / (d.angle_to(next) * scene.planet.get_radius()))
+	cam.look_from(away * (maxf(scene.planet.surface_radius(away), scene.planet.surface_radius(d)) + 12.0), d * (g + 6.0))
+	await _wait(func(): return scene.pending != null and scene._pending_settled > 0, 30000)
+	var refused0 := int(scene.world.get_island_stats().refused_size)
+	scene.edit_sphere(d * (g + 1.5), 1.4, 0, 0)
+	var ms := []
+	var t := Time.get_ticks_usec()
+	var t0 := t
+	var switched_at := -1.0
+	var carried := 0
+	var voxels := 0
+	var lost := 0
+	var seen := false
+	while Time.get_ticks_usec() - t0 < 60000000:
+		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		ms.append((now - t) / 1000.0)
+		t = now
+		var bodies: Array = scene.physics.get_bodies()
+		if not bodies.is_empty():
+			seen = true
+			voxels = maxi(voxels, int(bodies[0].voxels))
+		if switched_at < 0.0 and scene.area != area0 and scene.pending == null:
+			switched_at = (now - t0) / 1000.0
+			scene.switch_margin_m = 500.0
+			carried = bodies.size()
+			await _shot_here("big_carried")
+			t = Time.get_ticks_usec()
+		lost = int(scene.physics.get_body_stats().lost_total)
+		if seen and switched_at >= 0.0 and bodies.is_empty():
+			break
+	var home: bool = scene.physics.get_bodies().is_empty()
+	await _wait_settled()
+	await _shot_here("big_landed")
+	scene.switch_margin_m = 40.0
+	var worst: float = ms.max()
+	ms.sort()
+	check("a ball of 12 m falls through an area switch, whole, and is ground again", seen and home and carried == 1 and voxels > 6000000 and lost == 0 and int(scene.world.get_island_stats().refused_size) == refused0,
+			"%.2f M voxels; %d carried at %.0f ms, %d lost, home: %s; %d frames, 99%% under %.1f ms, the slowest (the switch in it) %.1f" % [voxels / 1e6, carried, switched_at, lost, home, ms.size(), ms[int(ms.size() * 0.99)], worst])
+
+
 func _facts_path() -> String:
 	return scene.saver.path + ".facts"
 
@@ -1436,19 +1501,24 @@ func _save_part() -> void:
 			"%d edits, %.1f kB; capture %.2f ms, written in %.1f ms on a thread; slowest frame meanwhile %.1f ms" % [
 			scene.saver.last.edits, scene.saver.last.file_bytes / 1024.0, scene.saver.last.capture_ms, scene.saver.last.write_ms, worst])
 	var die := "--die" in OS.get_cmdline_user_args()
+	var waiting := "--waiting" in OS.get_cmdline_user_args()
 	var fell := true
 	if not die:
+		if waiting:
+			scene.renderer.set_object_pool_room(0)
 		scene.edit_sphere(p * (pg + 0.9), 0.75, 0, 0)
-		fell = await _wait(func(): return int(scene.physics.get_body_stats().live) > 0, 5000)
+		fell = await _wait(func(): return int(scene.physics.get_body_stats().live) > 0 or int(scene.world.get_island_stats().refused_pool_waiting) > 0, 5000)
 		await get_tree().create_timer(0.15).timeout
 	var bodies: Array = scene.physics.get_bodies()
-	check("a pillar is falling as the scene ends", die or (fell and bodies.size() == 1), "%d piece(s)" % bodies.size())
+	check("a pillar is falling as the scene ends (--waiting: cut through, and waiting to)", die or (fell and bodies.size() == (0 if waiting else 1)), "%d piece(s)" % bodies.size())
 	await _wait(scene.tool.water_ready, 3000)
 	var f := FileAccess.open(_facts_path(), FileAccess.WRITE)
-	f.store_var({ "edits": scene.edits.get_count(), "area": scene.area, "texels": scene.planet.get_edited_texels(), "feet": scene.walker.feet,
+	# Pieces that wait (the pillar's top and crumbs of its rim) are saved as cut out and falling: an edit more each.
+	var still: int = scene.physics.get_offered_count() if waiting else 0
+	f.store_var({ "pieces": still if waiting else 1, "edits": scene.edits.get_count() + still, "area": scene.area, "texels": scene.planet.get_edited_texels(), "feet": scene.walker.feet,
 			"heading": cam.get_heading(), "pitch": cam.get_pitch(), "m3": _finite_m3(), "depth": depth, "spring": spring, "d": d, "g": g, "p": p,
 			"fan": _fan(d * (g + 4.0) - east * 7.0, d * g), "eye": d * (g + 4.0) - east * 7.0, "die": die,
-			"body": bodies[0].centre if bodies.size() == 1 else Vector3.ZERO })
+			"body": bodies[0].centre if bodies.size() == 1 else (p * (pg + 4.05) if waiting else Vector3.ZERO) })
 	f.close()
 	if die:
 		print("[planet] killed here")
@@ -1473,8 +1543,9 @@ func _load_part() -> void:
 	check("every edit is there, on the ground and on the far map, in the same area", scene.edits.get_count() == w.edits and scene.area == w.area
 			and scene.planet.get_edited_texels() == w.texels, "%d edits of %d, %d texels of %d" % [scene.edits.get_count(), w.edits, scene.planet.get_edited_texels(), w.texels])
 	if not w.die:
-		var c: Vector3 = bodies[0].centre if bodies.size() == 1 else Vector3.ZERO
-		check("the piece that was falling is where it was", bodies.size() == 1 and c.distance_to(w.body) < 0.6, "%d piece(s), %.2f m off" % [bodies.size(), c.distance_to(w.body)])
+		bodies.sort_custom(func(a, b): return a.voxels > b.voxels)
+		var c: Vector3 = bodies[0].centre if not bodies.is_empty() else Vector3.ZERO
+		check("the piece that was falling is where it was", bodies.size() == w.pieces and w.pieces > 0 and c.distance_to(w.body) < 0.6, "%d piece(s), %.2f m off" % [bodies.size(), c.distance_to(w.body)])
 	await _wait_settled()
 	await get_tree().create_timer(1.0).timeout
 	var feet := scene.walker.feet

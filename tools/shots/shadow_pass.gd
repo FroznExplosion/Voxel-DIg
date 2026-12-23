@@ -530,6 +530,8 @@ func _falling(c: Vector3) -> void:
 	var sun := _sun(45.0)
 	var p := c + Vector3(-5.0, 0.0, -3.0)
 	w.edit_box(p, p + Vector3(0.5, 6.0, 0.5), 1, VoxelRings.make_value(RED, 3))
+	# The slab stands on the ground: loose in the air it would fall too (pieces up to 51 m do).
+	w.edit_box(Vector3(c.x - 1.0, w.terrain_height(c.x, c.z) - 3.0, c.z - 1.0), c + Vector3(1.0, -0.5, 1.0), 1, VoxelRings.make_value(RED, 3))
 	var mid := p + Vector3(0.25, 3.5, 0.25)
 	var spot := mid - sun * (3.5 / sun.y)
 	scene.camera.look_from(spot + Vector3(1.0, 7.0, 6.0), spot + Vector3(-0.5, 0, 0))

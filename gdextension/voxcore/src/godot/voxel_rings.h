@@ -182,6 +182,7 @@ public:
 	}
 	// C++ (VoxelPhysics): settled bodies written back, a Fill op each (IslandPlan step 5). All or
 	// none: false when the GPU's room for pieces cannot take them.
+	bool edits_shown() const { return !set_ || (!ops_held_ && set_->edits_sent()); }  // sent to the renderer
 	bool add_ops_raw(const std::vector<vox::EditOp> &ops);
 	// The same for rings about to be left (the planet): what the log has no room for is only noted for the
 	// next rings (the mask journal). False when it is not on: those voxels are lost.
@@ -209,7 +210,9 @@ public:
 	// number `seen` on, made on a thread. While it is being made is_waiting_for_edits().
 	void start_log(const Ref<VoxelPlanetEdits> &store, int area, const vox::EditLog &from, size_t seen);
 	bool is_waiting_for_edits() const { return start_ != nullptr; }
-	bool has_all_edits() const { return !start_ && all_edits_; }  // false: some did not fit
+	bool has_all_edits() const { return !start_ && all_edits_ && incoming_.empty(); }  // false: some did not fit
+	// Pieces of another grid played in are still being worked out for this one (they and every edit after them wait).
+	bool is_catching_up() const { return !incoming_.empty(); }
 	size_t ops_at_start() const { return ops_at_start_; }  // of the log, those it started with
 	Dictionary get_start_stats() const;
 	// No cut waits to be looked at for loose pieces, and none found waits to be taken.
@@ -268,6 +271,17 @@ private:
 	};
 	std::unique_ptr<LogStart> start_;
 	bool all_edits_ = true;
+	// Edits that wait their turn: a big piece's 7 M voxels take 100 ms to work out for another grid, on a worker.
+	struct Incoming {
+		vox::EditOp op;
+		std::atomic<bool> done{ true };
+		bool reaches = true;  // something of it is within this grid
+		bool cut = false;     // made here (after_edit)
+	};
+	std::deque<std::shared_ptr<Incoming>> incoming_;
+	static constexpr uint32_t REMAP_BRICKS_NOW = 64;  // pieces up to this many bricks: at once
+	void take_incoming();
+	float play(const vox::EditOp &op);
 	size_t ops_at_start_ = 0;
 	double start_ms_ = 0.0, start_land_ms_ = 0.0;
 	void stop_start();

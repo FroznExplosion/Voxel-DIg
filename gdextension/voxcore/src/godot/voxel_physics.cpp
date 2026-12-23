@@ -134,9 +134,6 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 			std::lock_guard<std::mutex> lock(offered_mutex_);
 			offered_.swap(offered);
 		}
-		detached_.clear();
-		rings_->take_detached_raw(detached_);
-		// Specks (B7) drop straight onto what is under them, written at once; the rest are bodies.
 		std::vector<std::pair<vox::RingSet::Detached, int>> waiting;
 		waiting.swap(specks_);
 		for (auto &w : waiting) {
@@ -144,15 +141,7 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 				specks_.push_back({ std::move(w.first), w.second + 1 });
 			}
 		}
-		for (auto &d : detached_) {
-			if (write_back_ && d.shape.voxels < vox::BodySet::SPECK_VOXELS) {
-				if (!land_or_wait(d, 0)) {
-					specks_.push_back({ std::move(d), 0 });
-				}
-				continue;
-			}
-			bodies_->add(std::move(d));
-		}
+		take_pieces();
 	}
 	terrain_->clear_focus();
 	if (bodies_) {
@@ -165,6 +154,22 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 	}
 	terrain_->update(*source_, double(budget_ms));
 	last_update_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// Pieces the rings let go of: specks (B7) drop straight onto what is under them, written at once; the rest are bodies.
+void VoxelPhysics::take_pieces() {
+	detached_.clear();
+	rings_->take_detached_raw(detached_);
+	for (auto &d : detached_) {
+		if (write_back_ && d.shape.voxels < vox::BodySet::SPECK_VOXELS) {
+			if (!land_or_wait(d, 0)) {
+				specks_.push_back({ std::move(d), 0 });
+			}
+			continue;
+		}
+		bodies_->add(std::move(d));
+	}
+	rings_->ring_set()->set_body_room(bodies_->room());
 }
 
 bool VoxelPhysics::land_or_wait(vox::RingSet::Detached &d, int waited) {
@@ -271,6 +276,10 @@ bool VoxelPhysics::is_player_on_ground() const {
 
 void VoxelPhysics::step_bodies(float delta) {
 	if (bodies_ && terrain_) {
+		// The ground let go of them in this frame's update: drawn as bodies from this frame on, or they blink.
+		if (rings_.is_valid() && rings_->ring_set() && source_) {
+			take_pieces();
+		}
 		// Settled bodies go back into the world (IslandPlan step 5) while the rings take them.
 		Ref<VoxelRings> rings = rings_;
 		vox::BodySet::WriteBack write;
@@ -284,7 +293,11 @@ void VoxelPhysics::step_bodies(float delta) {
 		} else {
 			bodies_->set_water(vox::BodySet::WaterSurface());
 		}
-		bodies_->update(*terrain_, delta, write);
+		vox::BodySet::Shown shown;
+		if (write) {
+			shown = [rings]() { return rings->edits_shown(); };
+		}
+		bodies_->update(*terrain_, delta, write, shown);
 		// Bodies that hit the water this update splash it (WaterPlan section 16).
 		splash_buf_.clear();
 		bodies_->take_splashes(splash_buf_);
@@ -488,28 +501,41 @@ Dictionary VoxelPhysics::debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis
 		}
 	}
 	d["grid_wrong"] = wrong;
-	// As a save holds it: the bits as they were cut, the values in their order; and read back, the same piece.
+	// As a save holds it, and as older saves do: read back, the same piece both ways. A cut or altered file: refused, not read past its end.
+	auto alike = [&g](const std::shared_ptr<const vox::BodyGrid> &h) {
+		bool same = h && h->voxels == g->voxels && std::abs(h->density - g->density) < 0.01f && std::equal(h->dims, h->dims + 3, g->dims);
+		for (int32_t z = 0; same && z < g->dims[2]; ++z) {
+			for (int32_t y = 0; y < g->dims[1]; ++y) {
+				for (int32_t x = 0; x < g->dims[0]; ++x) {
+					vox::Value v = 0, w = 0;
+					const bool in = g->get(x, y, z, v);
+					same = same && in == h->get(x, y, z, w) && (!in || v == w);
+				}
+			}
+		}
+		return same;
+	};
+	t = Clock::now();
+	const auto bricks = vox::body_grid_from_bricks(g->dims, g->shift, std::vector<uint32_t>(g->delta->gpu));
+	d["save_read_ms"] = ms_since(t);
 	std::vector<uint64_t> bits;
 	std::vector<vox::Value> flat;
-	t = Clock::now();
 	vox::body_grid_flat(*g, bits, flat);
-	d["save_write_ms"] = ms_since(t);
-	bool same = bits == is.bits && flat.size() == size_t(g->voxels);
-	t = Clock::now();
-	const std::shared_ptr<const vox::BodyGrid> back = vox::body_grid_from_flat(g->dims, std::move(bits), flat);
-	d["save_read_ms"] = ms_since(t);
-	same = same && back && back->voxels == g->voxels && std::abs(back->density - g->density) < 0.01f;
-	size_t at = 0;
-	for (int32_t z = 0; same && z < g->dims[2]; ++z) {
-		for (int32_t y = 0; y < g->dims[1]; ++y) {
-			for (int32_t x = 0; x < g->dims[0]; ++x) {
-				vox::Value v = 0, w = 0;
-				const bool in = g->get(x, y, z, v), in2 = back->get(x, y, z, w);
-				same = same && in == in2 && (!in || (v == w && at < flat.size() && flat[at] == v));
-				at += in ? 1 : 0;
+	bool same = alike(bricks) && bits == is.bits && alike(vox::body_grid_from_flat(g->dims, std::move(bits), flat));
+	std::vector<uint32_t> bad(g->delta->gpu.begin(), g->delta->gpu.end() - 1);
+	same = same && (g->delta->gpu.size() == 8 + 6 * size_t(g->delta->bricks()) || !vox::body_grid_from_bricks(g->dims, g->shift, std::move(bad)));
+	// A voxel outside the box it says: refused too (this box is the cut's, its last layers may be empty).
+	int32_t small[3] = { g->dims[0], g->dims[1], g->dims[2] };
+	bool in_last = false;
+	while (!in_last && --small[0] > 0) {
+		for (int32_t z = 0; z < g->dims[2] && !in_last; ++z) {
+			for (int32_t y = 0; y < g->dims[1] && !in_last; ++y) {
+				vox::Value v = 0;
+				in_last = g->get(small[0], y, z, v);
 			}
 		}
 	}
+	same = same && (small[0] < 1 || !vox::body_grid_from_bricks(small, g->shift, std::vector<uint32_t>(g->delta->gpu)));
 	d["save_same"] = same;
 	vox::BodySet::Carried c;
 	c.grid = g;
@@ -553,6 +579,21 @@ void VoxelPhysics::copy_bodies(std::vector<vox::SavedBody> &out, std::vector<vox
 		std::copy(q, q + 4, b.chart);
 		b.body = std::move(c);
 		out.push_back(std::move(b));
+	}
+	// Those cut loose but still in the world (waiting for the renderer or for room): saved as out of it and falling, or
+	// they would hang after loading.
+	std::vector<std::pair<const vox::RingSet::Detached *, const vox::EditOp *>> still;
+	rings_->ring_set()->waiting_pieces(still);
+	for (const auto &[piece, carve] : still) {
+		vox::SavedBody b;
+		std::copy(q, q + 4, b.chart);
+		b.body.grid = piece->grid;
+		b.body.density = piece->grid->density;
+		for (int k = 0; k < 3; ++k) {
+			b.body.pose.pos[k] = double(piece->shape.lo[k]) * double(vox::VOXEL_SIZE_M);
+		}
+		out.push_back(std::move(b));
+		specks.push_back(vox::planet_piece_edit(*carve, q));
 	}
 	for (const auto &s : specks_) {
 		std::vector<vox::EditOp> ops;
@@ -712,6 +753,7 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["speck_ms_last"] = speck_ms_last_;
 	d["boxes_last"] = s.boxes_last;
 	d["shape_ms_last"] = s.shape_ms_last;
+	d["start_ms_last"] = s.start_ms_last;
 	d["step_ms_last"] = s.step_ms_last;
 	d["full_steps"] = int64_t(world_ ? world_->full_steps() : 0);
 	d["settled_total"] = int64_t(s.settled_total);

@@ -75,6 +75,7 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("are_islands_idle"), &VoxelRings::are_islands_idle);
 	ClassDB::bind_method(D_METHOD("is_waiting_for_edits"), &VoxelRings::is_waiting_for_edits);
 	ClassDB::bind_method(D_METHOD("has_all_edits"), &VoxelRings::has_all_edits);
+	ClassDB::bind_method(D_METHOD("is_catching_up"), &VoxelRings::is_catching_up);
 	ClassDB::bind_method(D_METHOD("get_start_stats"), &VoxelRings::get_start_stats);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sim_sectors"), "set_sim_sectors", "get_sim_sectors");
 	ClassDB::bind_method(D_METHOD("get_sim_stats"), &VoxelRings::get_sim_stats);
@@ -88,6 +89,7 @@ void VoxelRings::_bind_methods() {
 
 void VoxelRings::create(int rings, int seed, int threads) {
 	stop_start();
+	incoming_.clear();
 	all_edits_ = true;
 	ops_at_start_ = 0;
 	first_delta_ = false;
@@ -524,6 +526,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	to_grid(camera, cam_g);
 	set_->set_camera(cam_g[0], cam_g[1], cam_g[2]);
 	// Sector edits left over from big ops (Docs/BackendPlan.md B1), then the islands they cut.
+	take_incoming();
 	edit_apply_ms_last_ = set_->edits_queued() > 0 ? set_->apply_pending(EDIT_FRAME_MS) : 0.0;
 	run_detach();
 	{
@@ -968,9 +971,7 @@ float VoxelRings::edit_sphere(Vector3 centre, float radius, int mode, int value)
 		op.a[2] = int32_t(std::lround(g[2]));
 		op.r = std::max(1, int32_t(std::lround(double(radius) / vs)));
 	}
-	const double ms = set_->add_edit(op);
-	after_edit(op);
-	return float(ms);
+	return play(op);
 }
 
 float VoxelRings::edit_box(Vector3 lo, Vector3 hi, int mode, int value) {
@@ -998,9 +999,39 @@ float VoxelRings::edit_box(Vector3 lo, Vector3 hi, int mode, int value) {
 		op.b[1] = to_voxel(hi.y);
 		op.b[2] = to_voxel(hi.z);
 	}
+	return play(op);
+}
+
+float VoxelRings::play(const vox::EditOp &op) {
+	if (!incoming_.empty()) {
+		auto in = std::make_shared<Incoming>();
+		in->op = op;
+		in->cut = true;
+		incoming_.push_back(std::move(in));
+		return 0.0f;
+	}
 	const double ms = set_->add_edit(op);
 	after_edit(op);
 	return float(ms);
+}
+
+void VoxelRings::take_incoming() {
+	while (!incoming_.empty() && incoming_.front()->done.load(std::memory_order_acquire)) {
+		const std::shared_ptr<Incoming> in = std::move(incoming_.front());
+		incoming_.pop_front();
+		if (!in->reaches) {
+			continue;
+		}
+		if (set_->edits().piece_uints() + in->op.piece_uints() > set_->log_room()) {
+			ERR_PRINT_ONCE("VoxelRings: no room for more cut pieces in the edit log; some are not played in");
+			all_edits_ = false;
+			continue;
+		}
+		set_->add_edit(in->op, 0.0);
+		if (in->cut) {
+			after_edit(in->op);
+		}
+	}
 }
 
 void VoxelRings::after_edit(const vox::EditOp &op) {
@@ -1026,7 +1057,7 @@ void VoxelRings::run_detach() {
 }
 
 bool VoxelRings::add_ops_raw(const std::vector<vox::EditOp> &ops) {
-	if (!set_ || start_) {
+	if (!set_ || start_ || !incoming_.empty()) {
 		return false;
 	}
 	uint64_t uints = 0;
@@ -1124,23 +1155,24 @@ int VoxelRings::play_mask_edits(const Ref<VoxelMaskEdits> &e) {
 		return 0;
 	}
 	const bool same = std::memcmp(e->chart, chart_q_, sizeof(chart_q_)) == 0;
-	const vox::PlanetFace from = vox::planet_chart(e->chart);
-	int n = 0;
+	const vox::PlanetFace from = vox::planet_chart(e->chart), to = chart_;
 	for (const vox::EditOp &op : e->ops) {
-		vox::EditOp moved;
-		if (!same && !vox::planet_remap_piece(op, from, chart_, moved)) {
-			continue;  // out of this grid's reach
+		auto in = std::make_shared<Incoming>();
+		if (same) {
+			in->op = op;
+		} else if (op.delta && op.delta->bricks() <= REMAP_BRICKS_NOW) {
+			in->reaches = vox::planet_remap_piece(op, from, to, in->op);
+		} else {
+			in->done = false;
+			set_->run([in, op, from, to]() {
+				in->reaches = vox::planet_remap_piece(op, from, to, in->op);
+				in->done.store(true, std::memory_order_release);
+			});
 		}
-		const vox::EditOp &o = same ? op : moved;
-		if (set_->edits().piece_uints() + o.piece_uints() > set_->log_room()) {
-			ERR_PRINT_ONCE("VoxelRings: no room for more cut pieces in the edit log; some are not played in");
-			all_edits_ = false;
-			break;
-		}
-		set_->add_edit(o, 0.0);
-		n++;
+		incoming_.push_back(std::move(in));
 	}
-	return n;
+	take_incoming();
+	return int(e->ops.size());
 }
 
 void VoxelRings::start_log(const Ref<VoxelPlanetEdits> &store, int area, const vox::EditLog &from, size_t seen) {
@@ -1508,7 +1540,7 @@ bool VoxelRings::is_settled() const {
 	if (!set_) {
 		return false;
 	}
-	if (start_ || first_delta_ || ops_held_) {
+	if (start_ || first_delta_ || ops_held_ || !incoming_.empty()) {
 		return false;
 	}
 	const vox::RingSet::Stats s = set_->stats();

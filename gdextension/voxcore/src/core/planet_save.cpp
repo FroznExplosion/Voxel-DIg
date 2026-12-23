@@ -14,7 +14,9 @@ namespace {
 constexpr uint32_t tag(const char (&t)[5]) {
 	return uint32_t(uint8_t(t[0])) | (uint32_t(uint8_t(t[1])) << 8) | (uint32_t(uint8_t(t[2])) << 16) | (uint32_t(uint8_t(t[3])) << 24);
 }
-constexpr uint32_t WORLD = tag("WRLD"), EDITS = tag("EDIT"), WATER = tag("WATR"), BODIES = tag("BODY"), SCENE = tag("SCNE");
+constexpr uint32_t WORLD = tag("WRLD"), EDITS = tag("EDIT"), WATER = tag("WATR"), SCENE = tag("SCNE"),
+		BODIES = tag("BODY"),  // before 2026-12-23: a bit per voxel of a piece's box, 4 bytes per solid one
+		PIECES = tag("PIEC");  // its bricks, as they are in memory
 
 struct Out {
 	std::vector<uint8_t> b;
@@ -159,7 +161,7 @@ std::vector<uint8_t> planet_save_bytes(const PlanetSave &s, const std::vector<co
 	}
 	o.end(at);
 
-	at = o.begin(BODIES);
+	at = o.begin(PIECES);
 	o.put(uint32_t(s.bodies.size()));
 	for (const SavedBody &b : s.bodies) {
 		o.put(b.chart);
@@ -169,11 +171,8 @@ std::vector<uint8_t> planet_save_bytes(const PlanetSave &s, const std::vector<co
 		o.put(b.body.spin);
 		o.put(b.body.density);
 		o.put(b.body.grid->dims);
-		std::vector<uint64_t> bits;
-		std::vector<Value> values;
-		body_grid_flat(*b.body.grid, bits, values);
-		o.list(bits);
-		o.list(values);
+		o.put(b.body.grid->shift);
+		o.list(b.body.grid->delta->gpu);
 	}
 	o.end(at);
 
@@ -232,7 +231,7 @@ bool planet_save_read(const uint8_t *data, size_t size, PlanetSave &s, std::vect
 				}
 				s.water.push_back(std::move(w));
 			}
-		} else if (t == BODIES) {
+		} else if (t == BODIES || t == PIECES) {
 			const uint32_t count = in.get<uint32_t>();
 			for (uint32_t i = 0; i < count && in.ok; ++i) {
 				SavedBody b;
@@ -242,19 +241,31 @@ bool planet_save_read(const uint8_t *data, size_t size, PlanetSave &s, std::vect
 				in.get(b.body.vel);
 				in.get(b.body.spin);
 				b.body.density = in.get<float>();
-				int32_t dims[3];
+				int32_t dims[3], shift[3] = { 0, 0, 0 };
 				in.get(dims);
-				std::vector<uint64_t> bits;
-				std::vector<Value> values;
-				if (!in.list(bits) || !in.list(values) || !finite(b.body.pose.pos, 3)) {
+				if (!in.ok || !finite(b.body.pose.pos, 3)) {
 					return false;
 				}
-				for (int k = 0; k < 3; ++k) {
-					if (dims[k] < 1 || dims[k] > 4096) {
+				if (t == PIECES) {
+					std::vector<uint32_t> gpu;
+					in.get(shift);
+					if (!in.list(gpu)) {
 						return false;
 					}
+					b.body.grid = body_grid_from_bricks(dims, shift, std::move(gpu));
+				} else {
+					std::vector<uint64_t> bits;
+					std::vector<Value> values;
+					if (!in.list(bits) || !in.list(values)) {
+						return false;
+					}
+					for (int k = 0; k < 3; ++k) {
+						if (dims[k] < 1 || dims[k] > 4096) {
+							return false;
+						}
+					}
+					b.body.grid = body_grid_from_flat(dims, std::move(bits), values);
 				}
-				b.body.grid = body_grid_from_flat(dims, std::move(bits), values);
 				if (!b.body.grid) {
 					return false;
 				}

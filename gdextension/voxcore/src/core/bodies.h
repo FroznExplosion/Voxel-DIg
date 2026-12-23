@@ -24,6 +24,7 @@
 #include "core/physics_world.h"
 #include "core/rings.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -97,8 +98,12 @@ public:
 	// world by `dt`, read the poses, drop bodies that fell out of the world or are over the cap.
 	// `write` (may be empty: no write-back) applies a settled body's Fill op to the world and
 	// returns false when it cannot (the body then stays).
+	// `shown`: every edit so far is in the picture. A written body stays drawn and solid until then and until the
+	// ground's collision has it (SHOWN_WAIT frames at most), so a big one does not blink out nor drop what lies on it.
+	// Nor does a new one start before then: a big cut is made over several frames, and it would lie in what is left.
 	using WriteBack = std::function<bool(const std::vector<EditOp> &ops)>;
-	void update(const TerrainCollision &tc, float dt, const WriteBack &write = WriteBack());
+	using Shown = std::function<bool()>;
+	void update(const TerrainCollision &tc, float dt, const WriteBack &write = WriteBack(), const Shown &shown = Shown());
 
 	// The renderer's copy (thread-safe).
 	void snapshot(std::vector<ObjectView> &out) const;
@@ -156,6 +161,7 @@ public:
 		int refused_waiting = 0;      // ... still waiting for it (they stay where they are)
 		int boxes_last = 0;      // boxes of the last shape built
 		double shape_ms_last = 0; // worker ms of the last shape
+		double start_ms_last = 0; // from out of the world to falling: its shape, then the ground's collision without it
 		double step_ms_last = 0;
 		uint64_t settled_total = 0;   // written back into the world
 		uint64_t evicted_total = 0;   // over the cap: written back where they were (not lost)
@@ -176,6 +182,7 @@ public:
 	};
 	Contacts debug_contacts(bool jolt);
 	void set_max_bodies(int n) { max_bodies_ = n; }
+	int room() const { return entries_.empty() ? INT32_MAX : max_bodies_ - int(entries_.size()); }  // more under the cap
 
 private:
 	struct Shape;
@@ -184,19 +191,23 @@ private:
 		uint32_t id = 0;
 		std::shared_ptr<const BodyGrid> grid;
 		// FROZEN: over the cap, static in the Jolt world until it is written back where it stopped.
-		enum State : uint8_t { BUILDING, WAITING, LIVE, FROZEN } state = BUILDING;
+		// WRITTEN: in the world's log, still solid and drawn until the world shows it and is solid there.
+		enum State : uint8_t { BUILDING, WAITING, LIVE, FROZEN, WRITTEN } state = BUILDING;
 		uint32_t body = 0;        // JPH::BodyID index+sequence (in_jolt)
 		bool in_jolt = false;     // LIVE or FROZEN
 		BodyPose pose, prev;
 		double lo[3] = {}, hi[3] = {};  // world bounds (metres) for the collision focus
 		double spawn_y = 0;
 		float vel[3] = {}, spin[3] = {};  // when added
+		std::chrono::steady_clock::time_point came;  // out of the world
 		uint64_t order = 0;       // arrival order (the oldest go first over the cap)
 		bool on_walker = false;   // touching the walker's box at the last update
 		int asleep = 0;           // frames asleep in a row
 		bool settling = false;    // a voxelization is on a worker, or done and held
 		std::shared_ptr<Settle> held;  // voxelized, not written yet
 		int retry = 0;            // frames until it is offered again
+		int written = 0;          // frames since it was written
+		int ready = 0;            // frames its shape has waited to start
 		bool refused = false;     // counted in refused_total
 		float density = 2000.f;   // kg/m^3 it was made with
 		float wet = 0.f;          // the share of it under water at the last update
@@ -204,7 +215,8 @@ private:
 		float flow_slept[2] = { 0.f, 0.f };  // ... and the current then
 	};
 	PhysicsWorld &world_;
-	std::unique_ptr<JobPool> pool_;
+	std::unique_ptr<JobPool> pool_;         // shapes
+	std::unique_ptr<JobPool> settle_pool_;  // write-backs: a big one holds up no new piece's shape
 	std::vector<Entry> entries_;
 	std::mutex shapes_mutex_;
 	std::vector<std::unique_ptr<Shape>> shapes_;  // finished on workers

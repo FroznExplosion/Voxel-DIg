@@ -201,7 +201,17 @@ public:
 	void take_far_islands(std::vector<Detached> &out);
 	// A renderer draws the bodies (off by default): a found piece then leaves the world only once its grid is
 	// on the GPU (BodyGrid::gpu), so it is never missing from the picture. offered_grids: those to send.
+	// Something else for the workers (the rings' builds first). Not run any more once these rings go.
+	void run(std::function<void()> job) { pool_->push(1, std::move(job)); }
 	void set_drawn(bool on) { drawn_ = on; }
+	// Every edit is in the rings and sent or handed out to be generated on the GPU (moves of the rings: ring 0's count too).
+	bool edits_sent() const;
+	// How many more bodies there may be: a cut into more than max_islands pieces waits with the rest until there is
+	// room for as many again. Told once a frame, when the pieces that came out are bodies.
+	void set_body_room(int n) { body_room_ = n; }
+	// Pieces found and still in the world (waiting for the renderer or for room), each with the op that takes it out:
+	// for a save. Not those the world changed under since: they are being looked for again.
+	void waiting_pieces(std::vector<std::pair<const Detached *, const EditOp *>> &out) const;
 	void offered_grids(std::vector<std::shared_ptr<const BodyGrid>> &out) const;
 	int far_islands_pending() const { return far_pending_.load(); }
 
@@ -348,11 +358,13 @@ private:
 		bool again = false;  // looked for before and refused: not counted again
 		std::shared_ptr<DetectSource> look;  // something counted as ground: to be looked at (start_look)
 		int waited = 0;      // calls it has waited for the renderer
+		int out = 0;         // pieces of it that left the world
 		bool taken = false;  // its result counted; `found` is what is left of it
 		bool idle = false;   // ... which waits for the pool, and is not in far_pending_ any more
 	};
 	std::vector<std::unique_ptr<FarDetect>> offered_;  // done, their pieces not all out of the world yet
 	bool drawn_ = false;
+	int body_room_ = INT32_MAX;
 	static constexpr int DRAWN_WAIT = 120;
 	bool take_offered(FarDetect &d, std::vector<Detached> &out);
 	// A piece as far as counting it goes.

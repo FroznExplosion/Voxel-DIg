@@ -1,6 +1,7 @@
 // Engine-agnostic. NO Godot headers here.
 #include "core/rings.h"
 
+#include "core/bodies.h"
 #include "core/far_terrain.h"
 #include "core/planet.h"
 
@@ -611,6 +612,18 @@ size_t RingSet::ring0_applied() const {
 	return apply_queue_[0].front().op;
 }
 
+bool RingSet::edits_sent() const {
+	if (edits_queued() > 0 || !gpu_edit_pending_.empty()) {
+		return false;
+	}
+	for (const auto &r : rings_) {
+		if (r->started && r->world && r->world->dirty_slot_count() > 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
 size_t RingSet::edits_queued() const {
 	size_t n = 0;
 	for (const auto &q : apply_queue_) {
@@ -840,6 +853,9 @@ void RingSet::start_detect(const EditOp &op, const IslandLimits &limits, bool ag
 			d->carves.emplace_back();
 			det.grid = make_body_grid(is, values, &d->carves.back());
 			det.shape = std::move(is);
+			if (det.shape.voxels >= BodySet::SPECK_VOXELS) {
+				det.shape.bits = {};  // only specks are looked at voxel by voxel after this (up to 130 MB of a slanted piece's box)
+			}
 			d->found.push_back(std::move(det));
 		}
 		d->result.islands.clear();
@@ -1019,7 +1035,6 @@ bool RingSet::take_offered(FarDetect &d, std::vector<Detached> &out) {
 		if (d.look && !d.again && (d.limits.max_voxels < wide.max_voxels || d.limits.max_extent < wide.max_extent)) {
 			start_look(d.op, d.limits, std::move(d.look));
 		}
-		refused_.count_total += d.result.cut_short && !d.again ? 1 : 0;
 	}
 	NoRoom none;
 	std::vector<Detached> left;
@@ -1064,10 +1079,13 @@ bool RingSet::take_offered(FarDetect &d, std::vector<Detached> &out) {
 			none.pieces.push_back(box);
 			continue;
 		}
+		d.out++;
+		body_room_--;
 		add_edit(d.carves[k], 0.0);  // applied within the per-frame edit budget (B8: little main-thread time)
 		out.push_back(std::move(det));
 	}
-	if (!none.pieces.empty()) {
+	const bool none_refused = !none.pieces.empty();  // they are looked for again with room
+	if (none_refused) {
 		none.op = d.op;
 		none.limits = d.limits;
 		ask_for_room(none.uints);
@@ -1076,6 +1094,19 @@ bool RingSet::take_offered(FarDetect &d, std::vector<Detached> &out) {
 	d.found = std::move(left);
 	d.carves = std::move(left_carves);
 	if (d.found.empty()) {
+		if (d.result.cut_short) {
+			// A cut into more than max_islands pieces: the next ones, now that these are out. None came out: the same
+			// would be found again.
+			if (d.out == 0) {
+				refused_.count_total += none_refused ? 0 : 1;
+			} else if (body_room_ >= int(d.limits.max_islands)) {
+				start_detect(d.op, d.limits, d.again);
+			} else {
+				far_pending_ -= d.idle ? 0 : 1;  // when others have settled
+				d.idle = true;
+				return false;
+			}
+		}
 		return true;
 	}
 	// The rest wait for others to settle and leave the pool. Nothing else waits for them (is_settled).
@@ -1091,6 +1122,22 @@ void RingSet::offered_grids(std::vector<std::shared_ptr<const BodyGrid>> &out) c
 		for (const Detached &det : d->found) {
 			if (det.grid->gpu_uints() <= pool_room_) {
 				out.push_back(det.grid);
+			}
+		}
+	}
+}
+
+void RingSet::waiting_pieces(std::vector<std::pair<const Detached *, const EditOp *>> &out) const {
+	const std::shared_ptr<const EditList> ops = edits_.snapshot();
+	std::vector<uint32_t> later;
+	for (const auto &d : offered_) {
+		for (size_t k = 0; k < d->found.size(); ++k) {
+			later.clear();
+			if (ops && ops->size() > d->ops_seen) {
+				ops->touching(d->ops_seen, 0, d->found[k].shape.lo, d->found[k].shape.hi, later);
+			}
+			if (later.empty()) {
+				out.push_back({ &d->found[k], &d->carves[k] });
 			}
 		}
 	}

@@ -69,6 +69,9 @@ func _pieces(planet: VoxelPlanet, baked: VoxelPlanet, rng: RandomNumberGenerator
 			planet.edit_pieces(e)
 			ms += (Time.get_ticks_usec() - t0) / 1000.0
 			count += 1
+		while rings.is_catching_up():  # big pieces of another grid are worked out on a worker
+			rings.update(c * 2000.0, 8.0, 64 << 20)
+			OS.delay_msec(1)
 		for t in _texels(planet, c, 30):
 			var y: int = planet.map_texel(t[0], t[1], t[2])
 			if y == baked.map_texel(t[0], t[1], t[2]):
