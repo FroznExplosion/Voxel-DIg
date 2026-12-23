@@ -906,6 +906,8 @@ func _run() -> void:
 		await get_tree().process_frame
 	var part := _start()
 	_find_places()
+	if part.begins_with("ambient"):
+		await load("res://tools/shots/ambient_tests.gd").new(self).run(part)
 	if part in ["", "still"]:
 		await _still_part()
 	if part in ["", "check"]:

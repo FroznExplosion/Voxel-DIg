@@ -34,7 +34,8 @@ namespace godot {
 //      VoxelWorld.pack_uploads; no read-backs),
 //   2. dispatches the primary march (shaders/voxel_march.glsl) into its own storage images,
 //   2b. draws the voxel bodies of `physics` over it (shaders/voxel_objects.glsl, run_objects),
-//   2c. with sun_shadows on, adds the direct sun, which 2 and 2b then keep apart (run_shadow),
+//   2c. with ambient_share set, takes away what is hidden of the ambient light (run_ambient),
+//   2d. with sun_shadows on, adds the direct sun, which 2 and 2b then keep apart (run_shadow),
 //   3. draws a full-screen triangle into Godot's colour + velocity + depth framebuffer
 //      (shaders/voxel_composite.glsl) with gl_FragDepth and a GREATER_OR_EQUAL depth test, so
 //      Godot's meshes and voxels occlude each other, and FSR2/TAA get voxel motion vectors.
@@ -90,6 +91,11 @@ public:
 	// disc, one a frame, for FSR2 or TAA to average (without them as 1).
 	void set_sun_shadows(int v) { sun_shadows_ = v; }
 	int get_sun_shadows() const { return sun_shadows_; }
+	// Ambient light (Docs/Handoff-Lighting.md), rings only. Below 0 (the default) it is the marches' own, the same
+	// everywhere. TESTS ONLY so far: 0..1, the share of it that the ambient pass (shaders/voxel_ambient.glsl)
+	// leaves; 1 changes nothing.
+	void set_ambient_share(float v) { ambient_share_ = v; }
+	float get_ambient_share() const { return ambient_share_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here
 	float get_lod_distance() const { return lod_distance_; }
 	// The GPU sector pass: false (default) = one workgroup per sector (gen_sectors.glsl); true =
@@ -138,6 +144,7 @@ private:
 	std::atomic<bool> hidden_{ false };
 	std::atomic<int> march_flags_{ 0 };
 	std::atomic<int> sun_shadows_{ 0 };
+	std::atomic<float> ambient_share_{ -1.0f };
 	std::atomic<float> lod_distance_{ 40.0f };
 	Vector3 sun_dir_ = Vector3(0.4f, 0.8f, 0.3f);
 	Color sun_color_ = Color(1.0f, 0.95f, 0.85f);
@@ -188,6 +195,10 @@ private:
 	RID shadow_shader_, shadow_pipeline_;
 	RID planet_shadow_shader_, planet_shadow_pipeline_;
 	void run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const float *chart);
+	// The ambient pass, before the sun pass: takes the hidden part of the ambient light out of img_color_, and adds
+	// img_sun_ itself when add_sun (shadows off). fogged: the march put the flat world's fog over it. rings_push is the march's.
+	RID ambient_shader_, ambient_pipeline_;
+	void run_ambient(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, float share, bool add_sun, bool fogged);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
 	Ref<VoxelWater> water_;
 	Ref<VoxelPlanet> planet_;
@@ -246,7 +257,7 @@ private:
 
 	// Results.
 	mutable std::mutex stats_mutex_;
-	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, shadow_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, shadow_gpu_ms_ = 0.0, ambient_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
 	double gen_gpu_ms_ = 0.0;
 	double gen_cost_ms_ = 0.0;        // render thread: the last measured generation frame, for the rings' budget
 	uint32_t gen_cost_sectors_ = 0;
