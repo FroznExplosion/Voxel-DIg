@@ -6,8 +6,10 @@
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
@@ -34,6 +36,7 @@ constexpr float BODY_CONVEX_RADIUS = 0.01f;
 constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a body
 constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
+constexpr float HULL_FILL = 0.7f;          // a fragment filling less of its hull (a shell, an arch) keeps its boxes
 constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
 constexpr int SHOWN_WAIT = 60;             // a written body stays drawn this long at most
 constexpr int WRITE_RETRY_FRAMES = 30;     // the world had no room for it: offered again this much later
@@ -46,6 +49,7 @@ struct BodySet::Shape {
 	uint32_t id = 0;
 	JPH::RefConst<JPH::Shape> shape;
 	int boxes = 0;
+	float fill = 0.f;
 	double ms = 0;
 };
 
@@ -243,6 +247,56 @@ bool BodySet::land_speck(const RingSet::Detached &d, const OccupancySource *src,
 	return true;
 }
 
+// Called on Jolt's threads, within the step.
+struct BodySet::Listener final : JPH::ContactListener {
+	struct Hit {
+		uint32_t body;
+		JPH::RVec3 at;
+		float closing;
+	};
+	std::mutex mutex;
+	std::vector<Hit> hits;
+	void OnContactAdded(const JPH::Body &a, const JPH::Body &b, const JPH::ContactManifold &m, JPH::ContactSettings &) override {
+		JPH::RVec3 p = JPH::RVec3::sZero();
+		const JPH::uint n = m.mRelativeContactPointsOn1.size();
+		for (JPH::uint i = 0; i < n; ++i) {
+			p += m.GetWorldSpaceContactPointOn1(i) / float(n);
+		}
+		const float closing = (a.GetPointVelocity(p) - b.GetPointVelocity(p)).Dot(m.mWorldSpaceNormal);
+		if (closing < IMPACT_MIN) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock(mutex);
+		for (const JPH::Body *o : { &a, &b }) {
+			if (o->IsDynamic()) {
+				hits.push_back(Hit{ o->GetID().GetIndexAndSequenceNumber(), p, closing });
+			}
+		}
+	}
+};
+
+void BodySet::record_impacts(bool on) {
+	world_.impl().system.SetContactListener(nullptr);
+	listener_.reset();
+	if (on) {
+		listener_ = std::make_unique<Listener>();
+		world_.impl().system.SetContactListener(listener_.get());
+	}
+}
+
+namespace {
+// Fall and spin, J.
+double kinetic(const JPH::Body &b) {
+	const JPH::MotionProperties *mp = b.GetMotionProperties();
+	const JPH::Vec3 w = (b.GetRotation() * mp->GetInertiaRotation()).Conjugated() * b.GetAngularVelocity(), inv = mp->GetInverseInertiaDiagonal();
+	double e = 0.5 * double(b.GetLinearVelocity().LengthSq()) / double(mp->GetInverseMass());
+	for (int k = 0; k < 3; ++k) {
+		e += inv[k] > 0.f ? 0.5 * double(w[k]) * double(w[k]) / double(inv[k]) : 0.0;
+	}
+	return e;
+}
+} // namespace
+
 BodySet::BodySet(PhysicsWorld &world, int threads) :
 		world_(world) {
 	pool_ = std::make_unique<JobPool>(std::max(1, threads));
@@ -252,6 +306,7 @@ BodySet::BodySet(PhysicsWorld &world, int threads) :
 BodySet::~BodySet() {
 	pool_.reset();  // workers post into shapes_ and settles_
 	settle_pool_.reset();
+	record_impacts(false);
 	walker_drop();
 	for (Entry &e : entries_) {
 		remove(e);
@@ -315,6 +370,24 @@ void BodySet::take_all(std::vector<Carried> &out) {
 	waiting_shapes_.clear();
 	stats_.bodies = stats_.live = stats_.awake = 0;
 	publish();
+}
+
+bool BodySet::take_one(uint32_t id, Carried &out, double com[3]) {
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		Entry &e = entries_[i];
+		if (e.id != id || e.state != Entry::LIVE) {
+			continue;
+		}
+		out = carried(e);
+		const JPH::RVec3 c = world_.impl().system.GetBodyInterfaceNoLock().GetCenterOfMassPosition(JPH::BodyID(e.body));
+		for (int k = 0; k < 3; ++k) {
+			com[k] = double(c[k]);
+		}
+		remove(e);
+		entries_.erase(entries_.begin() + std::ptrdiff_t(i));
+		return true;
+	}
+	return false;
 }
 
 void BodySet::write_all(std::vector<EditOp> &ops) {
@@ -384,7 +457,36 @@ void BodySet::add_entry(Entry &&e) {
 			b->SetDensity(density);
 			return b;
 		};
-		if (halves.size() == 1) {
+		if (grid->breaks > 0 && halves.size() > 1) {
+			// Its hull (boxes on a slanted break are stairs of thousands: two such faces took 50 to 1,000 ms a step, hulls
+			// 6 to 20, Docs/BreakPlan.md), from its farthest corners along 160 directions spread over the sphere.
+			JPH::Array<JPH::Vec3> pts;
+			for (int i = 0; i < 160; ++i) {
+				const float y = 1.f - 2.f * (float(i) + 0.5f) / 160.f, r = std::sqrt(1.f - y * y), a = 2.39996323f * float(i);
+				const JPH::Vec3 d(r * std::cos(a), y, r * std::sin(a)), ad = d.Abs();
+				float most = -1e30f;
+				size_t at = 0;
+				for (size_t k = 0; k < halves.size(); ++k) {
+					const float v = centres[k].Dot(d) + halves[k].Dot(ad);
+					if (v > most) {
+						most = v;
+						at = k;
+					}
+				}
+				pts.push_back(centres[at] + halves[at] * d.GetSign());
+			}
+			JPH::ConvexHullShapeSettings hs(pts, BODY_CONVEX_RADIUS);
+			JPH::ShapeSettings::ShapeResult res = hs.Create();
+			const float volume = float(grid->voxels) * vs * vs * vs;
+			if (res.IsValid() && volume >= HULL_FILL * res.Get()->GetVolume()) {
+				s->fill = volume / res.Get()->GetVolume();
+				static_cast<JPH::ConvexShape *>(res.Get().GetPtr())->SetDensity(density * s->fill);
+				s->shape = res.Get();
+			}
+		}
+		if (s->shape) {
+			// (the hull)
+		} else if (halves.size() == 1) {
 			JPH::RotatedTranslatedShapeSettings rts(centres[0], JPH::Quat::sIdentity(), box(0));
 			JPH::ShapeSettings::ShapeResult res = rts.Create();
 			if (res.IsValid()) {
@@ -420,27 +522,32 @@ struct SumHits final : JPH::CollideShapeCollector {
 } // namespace
 
 BodySet::Contacts BodySet::debug_contacts(bool jolt) {
-	Contacts best;
-	if (entries_.empty() || entries_[0].state != Entry::LIVE) {
-		return best;
-	}
+	Contacts all;
 	JPH::PhysicsSystem &sys = world_.impl().system;
-	const JPH::BodyID self(entries_[0].body);
-	const JPH::TransformedShape ts = sys.GetBodyInterfaceNoLock().GetTransformedShape(self);
 	JPH::CollideShapeSettings cs;
 	cs.mMaxSeparationDistance = sys.GetPhysicsSettings().mSpeculativeContactDistance;
 	set_compound_turned(!jolt);
-	for (int k = 0; k < 3; ++k) {
-		SumHits hits;
-		const auto t0 = Clock::now();
-		sys.GetNarrowPhaseQueryNoLock().CollideShape(ts.mShape, ts.GetShapeScale(), ts.GetCenterOfMassTransform(), cs, JPH::RVec3::sZero(), hits, {}, {}, JPH::IgnoreSingleBodyFilter(self));
-		hits.c.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-		if (k == 0 || hits.c.ms < best.ms) {
-			best = hits.c;
+	for (const Entry &e : entries_) {
+		if (e.state != Entry::LIVE) {
+			continue;
 		}
+		const JPH::BodyID self(e.body);
+		const JPH::TransformedShape ts = sys.GetBodyInterfaceNoLock().GetTransformedShape(self);
+		double ms = 1e9;
+		SumHits hits;
+		for (int k = 0; k < 3; ++k) {
+			hits = SumHits();
+			const auto t0 = Clock::now();
+			sys.GetNarrowPhaseQueryNoLock().CollideShape(ts.mShape, ts.GetShapeScale(), ts.GetCenterOfMassTransform(), cs, JPH::RVec3::sZero(), hits, {}, {}, JPH::IgnoreSingleBodyFilter(self));
+			ms = std::min(ms, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+		}
+		all.ms += ms;
+		all.hits += hits.c.hits;
+		all.deepest = std::max(all.deepest, hits.c.deepest);
+		all.which += hits.c.which;
 	}
 	set_compound_turned(true);
-	return best;
+	return all;
 }
 
 void BodySet::add_focus(TerrainCollision &tc) const {
@@ -745,6 +852,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	for (auto &s : done) {
 		stats_.boxes_last = s->boxes;
 		stats_.shape_ms_last = s->ms;
+		stats_.hulls_total += s->fill > 0.f ? 1 : 0;
 		const uint32_t id = s->id;
 		waiting_shapes_[id] = std::shared_ptr<Shape>(std::move(s));
 	}
@@ -782,9 +890,63 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	buoyancy(dt);
 	walker_step(std::clamp(dt, 0.0f, 1.0f / 30.0f));
 	// Step.
+	struct Before {
+		const JPH::Body *b;
+		uint32_t id;
+		double e;
+		JPH::Vec3 v, w;
+	};
+	std::vector<Before> before;
+	steps_++;
+	if (listener_) {
+		for (const Entry &e : entries_) {
+			const JPH::Body *b = e.state == Entry::LIVE ? world_.impl().system.GetBodyLockInterfaceNoLock().TryGetBody(JPH::BodyID(e.body)) : nullptr;
+			if (b && b->IsActive()) {
+				before.push_back({ b, e.id, kinetic(*b), b->GetLinearVelocity(), b->GetAngularVelocity() });
+			}
+		}
+	}
 	const auto t0 = Clock::now();
 	world_.step(std::clamp(dt, 0.0f, 1.0f / 30.0f));
 	stats_.step_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+	for (const Before &x : before) {
+		Impact m;
+		m.id = x.id;
+		m.step = steps_;
+		m.mass = 1.0 / double(x.b->GetMotionProperties()->GetInverseMass());
+		m.had = x.e;
+		m.lost = x.e - kinetic(*x.b);
+		m.dv = (x.b->GetLinearVelocity() - x.v).Length();
+		m.dspin = (x.b->GetAngularVelocity() - x.w).Length();
+		for (int k = 0; k < 3; ++k) {
+			m.vel[k] = x.v[k];
+			m.spin[k] = x.w[k];
+		}
+		double sum = 0.0;
+		for (const Listener::Hit &h : listener_->hits) {
+			if (h.body != x.b->GetID().GetIndexAndSequenceNumber()) {
+				continue;
+			}
+			for (int k = 0; k < 3; ++k) {
+				const double p = double(h.at[k]);
+				m.at[k] += p * h.closing;
+				m.lo[k] = m.contacts ? std::min(m.lo[k], p) : p;
+				m.hi[k] = m.contacts ? std::max(m.hi[k], p) : p;
+			}
+			sum += h.closing;
+			m.closing = std::max(m.closing, h.closing);
+			m.contacts++;
+		}
+		if (m.contacts) {
+			for (double &p : m.at) {
+				p /= sum;
+			}
+			impacts_.push_back(m);
+		}
+	}
+	if (listener_) {
+		listener_->hits.clear();
+	}
 	// Poses and bounds; drop what fell out of the world.
 	int live = 0, awake = 0;
 	for (Entry &e : entries_) {

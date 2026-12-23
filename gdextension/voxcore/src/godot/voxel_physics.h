@@ -103,7 +103,16 @@ public:
 	int64_t debug_drop_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees);
 	// The first body against the ground, its contacts found our way and Jolt's: [our ms, Jolt's ms, pairs touching, the same?].
 	Array debug_contacts();
+	void debug_record_impacts(bool on);  // PROBES (core/bodies.h Impact)
+	godot::Array debug_take_impacts();
 	void debug_show_none();
+	// PROBES (core/body_break): a piece as debug_show_piece, broken, its fragments moved apart by `gap` (of their distance from
+	// its middle). `p`: chunks, most, at (voxels from its low corner), salt. [ms, fragments' voxels, ...].
+	Array debug_show_broken(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees, Dictionary p, double gap);
+	// A live body broken where it is, each fragment with its share of the given velocity and spin (of the middle of mass).
+	// What is solid in the box [lo, hi) broken, and every voxel of every fragment looked at.
+	Dictionary debug_break_check(Vector3i lo, Vector3i hi, Dictionary p) const;
+	Dictionary debug_break_body(int64_t id, Dictionary p, Vector3 vel, Vector3 spin);
 	// Pieces found but still in the world until their grids are on the GPU (RingSet::set_drawn). Any thread.
 	void offered_snapshot(std::vector<std::shared_ptr<const vox::BodyGrid>> &out) const {
 		std::lock_guard<std::mutex> lock(offered_mutex_);

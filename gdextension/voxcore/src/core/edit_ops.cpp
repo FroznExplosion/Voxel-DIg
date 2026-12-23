@@ -303,6 +303,49 @@ void DeltaWriter::add(int32_t bx, int32_t by, int32_t bz, const uint32_t *words,
 	recs_.insert(recs_.end(), { packed ? 3u : 1u, at_values, at_words, at_prefix });
 }
 
+void DeltaWriter::copy(int32_t bx, int32_t by, int32_t bz, const EditDelta::Brick &from, const uint32_t *words, uint32_t n) {
+	const int32_t o[3] = { bx * BRICK_VOX, by * BRICK_VOX, bz * BRICK_VOX };
+	int32_t lo[3] = { BRICK_VOX, BRICK_VOX, BRICK_VOX }, hi[3] = { 0, 0, 0 };
+	uint32_t any = 0;
+	for (int row = 0; row < BRICK_VOX * BRICK_VOX; ++row) {
+		const uint32_t m = (words[row >> 1] >> ((row & 1) * 16)) & 0xFFFFu;
+		if (m) {
+			any |= m;
+			lo[1] = std::min(lo[1], row & 15);
+			hi[1] = std::max(hi[1], (row & 15) + 1);
+			lo[2] = std::min(lo[2], row >> 4);
+			hi[2] = std::max(hi[2], (row >> 4) + 1);
+		}
+	}
+	if (!any) {
+		return;
+	}
+	lo[0] = std::countr_zero(any);
+	hi[0] = 32 - std::countl_zero(any);
+	for (int k = 0; k < 3; ++k) {
+		lo_[k] = std::min(lo_[k], o[k] + lo[k]);
+		hi_[k] = std::max(hi_[k], o[k] + hi[k]);
+		solid_lo_[k] = std::min(solid_lo_[k], o[k] + lo[k]);
+		solid_hi_[k] = std::max(solid_hi_[k], o[k] + hi[k]);
+	}
+	voxels_ += n;
+	keys_.push_back(EditDelta::key(bx, by, bz));
+	uint32_t rec[4] = { from.rec[0], from.rec[1], 0u, 0u };
+	auto take = [&](uint32_t at, uint32_t size) {
+		const uint32_t to = uint32_t(data_.size());
+		data_.insert(data_.end(), from.base + at, from.base + at + size);
+		return to;
+	};
+	if (rec[0] != 0) {
+		rec[2] = take(from.rec[2], BRICK_VOXELS / 32);
+	}
+	if (rec[0] == 1 || rec[0] == 3) {
+		rec[3] = take(from.rec[3], BRICK_VOXELS / 32);
+		rec[1] = take(from.rec[1], rec[0] == 1 ? n : 17 + (n + 7) / 8);
+	}
+	recs_.insert(recs_.end(), rec, rec + 4);
+}
+
 EditOp DeltaWriter::finish(EditMode mode) {
 	const uint32_t n = bricks();
 	const uint32_t head = 8 + 6 * n;

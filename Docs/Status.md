@@ -3,6 +3,24 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-23: A loose piece can be split into rough chunks (breaking on impact, step 1; off in the game)
+
+Plan and measurements: [BreakPlan.md](BreakPlan.md). Nothing breaks in play yet: that is step 2.
+
+- `core/body_break` splits a loose piece's bricks: each voxel to the nearest of some seeds (denser near the hit), faces strayed by up to 3
+  voxels of smooth noise; what does not hang together becomes a fragment of its own, and bits under a 1 m cube go with the neighbour they
+  touch most. `break_probe` (34 checks: natural blocks to 6 x 45 x 6 m, a hollow box, a plate, a comb, two blocks on a neck): **every
+  voxel in exactly one fragment with its value**, each fragment in one piece, weight and middle exact.
+- On one worker, best of 3 on a busy machine: 10 m cube into 8 or 24, 68-116 ms; 45 m tower into 24, 89 ms; 3 m cube 7 ms.
+- **Fragments collide as their convex hull** (those that fill 70% of it; others keep their boxes), with the voxels' exact mass. With 5 cm
+  boxes, stairs on both sides of every break, a step took 65-1,157 ms.
+- `core/compound_collide` finds a hull's contacts with the ground 10-25 times faster than Jolt (boxes wholly outside one of its faces are left
+  out), the same contacts at every look (`impact_probe --break`). A 10 m cube broken into 16, quiet machine: physics step mean 0.4 ms, 99%
+  under 1.0, worst 0.9-8.1.
+- New `impact_probe`: how hard pieces land (BreakPlan.md has the table).
+- Planet saves have a new part, how often each falling piece was broken off a bigger one; older saves are read.
+- Every other headless probe passes (`edit_index_probe` 3, a timing, failed once with five probes at once; 0.02 ms alone).
+
 ## 2026-12-23: Sun shadows, step 4: Soft; and FSR2 averages again
 
 Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). `sun_shadows` is Off, Hard (the default) or Soft, in both worlds.
@@ -1261,7 +1279,6 @@ headless probes ran, and the user's editor opened during the uncapped run: **ind
 | Frames waiting for collision | 0 | 0 |
 | Lowest feet - ground under the centre | -0.00 m | -0.00 m |
 
-
 ### Not built yet (known)
 
 - Collision reads **ring 0** (5 cm, 51 m cube centred on the camera): enough for the player. Bodies
@@ -1329,7 +1346,6 @@ thread's share is 0.4-0.6 ms a frame).
 - Uniform sectors under the ground are generated but never drawn; a camera deep inside terrain in
   the ring scene costs as in Phase 0 (rays skip solid until air).
 - Pools are sized by hand (209 MB) instead of from measurement.
-
 
 ## 2026-12-06: Phase 0 (foundations) built
 

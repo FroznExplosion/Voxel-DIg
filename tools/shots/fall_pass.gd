@@ -83,6 +83,9 @@ func _run() -> void:
 	if "--big" in OS.get_cmdline_user_args():
 		await _big(t)
 		return
+	if "--break-looks" in OS.get_cmdline_user_args():
+		await _break_looks(t)
+		return
 	var red := VoxelRings.make_value(Color(0.85, 0.1, 0.08), 3)
 	w.edit_box(t + Vector3(-0.75, -2.0, -0.75), t + Vector3(0.75, 9.0, 0.75), 1, red)
 	# Most of the stump goes (x from -0.25 m): the top lands on a 0.5 m ledge and topples.
@@ -269,6 +272,61 @@ func _pieces(t: Vector3) -> void:
 		scene.physics.debug_show_none()
 	print("[fall] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
 	get_tree().quit(0 if _failed == 0 else 1)
+
+
+## Pictures only (Docs/BreakPlan.md): a 10 m cube of natural ground broken into rough chunks, its fragments a little apart
+## in the air; then dropped 5 m, broken as it hits, and at rest.
+func _break_looks(t: Vector3) -> void:
+	var w := scene.world
+	w.islands_enabled = false
+	scene.physics.write_back = false
+	var at := _flat(t, 2)
+	var s := Vector3i(200, 200, 200)
+	var lo := Vector3i((at / 0.05).floor()) - Vector3i(100, 320, 100)
+	var ways := {"6": 6, "16": 16, "24": 24}
+	scene.camera.look_from(at + Vector3(-15, 14, -15), at + Vector3(0, 5, 0))
+	for i in 90:
+		await _frame()
+	await _settle()
+	for name in ways:
+		var p := {"chunks": ways[name], "at": Vector3(60, 0, 60)}
+		var up := Vector3(0, 26.0, 0)
+		var r: Array = scene.physics.debug_show_broken(lo, lo + s, up, Vector3(0.2, 0, 1), 12.0, p, 1.18)
+		scene.camera.look_from(at + Vector3(-17, 24, -17), at + Vector3(0, 14.5, 0))
+		for i in 40:
+			await _frame()
+		_shot("break_%s_air" % name)
+		scene.physics.debug_show_none()
+		print("[fall]    %s: split in %.1f ms (the best of 3); %s voxels" % [name, r[0], r.slice(1)])
+		# Falling.
+		scene.physics.debug_record_impacts(true)
+		scene.physics.debug_take_impacts()
+		scene.physics.debug_drop_piece(lo, lo + s, Vector3(0, 24.0, 0), Vector3(0.2, 0, 1), 12.0)
+		scene.camera.look_from(at + Vector3(-19, 17, -19), at + Vector3(0, 3, 0))
+		var broke := -1
+		var t0 := Time.get_ticks_msec()
+		var n := 0
+		while Time.get_ticks_msec() - t0 < 9000:
+			await _frame()
+			n += 1
+			if broke < 0:
+				for m in scene.physics.debug_take_impacts():
+					if broke < 0 and m.mass > 1e6 and m.lost > 0.0 and sqrt(2.0 * m.lost / m.mass) > 4.0:
+						scene.physics.debug_break_body(m.id, p, (m.vel as Vector3) * 0.5, (m.spin as Vector3) * 0.5)
+						broke = Time.get_ticks_msec()
+			elif n > 0 and Time.get_ticks_msec() - broke > 700:
+				_shot("break_%s_hit" % name)
+				n = -100000
+			if broke > 0 and Time.get_ticks_msec() - broke > 2000 and int(scene.physics.get_body_stats().awake) == 0:
+				break
+		_shot("break_%s_rest" % name)
+		scene.physics.set_max_bodies(0)
+		for i in 5:
+			await _frame()
+		scene.physics.set_max_bodies(32)
+		for i in 5:
+			await _frame()
+	get_tree().quit(0)
 
 
 ## Big pieces falling, from the cut to the write-back (the gate of Docs/Handoff-BigPieces.md): a 10 m cube of natural ground
