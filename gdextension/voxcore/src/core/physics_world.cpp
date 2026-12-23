@@ -56,7 +56,8 @@ void PhysicsWorld::step(float dt) {
 	if (impl_->system.GetNumActiveBodies(JPH::EBodyType::RigidBody) == 0) {
 		return;
 	}
-	impl_->system.Update(dt, 1, &impl_->temp, impl_->jobs.get());
+	const JPH::EPhysicsUpdateError err = impl_->system.Update(dt, 1, &impl_->temp, impl_->jobs.get());
+	full_steps_ += err != JPH::EPhysicsUpdateError::None ? 1 : 0;
 }
 
 int PhysicsWorld::body_count() const {
