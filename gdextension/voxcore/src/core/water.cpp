@@ -495,6 +495,60 @@ int64_t WaterSim::add_finite(int32_t x0, int32_t z0, int32_t x1, int32_t z1, int
 	return added;
 }
 
+int64_t WaterSim::add_ball(int32_t x, int32_t y, int32_t z, double r) {
+	const int m = int(std::ceil(r / C_)), w = 2 * m + 1;
+	const int32_t cx = floor_div(x, C_), cz = floor_div(z, C_);
+	auto open = [this](const Col &c, int32_t at) {
+		ground_missing_ = false;
+		return !blocked(c, at) || ground_missing_;  // not known yet: as add_finite
+	};
+	struct Run {
+		int32_t lo = 0, hi = 0;  // the water's, from the open voxel it was reached at
+	};
+	std::vector<Run> runs(size_t(w) * size_t(w));
+	std::vector<int> todo;
+	// The column's part of the ball, from the ground (y or higher) or as high as the ball's underside.
+	auto visit = [&](int i, const Run *from) {
+		const int dx = i % w - m, dz = i / w - m;
+		const double d2 = double(dx * dx + dz * dz) * C_ * C_, h = d2 < r * r ? std::sqrt(r * r - d2) : 0.0;
+		const int deep = std::max(int(std::lround(2.0 * h)), from ? 0 : 1);
+		if (runs[size_t(i)].hi > runs[size_t(i)].lo || deep <= 0) {
+			return;
+		}
+		const Col c = col(cx + dx, cz + dz);
+		const int32_t under = y + int32_t(std::lround(r - h)), top = under + deep;
+		int32_t at = y;
+		while (at < top && !open(c, at)) {
+			++at;
+		}
+		while (at < under && open(c, at + 1)) {
+			++at;
+		}
+		int32_t end = at;
+		while (end < at + deep && end < top && open(c, end)) {
+			++end;
+		}
+		if (end <= at || (from && (at > from->hi || end < y))) {
+			return;  // no room, or over a wall higher than the water beside it
+		}
+		runs[size_t(i)] = { at, end };
+		todo.push_back(i);
+	};
+	visit(m * w + m, nullptr);
+	int64_t added = 0;
+	for (size_t k = 0; k < todo.size(); ++k) {
+		const int i = todo[k], dx = i % w, dz = i / w;
+		const Run g = runs[size_t(i)];
+		const int32_t vx = (cx + dx - m) * C_, vz = (cz + dz - m) * C_;
+		added += add_finite(vx, vz, vx + 1, vz + 1, g.lo, g.hi - g.lo);
+		if (dx > 0) { visit(i - 1, &g); }
+		if (dx < w - 1) { visit(i + 1, &g); }
+		if (dz > 0) { visit(i - w, &g); }
+		if (dz < w - 1) { visit(i + w, &g); }
+	}
+	return added;
+}
+
 bool WaterSim::add_source(int32_t x, int32_t z, int32_t top) {
 	Col c = col(floor_div(x, C_), floor_div(z, C_));
 	const int32_t y = top - 1;
