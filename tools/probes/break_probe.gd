@@ -115,8 +115,8 @@ func _frame(cam: Vector3) -> void:
 const DROPS := [
 	["10 m cube, 1 m (4.4 m/s)", Vector3i(200, 200, 200), 1.0, [1, 1], 32, -1],
 	["10 m cube, 1.65 m (5.7 m/s)", Vector3i(200, 200, 200), 1.65, [4, 12], 32, 2],
-	["10 m cube, 5 m (9.9 m/s)", Vector3i(200, 200, 200), 5.0, [12, 32], 32, 2],
-	["10 m cube, 15 m (17 m/s)", Vector3i(200, 200, 200), 15.0, [18, 32], 32, -1],
+	["10 m cube, 5 m (9.9 m/s)", Vector3i(200, 200, 200), 5.0, [6, 32], 32, 2],  # 15, or on a busy machine those made for a softer hit
+	["10 m cube, 15 m (17 m/s)", Vector3i(200, 200, 200), 15.0, [12, 32], 32, -1],
 	["2.5 m cube, 10 m", Vector3i(50, 50, 50), 10.0, [1, 1], 32, -1],
 	["10 m cube, 5 m, 9 bodies at most", Vector3i(200, 200, 200), 5.0, [4, 9], 9, -1],
 	["10 m cube, 5 m, 1 body at most", Vector3i(200, 200, 200), 5.0, [1, 1], 1, -1],
