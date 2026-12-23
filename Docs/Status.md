@@ -27,7 +27,7 @@ Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as t
 - Drawn, a 3 m and a 10 m block of ground as loose pieces look exactly as they did in the world: 0.00% of the pixels differ in
   normals, depth and albedo (new `--fall --pieces`).
 - Objects pass, RTX 3070 Ti, uncapped, one piece: median 0.017-0.034 ms for all sizes to 6 x 45 x 6 m, filling the view or at
-  three times the distance. No frame over 3.4 ms. A headless probe of another project was running.
+  three times the distance (no other Godot running).
 - Planet saves are unchanged on disk: a falling piece is written in the old form and read back into bricks.
 - `big_piece_probe` 63 (new part `drawn`: held, dug at while held, pool full, too big for it, no answer, leaving the world; and
   each piece saved and read back), `--fall` 7 (the tower's top is in every frame while it waits and as it comes loose), `--fall
