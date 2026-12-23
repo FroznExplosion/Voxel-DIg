@@ -249,8 +249,14 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 			side = ray.sb;
 		}
 		int Yo = bhi.y << L, Yi = blo.y << L;
+#ifdef WALK_SUN
+		// On its way out the inner sphere's near root is behind it: not worked out.
+		vec2 so = Yo == ky0 ? cy0 : sphere_t(ray, Yo);
+		vec2 si = ray.od + t >= 0.0 ? vec2(-1e30) : Yi == ky1 ? cy1 : sphere_t(ray, Yi);
+#else
 		vec2 so = Yo == ky0 ? cy0 : Yo == ky1 ? cy1 : sphere_t(ray, Yo);
 		vec2 si = Yi == ky0 ? cy0 : Yi == ky1 ? cy1 : sphere_t(ray, Yi);
+#endif
 		ky0 = Yo;
 		cy0 = so;
 		ky1 = Yi;

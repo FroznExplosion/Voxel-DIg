@@ -12,7 +12,7 @@ extends Node
 ##     pillar cut at its foot has a shadow in every frame, and it falls with it.
 ##   shots: Off and Hard at both suns: shots/shadow_<place>_<sun>_<off|hard>.png and the debug view.
 ##   time: GPU ms of the march and the sun pass at each place and sun (medians).
-##     godot --path . res://scenes/rings.tscn -- --shadow --no-vsync [--part=check|still|pieces|shots|time]
+##     godot --path . res://scenes/rings.tscn -- --shadow --no-vsync [--part=check|still|specks|pieces|shots|time]
 ## Settings defaults, never saved. (worktree with override.cfg)
 
 const SUNS := [45.0, 16.0]
@@ -25,6 +25,7 @@ var _failed := 0
 var _places := {}
 var _still_places := ["spawn", "steep"]
 var _tag := "shadow"  ## of the pictures
+var _only := ""  ## --places=a,b: time only these
 var _tonemap := 0
 var _edge := 0.0  ## metres: how well a point's place is known, 0: well enough
 var _off_face := 0.0005  ## metres: where the exact rays start in front of a face
@@ -109,6 +110,13 @@ func _meet(px: Vector2i, reach: float) -> Array:
 	return [o + d * ((face - o).dot(n) / d.dot(n)), n]
 
 
+## Where the exact ray from a met point starts: on the ray itself, _off_face over the face but at most 2 mm on
+## (a sun along the face: further on is past the voxel beside the point). Lifted straight off the face
+## instead, it cleared the top edges of voxels the ray from the point meets.
+func _off(m: Array, sun: Vector3) -> Vector3:
+	return m[0] + sun * (minf(_off_face / maxf((m[1] as Vector3).dot(sun), 0.01), 0.002))
+
+
 ## The GPU's shadow against the exact ray's, over a grid of pixels.
 func _against_cpu(name: String, sun: Vector3, reach := 18.0) -> void:
 	await _frames(4)
@@ -125,18 +133,24 @@ func _against_cpu(name: String, sun: Vector3, reach := 18.0) -> void:
 			if s < 0:
 				continue
 			var m := _meet(Vector2i(x, y), reach)
-			if m.is_empty():
-				continue
-			var hit: Dictionary = scene.world.raycast(m[0] + m[1] * _off_face, sun, 6000.0)
+			if m.is_empty() or (m[1] as Vector3).dot(sun) <= 0.0:
+				continue  # (turned away from the sun: the picture has the face beside it there)
+			var hit: Dictionary = scene.world.raycast(_off(m, sun), sun, 6000.0)
 			var truth := 1 if hit.is_empty() else 0
 			if s != truth and _edge > 0.0:
 				# Is the point on a shadow's edge, nearer than its position is known?
+				var w: VoxelRings = scene.world
 				var a: Vector3 = (m[1] as Vector3).cross(sun).normalized() * _edge
 				var b: Vector3 = (m[1] as Vector3).cross(a)
 				var other := false
 				for q: Vector3 in [a, -a, b, -b]:
-					other = other or (1 if scene.world.raycast(m[0] + m[1] * _off_face + q, sun, 6000.0).is_empty() else 0) != truth
-				print("[shadow]    pixel (%d, %d), %.1f m away: view %d, exact ray %d%s; hit %s" % [x, y, scene.camera.global_position.distance_to(m[0]), s, truth, ", on an edge" if other else "", hit.get("hit", "-")])
+					other = other or (1 if scene.world.raycast(_off(m, sun) + q, sun, 6000.0).is_empty() else 0) != truth
+				print("[shadow]    pixel (%d, %d), %.1f m away: view %d, exact ray %d%s; hit %s from %s, its face %s" % [x, y, scene.camera.global_position.distance_to(m[0]), s, truth, ", on an edge" if other else "", hit.get("hit", "-"), w.world_to_grid(m[0]), (w.world_to_grid(m[0] + m[1] * 0.05) - w.world_to_grid(m[0])).snapped(Vector3.ONE * 0.1)])
+				if not other:
+					for q: Vector3 in [a, -a, b, -b]:
+						other = other or (1 if scene.world.raycast(_off(m, sun) + q * (0.05 / _edge), sun, 6000.0).is_empty() else 0) != truth
+					print("[shadow]       %s" % ("5 cm beside it the exact ray is the other way: far ground is coarser in the picture" if other else "nor within 5 cm of one"))
+					other = false
 				if other:
 					edges += 1
 					continue
@@ -147,6 +161,65 @@ func _against_cpu(name: String, sun: Vector3, reach := 18.0) -> void:
 			extra += 1 if s == 0 and truth == 1 else 0
 	_check("%s: the shadow is the exact ray's" % name, n >= 200 and same >= 0.99 * n,
 			"%d of %d ring 0 points the same (%.2f%%), %d of them dark; %d lit that should not be, %d dark that should not be%s" % [same, n, 100.0 * same / maxi(1, n), dark, leaks, extra, "; %d more within %.1f mm of a shadow's edge" % [edges, _edge * 1000.0] if _edge > 0.0 else ""])
+
+
+## Lone pixels: dark with light all round, or lit with shadow all round. Too few for _against_cpu's grid to
+## meet, and seen as specks. Each is a sliver of shadow the exact ray also finds, or a wrong pixel.
+func _specks(name: String, sun: Vector3, reach := 18.0) -> void:
+	await _frames(4)
+	var img := _image()
+	var w := img.get_width()
+	var states := PackedInt32Array()
+	states.resize(w * img.get_height())
+	for y in img.get_height():
+		for x in w:
+			states[y * w + x] = _state(img.get_pixel(x, y))
+	var n := [0, 0]  # met: dark ones, lit ones
+	var right := [0, 0]
+	var edges := [0, 0]
+	var shown := 0
+	for y in range(1, img.get_height() - 1):
+		for x in range(1, w - 1):
+			var s := states[y * w + x]
+			if s < 0:
+				continue
+			var lone := true
+			for q in [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1]:
+				if states[y * w + x + q] != 1 - s:
+					lone = false
+					break
+			if not lone:
+				continue
+			var m := _meet(Vector2i(x, y), reach)
+			if m.is_empty() or (m[1] as Vector3).dot(sun) <= 0.0:
+				continue
+			n[s] += 1
+			if (1 if scene.world.raycast(_off(m, sun), sun, 6000.0).is_empty() else 0) == s:
+				right[s] += 1
+				continue
+			var a: Vector3 = (m[1] as Vector3).cross(sun).normalized() * maxf(_edge, 0.0001)
+			var b: Vector3 = (m[1] as Vector3).cross(a)
+			var near := false
+			for q: Vector3 in [a, -a, b, -b]:
+				near = near or (1 if scene.world.raycast(_off(m, sun) + q, sun, 6000.0).is_empty() else 0) == s
+			if near:
+				edges[s] += 1
+			elif shown < 12:
+				shown += 1
+				var g: Vector3 = scene.world.world_to_grid(m[0]) if scene.world.has_method(&"world_to_grid") else m[0] / 0.05
+				print("[shadow]    speck (%d, %d), %.1f m away: view %d, exact ray %d; at %s, N.L %.3f" % [x, y, scene.camera.global_position.distance_to(m[0]), s, 1 - s, g, (m[1] as Vector3).dot(sun)])
+	var wrong := [n[0] - right[0] - edges[0], n[1] - right[1] - edges[1]]
+	_check("%s: lone dark and lone lit pixels are the exact ray's too" % name, wrong[0] + wrong[1] <= 0.02 * (n[0] + n[1]) + 1,
+			"dark in light: %d, exact ray agrees on %d, %d more on an edge, %d wrong; lit in shadow: %d, %d, %d, %d wrong" % [n[0], right[0], edges[0], wrong[0], n[1], right[1], edges[1], wrong[1]])
+
+
+func _specks_part() -> void:
+	_exact(true)
+	for p: String in _places:
+		await _look(_places[p])
+		for deg: float in SUNS:
+			await _specks("%s %s, sun at %.0f" % [_tag, p, deg], _sun(deg))
+	_exact(false)
 
 
 func _look(place: Array) -> void:
@@ -390,6 +463,7 @@ func _states_apart(a: Image, b: Image) -> Array:
 
 ## The same lump, in the world and then as a piece in its place: the view must not change.
 func _loose_or_not(what: String, at: Vector3, r: float, look: Array, sphere: Callable) -> void:
+	VoxelWater.hold_clock(100.0)  # the sea is in the picture
 	var w: VoxelRings = scene.world
 	sphere.call(at, r, 1)
 	scene.camera.look_from(look[0], look[1])
@@ -410,6 +484,7 @@ func _loose_or_not(what: String, at: Vector3, r: float, look: Array, sphere: Cal
 	scene.physics.debug_show_none()
 	await _frames(20)
 	var bare := _states_apart(was, _image())
+	VoxelWater.hold_clock(-1.0)
 	var d := _states_apart(was, now)
 	_check("%s: a lump's light and shadow are the same in the world and as a piece" % what, drawn == 1 and d[0] < 0.002 * d[1] and bare[0] > 10 * maxi(1, d[0]) and _states_apart(was, again)[0] == 0,
 			"%d of %d pixels apart (%d when it is taken away); %d drawn" % [d[0], d[1], bare[0], drawn])
@@ -568,6 +643,8 @@ func _median(a: Array) -> float:
 
 func _time_part() -> void:
 	for p: String in _places:
+		if _only != "" and not p in _only.split(","):
+			continue
 		await _look(_places[p])
 		for deg: float in SUNS:
 			_sun(deg)
@@ -582,6 +659,30 @@ func _time_part() -> void:
 					march[b % 2].append(r.march_gpu_ms)
 					sun[b % 2].append(r.shadow_gpu_ms)
 			print("[shadow] %-9s sun %.0f: march off %.3f hard %.3f ms; sun pass %.3f ms" % [p, deg, _median(march[0]), _median(march[1]), _median(sun[1])])
+
+
+## The sun pass with loose pieces about: 1 x 0.5 x 0.7 m blocks held over a slab, in the picture.
+func _time_pieces() -> void:
+	scene.world.islands_enabled = false
+	var c: Vector3 = _build_tower()[0]
+	await _look([c + Vector3(3.0, 9.0, 11.0), c + Vector3(0, 0.6, 0)])
+	_sun(45.0)
+	var g := Vector3i((c / 0.05).round())
+	var lo := g + Vector3i(60, -18, 60)
+	for n in [0, 1, 8, 32]:
+		scene.physics.debug_show_none()
+		for i in n:
+			_shown_box(lo, lo + Vector3i(20, 10, 14), c + Vector3(-5.0 + 1.5 * (i % 8), 1.5 + 0.2 * (i % 3), -4.0 + 2.2 * (i / 8)), Vector3(1.0, 0.4, 0.2), 20.0 * i)
+		await _frames(40)
+		var sun := []
+		var obj := []
+		for i in 200:
+			await get_tree().process_frame
+			var r: Dictionary = scene.renderer.get_stats()
+			sun.append(r.shadow_gpu_ms)
+			obj.append(r.objects_gpu_ms)
+		print("[shadow] %2d loose pieces (%d drawn): sun pass %.3f ms, objects pass %.3f ms" % [n, scene.renderer.get_stats().objects_drawn, _median(sun), _median(obj)])
+	scene.physics.debug_show_none()
 
 
 ## The views: standing at the spawn, over it, from the highest ground near, in a valley, on a steep slope,
@@ -668,10 +769,13 @@ func _start() -> String:
 	_tonemap = scene.get_node(^"WorldEnvironment").environment.tonemap_mode
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	var part := ""
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--part="):
-			return a.trim_prefix("--part=")
-	return ""
+			part = a.trim_prefix("--part=")
+		elif a.begins_with("--places="):
+			_only = a.trim_prefix("--places=")
+	return part
 
 
 func _run() -> void:
@@ -685,11 +789,14 @@ func _run() -> void:
 		await _still_part()
 	if part in ["", "check"]:
 		await _check_part()
+	if part in ["", "specks"]:
+		await _specks_part()
 	if part in ["", "pieces"]:
 		await _pieces_part()
 	if part in ["", "shots"]:
 		await _shots_part()
 	if part in ["", "time"]:
 		await _time_part()
+		await _time_pieces()
 	print("[shadow] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)

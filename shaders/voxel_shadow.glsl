@@ -13,6 +13,9 @@
 // wall. It goes on to the end of the last ring. A loose piece's ray (alpha 255) starts in the finest ring
 // there, half a voxel in front of its face, and may start inside the ground.
 //
+// Where the point lies on the edge between two cells (the inner corner of a step), rounding may name the
+// wrong one: the cell is the one the ray is on its way into (start_slack). The ray itself is not moved.
+//
 // PLANET: the rings are curved (planet_walk.glslinc) and alpha also holds the face's grid axis and side;
 // the ray is straight in the world, its grid position worked out from the point it leaves.
 
@@ -79,6 +82,11 @@ vec3 g_frac;
 #include "rings_walk.glslinc"
 #endif
 
+// How far off a point's worked-out place may be, in level-0 voxels: from the depth image, `dist` metres away.
+float start_slack(float dist) {
+	return 0.01 + 1e-6 * dist / pc.cam_frac.w;
+}
+
 // The finest ring that holds a level-0 cell, and the cell there; the ring count when none does.
 int ring_of(inout ivec3 cell) {
 	int L = 0;
@@ -106,7 +114,7 @@ bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
 		ivec3 cell;
 		int axis, steps;
 		uint value;
-		if (object_walk(g, o, d, out_n, 1e30, t, cell, axis, value, steps)) {
+		if (object_walk(g, o, d, out_n * 0.5 + d * start_slack(length(rel)), 1e30, t, cell, axis, value, steps)) {
 			return true;
 		}
 	}
@@ -140,21 +148,20 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 		}
 	} else {
 		L = int(code & 7u);
-		const int axis = int((code >> 3u) & 3u);
-		const bool low = (code & 32u) != 0u;  // the low side of the cell that was hit
+		// The face's axis as a mask (written by a variable index, the pass took 2-4% longer).
+		const uint axis = (code >> 3u) & 3u;
+		const bvec3 on = equal(uvec3(axis), uvec3(0u, 1u, 2u));
+		const int low = (code & 32u) != 0u ? 1 : 0;  // the low side of the cell that was hit
 		// On the face exactly, in the cell in front of it.
 		const int size = 1 << L;
-		const int base = pc.cam[axis] & ~(size - 1);
-		const int plane = base + int(round((float(pc.cam[axis] - base) + g[axis]) / float(size))) * size;
+		const ivec3 base = pc.cam.xyz & ~(size - 1);
+		const ivec3 plane = base + ivec3(round((vec3(pc.cam.xyz - base) + g) / float(size))) * size;
 		const ivec3 f = ivec3(floor(g));
-		g_cam = pc.cam.xyz + f;
-		g_frac = g - vec3(f);
-		g_cam[axis] = plane;
-		g_frac[axis] = 0.0;
-		cell = g_cam >> L;
-		if (low) {
-			cell[axis] -= 1;
-		}
+		g_cam = mix(pc.cam.xyz + f, plane, on);
+		g_frac = mix(g - vec3(f), vec3(0.0), on);
+		const PRay r = pray_make(cam + rel, sun);
+		const vec3 way = vec3(float(r.sa), r.od >= 0.0 ? 1.0 : -1.0, float(r.sb));
+		cell = mix((pc.cam.xyz + ivec3(floor(g + way * start_slack(dist)))) >> L, (plane >> L) - low, on);
 	}
 	const PRay ray = pray_make(cam + rel, sun);
 	// To the sphere over all the rings' ground, as the march.
@@ -176,12 +183,13 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 	vec3 p = pc.cam_frac.xyz + rel / pc.cam_frac.w;  // level-0 voxels from cam
 	const uint cap = uint(pc.sun_dir.w);
 	const vec3 a = round(n);
+	const vec3 slack = sun * start_slack(length(rel));
 	if (code != 255u) {
 		const int L = int(code);
-		return march(p, sun, cap, 0, L, cell_at(L, p + a * 0.5 * float(1 << L)), false).hit;
+		return march(p, sun, cap, 0, L, cell_at(L, p + a * 0.5 * float(1 << L) + slack), false).hit;
 	}
 	// A piece's face along the grid starts as the ground's does (it looks the same as it comes loose).
-	ivec3 cell = cell_at(0, p + (dot(a, n) > 0.9998 ? a : n) * 0.5);
+	ivec3 cell = cell_at(0, p + (dot(a, n) > 0.9998 ? a : n) * 0.5 + slack);
 	if (dot(a, n) <= 0.9998) {
 		p += n * 0.5;
 	}
