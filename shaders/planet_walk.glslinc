@@ -1,0 +1,305 @@
+// The walk over the LOD rings on the planet, shared by the primary march (voxel_planet_march.glsl) and the
+// sun pass (voxel_shadow.glsl, WALK_SUN defined before the include), as rings_walk.glslinc is for the flat
+// world. The includer has planet.glslinc, pc.cam.w (ring count), the rings buffer, voxel_layout.glslinc,
+// SLOTS_PER_RING and HEIGHTS_PER_RING.
+// WALK_SUN: the ray starts in a given cell at a given ring level, never in a finer ring; a set bit is a
+// hit, and no value is ever fetched. `in_solid`: as rings_walk.glslinc.
+
+bool in_window(int L, ivec3 cell, int shrink) {
+	ivec3 sc = cell >> 6;
+	return all(greaterThanEqual(sc, rings[L].lo.xyz + shrink)) && all(lessThan(sc, rings[L].hi.xyz - shrink));
+}
+
+// Max-height pyramid of ring L (gpu_layout.h buffer 6), absolute heights in ring-L voxels.
+int column_height(int L, int level, ivec2 xz) {
+	uint base = uint(L) * HEIGHTS_PER_RING;
+	if (level == 0) return int(heights[base + uint((xz.x >> 4) & 63) + 64u * uint((xz.y >> 4) & 63)]);
+	if (level == 1) return int(heights[base + 4096u + uint((xz.x >> 6) & 15) + 16u * uint((xz.y >> 6) & 15)]);
+	if (level == 2) return int(heights[base + 4352u + uint((xz.x >> 8) & 3) + 4u * uint((xz.y >> 8) & 3)]);
+	return int(heights[base + 4368u]);
+}
+
+#include "planet_ray.glslinc"
+
+uint top_child(uvec2 m) {
+	for (int y = 3; y >= 0; y--) {
+		uvec2 row = m & (uvec2(0x000F000Fu) << uint(4 * y));
+		if (row.x != 0u) {
+			return uint(findLSB(row.x));
+		}
+		if (row.y != 0u) {
+			return 32u + uint(findLSB(row.y));
+		}
+	}
+	return 0u;
+}
+
+struct Hit {
+	bool hit;
+	uint value;
+	ivec3 cell;
+	int level;
+	int axis;
+	int side;  // +1: the ray crossed into the cell going up the axis (through its low side); -1: down
+	float t;   // metres along the ray
+	uint steps;
+};
+
+// The march from t_start; it stops past t_end (the ray has left the sphere over all the rings' ground).
+// started_out: t_start was outside every ring (or behind the face), the march never began.
+#ifdef WALK_SUN
+Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, int L, ivec3 cell, bool in_solid) {
+#else
+Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out bool started_out) {
+	started_out = true;
+#endif
+	Hit h;
+	h.hit = false;
+	h.value = 0u;
+	h.steps = 0u;
+	h.axis = 1;
+	h.side = -1;
+	h.t = t_start;
+	h.level = 0;
+	int nrings = pc.cam.w;
+	float t = t_start;
+	vec3 p0 = ray.o + ray.d * t;
+	if (dot(p0, g_N) <= 1.0) {
+		return h;  // behind the face: no grid here
+	}
+#ifndef WALK_SUN
+	int L = 0;
+	ivec3 cell0 = cell_at_t(0, ray, t, -1);
+	ivec3 cell = cell0;
+	while (L < nrings && !in_window(L, cell, L + 1 < nrings ? jitter : 0)) {
+		L++;
+		cell = cell0 >> L;
+	}
+	if (L >= nrings) {
+		return h;
+	}
+	started_out = false;
+	h.level = L;
+	bool in_solid = true;
+#else
+	h.level = L;
+#endif
+	ivec3 cur_sc = ivec3(0x7FFFFFFF);
+	uvec4 s = uvec4(0u);
+	ivec3 cur_bc = ivec3(0x7FFFFFFF);
+	uint r = 0u;
+	uvec4 b = uvec4(0u);
+	uvec4 f = uvec4(0u);
+	bool coarse = true;
+	// The crossings last worked out, by their level-0 coordinate: stepping one cell changes one side
+	// of the box, so most of the four curved crossings are the previous step's (each costs a tan, a
+	// sin and a cos, or a sqrt).
+	int ka = 0x7FFFFFFF, kb = 0x7FFFFFFF;
+	float ca = 0.0, cb = 0.0;
+	int ky0 = 0x7FFFFFFF, ky1 = 0x7FFFFFFF;
+	vec2 cy0 = vec2(0.0), cy1 = vec2(0.0);
+	for (uint i = 0u; i < step_cap; i++) {
+		h.steps = i + 1u;
+		if (!in_window(L, cell, L + 1 < nrings ? jitter : 0)) {
+			do {
+				L++;
+				cell = cell >> 1;
+			} while (L < nrings && !in_window(L, cell, L + 1 < nrings ? jitter : 0));
+			if (L >= nrings) {
+				break;
+			}
+			cur_sc = ivec3(0x7FFFFFFF);
+			cur_bc = ivec3(0x7FFFFFFF);
+			coarse = true;
+		}
+		ivec3 wlo = rings[L].lo.xyz * 64;
+		ivec3 whi = rings[L].hi.xyz * 64;
+		ivec3 blo;
+		ivec3 bhi;
+		bool skip = false;
+		if (!in_solid && coarse) {
+			for (int lv = 3; lv >= 0; lv--) {
+				int ch = column_height(L, lv, cell.xz);
+				if (cell.y >= ch) {
+					int cs = 16 << (2 * lv);
+					ivec2 c0 = (cell.xz >> (4 + 2 * lv)) << (4 + 2 * lv);
+					blo = ivec3(c0.x, ch, c0.y);
+					bhi = ivec3(c0.x + cs, whi.y, c0.y + cs);
+					blo = max(blo, wlo);
+					bhi = min(bhi, whi);
+					skip = true;
+					break;
+				}
+			}
+		}
+		if (!skip) {
+			int size;
+			int solid_size = 1;
+			uint value = 0u;
+			ivec3 sc = cell >> 6;
+			if (sc != cur_sc) {
+				uint slot = uint(L) * SLOTS_PER_RING + uint(sc.x & 15) + 16u * (uint(sc.y & 15) + 16u * uint(sc.z & 15));
+				s = sectors[slot];
+				cur_sc = sc;
+				cur_bc = ivec3(0x7FFFFFFF);
+			}
+			if (s.w == 0u) {
+				size = 64;
+			} else if ((s.w & UNIFORM_FLAG) != 0u) {
+				value = s.w & VALUE_MASK;
+				size = 0;
+				solid_size = 64;
+			} else {
+				uint bi = child_index(uvec3((cell >> 4) & 3));
+				if (!mask_bit(s.xy, bi)) {
+					size = 16;
+				} else {
+					ivec3 bc = cell >> 4;
+					if (bc != cur_bc) {
+						r = refs[s.z + popc_below(s.xy, bi)];
+						if ((r & UNIFORM_FLAG) == 0u) {
+							b = bricks[2u * r];
+							f = bricks[2u * r + 1u];
+						}
+						cur_bc = bc;
+					}
+					if ((r & UNIFORM_FLAG) != 0u) {
+						value = r & VALUE_MASK;
+						size = 0;
+						solid_size = 16;
+					} else {
+						uint li = child_index(uvec3((cell >> 2) & 3));
+						if (!mask_bit(b.xy, li)) {
+							size = 4;
+						} else if (mask_bit(f.xy, li)) {
+							value = f.z;
+							size = 0;
+							solid_size = 4;
+						} else {
+							uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
+							uvec2 m = leaf_masks[lidx];
+							uint vi = child_index(uvec3(cell & 3));
+							if (!mask_bit(m, vi)) {
+								size = 1;
+							} else {
+#ifdef WALK_SUN
+								value = 1u;
+#else
+								value = fetch_voxel(b, lidx, m, vi);
+#endif
+								size = 0;
+								if (all(equal(m, uvec2(0xFFFFFFFFu)))) {
+									solid_size = 4;
+								}
+							}
+						}
+					}
+				}
+			}
+			if (size == 0) {
+				if (value == 0u) {
+					size = 1;
+					in_solid = false;
+				} else if (in_solid) {
+					size = solid_size;
+				} else {
+					h.hit = true;
+					h.value = value;
+					h.cell = cell;
+					h.level = L;
+					h.t = t;
+					return h;
+				}
+			} else {
+				in_solid = false;
+			}
+			coarse = size >= 16;
+			blo = cell & ~(size - 1);
+			bhi = blo + size;
+		}
+		// Leave the box [blo, bhi) (ring-L cells) through the nearest of its six curved sides.
+		int axis = 1;
+		int side = 1;
+		float t_exit = 1e30;
+		int A = (ray.sa > 0 ? bhi.x : blo.x) << L;
+		if (A != ka) {
+			ka = A;
+			ca = plane_t(ray, 0, A);
+		}
+		// A side the ray moves towards, worked out a hair behind it (rounding where the ray passes along
+		// an edge of the box and two sides tie), is left now. Skipping it left the ray in the wrong
+		// cell: light dashes along voxel edges. Not further behind: a ray whose way along a slows to
+		// nothing before the next plane never meets it, and its "crossing" is behind the camera (a
+		// streak in the sky, along the camera's own plane). A side the ray moves away from is never
+		// tested.
+		float eps = 0.002 + 1e-4 * t;
+		if (ca > t - eps && max(ca, t) < t_exit) {
+			t_exit = max(ca, t);
+			axis = 0;
+			side = ray.sa;
+		}
+		int B = (ray.sb > 0 ? bhi.z : blo.z) << L;
+		if (B != kb) {
+			kb = B;
+			cb = plane_t(ray, 2, B);
+		}
+		if (cb > t - eps && max(cb, t) < t_exit) {
+			t_exit = max(cb, t);
+			axis = 2;
+			side = ray.sb;
+		}
+		int Yo = bhi.y << L, Yi = blo.y << L;
+		vec2 so = Yo == ky0 ? cy0 : Yo == ky1 ? cy1 : sphere_t(ray, Yo);
+		vec2 si = Yi == ky0 ? cy0 : Yi == ky1 ? cy1 : sphere_t(ray, Yi);
+		ky0 = Yo;
+		cy0 = so;
+		ky1 = Yi;
+		cy1 = si;
+		// The same for the spheres, each only the way the ray goes at t: the outer sphere's far root while
+		// it goes up (o.d + t > 0), the inner sphere's near root while it goes down. Near the tangent
+		// both roots are ~t: allowed both ways, a grazing ray stepped down and up again to the step cap.
+		bool inward = ray.od + t < 0.0;
+		if ((so.y > t || (!inward && so.y > t - eps)) && max(so.y, t) < t_exit) {
+			t_exit = max(so.y, t);
+			axis = 1;
+			side = 1;
+		}
+		if ((si.x > t || (inward && si.x > t - eps)) && max(si.x, t) < t_exit) {
+			t_exit = max(si.x, t);
+			axis = 1;
+			side = -1;
+		}
+		if (t_exit >= 1e29) {
+			break;
+		}
+		t = t_exit;
+		if (t > t_end) {
+			break;  // above every ring's ground from here on: the planet pass goes on from t
+		}
+		ivec3 nc;
+		if (all(equal(bhi - blo, ivec3(1)))) {
+			nc = cell;  // a single cell: only the exit axis changes
+		} else {
+			nc = cell_at_t(L, ray, t, axis);
+			nc = clamp(nc, blo, bhi - 1);
+			// Never back along an axis: a and b only go one way along a ray, y the way it goes at t.
+			// Worked out a hair behind (it and the crossings are separate sums), the cell went back,
+			// that side was again a hair behind and left at once: back and forth to the step cap.
+			if (axis != 0) {
+				nc.x = ray.sa > 0 ? max(nc.x, cell.x) : min(nc.x, cell.x);
+			}
+			if (axis != 2) {
+				nc.z = ray.sb > 0 ? max(nc.z, cell.z) : min(nc.z, cell.z);
+			}
+			if (axis != 1) {
+				nc.y = ray.od + t < 0.0 ? min(nc.y, cell.y) : max(nc.y, cell.y);
+			}
+		}
+		nc[axis] = side > 0 ? bhi[axis] : blo[axis] - 1;
+		cell = nc;
+		h.axis = axis;
+		h.side = side;
+	}
+	h.t = t;
+	return h;
+}

@@ -2,8 +2,9 @@
 // (voxel_shadow.glsl, WALK_SUN defined before the include): one text, so the two cannot drift apart. The
 // includer has declared pc (cam, cam.w = ring count), the rings buffer, voxel_layout.glslinc,
 // SLOTS_PER_RING and HEIGHTS_PER_RING.
-// WALK_SUN: the ray starts in a given cell at a given ring level, known to be air, never in a finer
-// ring; a set bit is a hit, and no value is ever fetched.
+// WALK_SUN: the ray starts in a given cell at a given ring level, never in a finer ring; a set bit is a
+// hit, and no value is ever fetched. `in_solid`: the start may be inside the ground (a loose piece sunk a
+// little into it), which then hides nothing until the ray is out of it.
 
 // Camera cell at ring level L: q = floor(cam / 2^L), r = cam - q * 2^L (0..2^L-1).
 ivec3 cam_q(int L) {
@@ -57,7 +58,7 @@ struct Hit {
 };
 
 #ifdef WALK_SUN
-Hit march(vec3 o, vec3 d, uint step_cap, int jitter, int L, ivec3 cell) {
+Hit march(vec3 o, vec3 d, uint step_cap, int jitter, int L, ivec3 cell, bool in_solid) {
 #else
 Hit march(vec3 o, vec3 d, uint step_cap, int jitter) {
 #endif
@@ -85,7 +86,6 @@ Hit march(vec3 o, vec3 d, uint step_cap, int jitter) {
 	bool in_solid = true;  // until the first empty node: only faces between air and solid are hit
 #else
 	h.level = L;
-	bool in_solid = false;
 #endif
 	float t = 0.0;
 	ivec3 cur_sc = ivec3(0x7FFFFFFF);

@@ -35,7 +35,14 @@ uint object_voxel(ObjectGrid g, uint rec, ivec3 v) {
 
 // The first voxel a ray meets: from `o` along `d` (the piece's voxels), nearer than `t_max` (in lengths of d).
 // Empty bricks are crossed in one step.
+// WALK_SUN (voxel_shadow.glsl): `o` may lie on a face of the piece itself. A ray that starts within the piece's
+// box starts in the voxel half a voxel along `out_n` (the face's axis; 0 for another piece's or a slanted
+// face), whichever side of the face rounding put `o`.
+#ifdef WALK_SUN
+bool object_walk(ObjectGrid g, vec3 o, vec3 d, vec3 out_n, float t_max, out float t, out ivec3 cell, out int axis, out uint value, out int steps) {
+#else
 bool object_walk(ObjectGrid g, vec3 o, vec3 d, float t_max, out float t, out ivec3 cell, out int axis, out uint value, out int steps) {
+#endif
 	steps = 0;
 	value = 0u;
 	cell = ivec3(0);
@@ -56,6 +63,16 @@ bool object_walk(ObjectGrid g, vec3 o, vec3 d, float t_max, out float t, out ive
 	const ivec3 st = ivec3(sign(d)), up = max(st, ivec3(0));
 	const vec3 tdelta = abs(inv);
 	ivec3 c = clamp(ivec3(floor(o + d * (t + 1e-4))), lo, hi - 1);
+#ifdef WALK_SUN
+	if (t == 0.0) {
+		c = ivec3(floor(o + out_n * 0.5));
+		// On the box's own side, and on its way out.
+		if (any(notEqual(ivec3(greaterThanEqual(c, hi)) * up + ivec3(lessThan(c, lo)) * max(-st, ivec3(0)), ivec3(0)))) {
+			return false;
+		}
+		c = clamp(c, lo, hi - 1);
+	}
+#endif
 	vec3 tnext = (vec3(c + up) - o) * inv;
 	ivec3 b = ivec3(-1);
 	uint rec = 0u;

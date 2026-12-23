@@ -31,7 +31,7 @@ const KEYS := [
 	["", "(F-key changes are not saved; changes made here are)"],
 ]
 
-var scene: Node  ## the VoxelScene or RingScene (camera, USED_SETTINGS)
+var scene: Node  ## the VoxelScene, RingScene or PlanetScene (camera, USED_SETTINGS; MENU_KEYS: its own list of keys)
 var _root: Control
 var _rows := {}  ## id -> the control showing its value
 var _was_captured := false
@@ -182,7 +182,7 @@ func _keys_page() -> Control:
 	grid.add_theme_constant_override("h_separation", 24)
 	grid.add_theme_constant_override("v_separation", 6)
 	scroll.add_child(grid)
-	for k in KEYS:
+	for k in (scene.MENU_KEYS if "MENU_KEYS" in scene else KEYS):
 		var a := Label.new()
 		a.text = k[0]
 		a.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
@@ -223,7 +223,7 @@ func _input(event: InputEvent) -> void:
 	var k := event as InputEventKey
 	if k == null or not k.pressed or k.echo or k.keycode != KEY_ESCAPE:
 		return
-	var cam: FreeFlyCamera = scene.camera
+	var cam: Node = scene.camera  # a FreeFlyCamera or a PlanetCamera
 	if cam == null or TestWindow.hands_off or (cam.scripted and not visible):
 		return  # a pass drives the camera, or a test window: no menu
 	get_viewport().set_input_as_handled()
@@ -234,7 +234,7 @@ func _input(event: InputEvent) -> void:
 
 
 func open() -> void:
-	var cam: FreeFlyCamera = scene.camera
+	var cam: Node = scene.camera  # a FreeFlyCamera or a PlanetCamera
 	_was_captured = cam.is_captured()
 	cam.set_captured(false)
 	cam.scripted = true  # holds the camera, the walking player and the edit tool
@@ -242,7 +242,7 @@ func open() -> void:
 
 
 func close() -> void:
-	var cam: FreeFlyCamera = scene.camera
+	var cam: Node = scene.camera  # a FreeFlyCamera or a PlanetCamera
 	visible = false
 	cam.scripted = false
 	cam.set_captured(_was_captured)

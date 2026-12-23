@@ -7,20 +7,27 @@ extends Node
 ##     ring 0 points: the same for 99%. A tower's shadow on a slab lies where geometry says. A pit is dark in
 ##     the first frame it shows. The same ground points keep their shadow while the rings move.
 ##   still: the picture with shadows is the one without, but darker where the view says shadow.
+##   pieces: loose pieces, held turned in the air: their shadows on a slab, on each other and a tower's on
+##     them, pixel by pixel, lie where geometry says. A block looks the same as a piece and in the world. A
+##     pillar cut at its foot has a shadow in every frame, and it falls with it.
 ##   shots: Off and Hard at both suns: shots/shadow_<place>_<sun>_<off|hard>.png and the debug view.
 ##   time: GPU ms of the march and the sun pass at each place and sun (medians).
-##     godot --path . res://scenes/rings.tscn -- --shadow --no-vsync [--part=check|still|shots|time]
+##     godot --path . res://scenes/rings.tscn -- --shadow --no-vsync [--part=check|still|pieces|shots|time]
 ## Settings defaults, never saved. (worktree with override.cfg)
 
 const SUNS := [45.0, 16.0]
 const RED := Color(0.85, 0.1, 0.08)
 const STONE := Color(0.55, 0.55, 0.52)
 
-var scene: RingScene
+var scene: Node  ## the RingScene (planet_shadow_pass.gd: the PlanetScene)
 var _checks := 0
 var _failed := 0
 var _places := {}
+var _still_places := ["spawn", "steep"]
+var _tag := "shadow"  ## of the pictures
 var _tonemap := 0
+var _edge := 0.0  ## metres: how well a point's place is known, 0: well enough
+var _off_face := 0.0005  ## metres: where the exact rays start in front of a face
 
 
 func _ready() -> void:
@@ -48,7 +55,7 @@ func _settle() -> void:
 
 ## The scene's own azimuth, `deg` over the horizon.
 func _sun(deg: float) -> Vector3:
-	var h := (scene.sun.global_basis.z * Vector3(1, 0, 1)).normalized()
+	var h: Vector3 = (scene.sun.global_basis.z * Vector3(1, 0, 1)).normalized()
 	var d := h * cos(deg_to_rad(deg)) + Vector3.UP * sin(deg_to_rad(deg))
 	scene.sun.look_at_from_position(Vector3(0, 30, 0), Vector3(0, 30, 0) - d)
 	return d
@@ -83,17 +90,23 @@ func _state(c: Color) -> int:
 ## The point where the pixel's ray meets level 0 voxels within `reach` metres: [point, normal] or [].
 func _meet(px: Vector2i, reach: float) -> Array:
 	var cam: Camera3D = scene.camera
+	var w: VoxelRings = scene.world
 	var o := cam.project_ray_origin(Vector2(px) + Vector2(0.5, 0.5))
 	var d := cam.project_ray_normal(Vector2(px) + Vector2(0.5, 0.5))
-	var r: Dictionary = scene.world.raycast(o, d, reach)
+	var r: Dictionary = w.raycast(o, d, reach)
 	if r.is_empty() or r.far or r.sim:
 		return []
-	var n := Vector3(r.before - r.hit)
-	if absf(n.x) + absf(n.y) + absf(n.z) != 1.0:
+	var g := Vector3(r.before - r.hit)
+	if absf(g.x) + absf(g.y) + absf(g.z) != 1.0:
 		return []
-	var face: Vector3 = (Vector3(r.hit) + Vector3(0.5, 0.5, 0.5) + n * 0.5) * 0.05
-	var t := (face - o).dot(n) / d.dot(n)
-	return [o + d * t, n]
+	# The face's plane, by its middle and its axes in the world (on the planet they are not the grid's).
+	var mid := Vector3(r.hit) + Vector3(0.5, 0.5, 0.5) + g * 0.5
+	var u := Vector3(g.y, g.z, g.x)
+	var v := Vector3(g.z, g.x, g.y)
+	var face := w.grid_to_world(mid)
+	var n := (w.grid_to_world(mid + u * 20.0) - w.grid_to_world(mid - u * 20.0)).cross(w.grid_to_world(mid + v * 20.0) - w.grid_to_world(mid - v * 20.0)).normalized()
+	n *= signf(n.dot(w.grid_to_world(mid + g * 20.0) - face))
+	return [o + d * ((face - o).dot(n) / d.dot(n)), n]
 
 
 ## The GPU's shadow against the exact ray's, over a grid of pixels.
@@ -105,6 +118,7 @@ func _against_cpu(name: String, sun: Vector3, reach := 18.0) -> void:
 	var dark := 0
 	var leaks := 0  # lit on the GPU, shadowed by the exact ray
 	var extra := 0  # the other way
+	var edges := 0  # mismatches left out: within _edge of a shadow's edge
 	for y in range(9, 800, 23):
 		for x in range(7, 1280, 29):
 			var s := _state(img.get_pixel(x, y))
@@ -113,15 +127,26 @@ func _against_cpu(name: String, sun: Vector3, reach := 18.0) -> void:
 			var m := _meet(Vector2i(x, y), reach)
 			if m.is_empty():
 				continue
-			var hit: Dictionary = scene.world.raycast(m[0] + m[1] * 0.0005, sun, 6000.0)
+			var hit: Dictionary = scene.world.raycast(m[0] + m[1] * _off_face, sun, 6000.0)
 			var truth := 1 if hit.is_empty() else 0
+			if s != truth and _edge > 0.0:
+				# Is the point on a shadow's edge, nearer than its position is known?
+				var a: Vector3 = (m[1] as Vector3).cross(sun).normalized() * _edge
+				var b: Vector3 = (m[1] as Vector3).cross(a)
+				var other := false
+				for q: Vector3 in [a, -a, b, -b]:
+					other = other or (1 if scene.world.raycast(m[0] + m[1] * _off_face + q, sun, 6000.0).is_empty() else 0) != truth
+				print("[shadow]    pixel (%d, %d), %.1f m away: view %d, exact ray %d%s; hit %s" % [x, y, scene.camera.global_position.distance_to(m[0]), s, truth, ", on an edge" if other else "", hit.get("hit", "-")])
+				if other:
+					edges += 1
+					continue
 			n += 1
 			dark += 1 - truth
 			same += 1 if s == truth else 0
 			leaks += 1 if s == 1 and truth == 0 else 0
 			extra += 1 if s == 0 and truth == 1 else 0
 	_check("%s: the shadow is the exact ray's" % name, n >= 200 and same >= 0.99 * n,
-			"%d of %d ring 0 points the same (%.2f%%), %d of them dark; %d lit that should not be, %d dark that should not be" % [same, n, 100.0 * same / maxi(1, n), dark, leaks, extra])
+			"%d of %d ring 0 points the same (%.2f%%), %d of them dark; %d lit that should not be, %d dark that should not be%s" % [same, n, 100.0 * same / maxi(1, n), dark, leaks, extra, "; %d more within %.1f mm of a shadow's edge" % [edges, _edge * 1000.0] if _edge > 0.0 else ""])
 
 
 func _look(place: Array) -> void:
@@ -132,7 +157,7 @@ func _look(place: Array) -> void:
 ## A stone slab in the air (nothing around shades it), a tower on it: [top centre of the slab, tower half
 ## width, tower height].
 func _build_tower() -> Array:
-	var w := scene.world
+	var w: VoxelRings = scene.world
 	var c := Vector3(30.0, 0.0, 30.0)
 	var top := -INF
 	for i in 81:
@@ -226,7 +251,7 @@ func _check_part() -> void:
 func _moving() -> void:
 	for deg: float in SUNS:
 		_sun(deg)
-		var w := scene.world
+		var w: VoxelRings = scene.world
 		var known := {}  # voxel face -> [point, state]
 		var looks := 0
 		var changed := 0
@@ -260,9 +285,222 @@ func _moving() -> void:
 				"%d of %d looks at known points changed (a point is met again within 12 mm: at a shadow's edge that can change it)" % [changed, looks])
 
 
+## Boxes standing for what is drawn: [corner, its axes (a Basis), size], metres.
+func _ray_box(b: Array, o: Vector3, d: Vector3) -> Array:
+	var bs: Basis = b[1]
+	var lo: Vector3 = (o - b[0]) * bs
+	var ld: Vector3 = d * bs
+	var a := -lo / ld
+	var c: Vector3 = (b[2] - lo) / ld
+	var mn := a.min(c)
+	var mx := a.max(c)
+	var tn := maxf(maxf(mn.x, mn.y), mn.z)
+	if minf(minf(mx.x, mx.y), mx.z) <= maxf(tn, 0.0):
+		return []
+	var ax := mn.max_axis_index()
+	var n := Vector3.ZERO
+	n[ax] = -signf(ld[ax])
+	return [tn, bs * n]
+
+
+## First of the boxes along a pixel's ray: [index, point, normal] or [].
+func _first_box(boxes: Array, px: Vector2i) -> Array:
+	var cam: Camera3D = scene.camera
+	var o := cam.project_ray_origin(Vector2(px) + Vector2(0.5, 0.5))
+	var d := cam.project_ray_normal(Vector2(px) + Vector2(0.5, 0.5))
+	var best := []
+	var t := INF
+	for i in boxes.size():
+		var h := _ray_box(boxes[i], o, d)
+		if not h.is_empty() and h[0] > 0.0 and h[0] < t:
+			t = h[0]
+			best = [i, o + d * t, h[1]]
+	return best
+
+
+func _hidden(boxes: Array, p: Vector3, sun: Vector3) -> bool:
+	for b in boxes:
+		if not _ray_box(b, p, sun).is_empty():
+			return true
+	return false
+
+
+## Each pixel of the picture on one of the boxes, against geometry; not those within `edge` metres of a
+## shadow's or a face's edge.
+func _against_boxes(what: String, boxes: Array, sun: Vector3, edge: float, least: float, img: Image) -> void:
+	var on := []  # per box: right, seen, dark
+	for b in boxes:
+		on.append([0, 0, 0])
+	for y in range(3, 797, 6):
+		for x in range(3, 1277, 6):
+			var h := _first_box(boxes, Vector2i(x, y))
+			if h.is_empty():
+				continue
+			var n: Vector3 = h[2]
+			var want := -1
+			if n.dot(sun) > 0.02:
+				want = 0 if _hidden(boxes, h[1] + n * 0.0005, sun) else 1
+			elif n.dot(sun) > 0.0:
+				continue
+			var near := false
+			for q in [Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2)]:
+				var h2 := _first_box(boxes, Vector2i(x, y) + q)
+				near = near or h2.is_empty() or h2[0] != h[0] or (h2[2] as Vector3).dot(n) < 0.99
+			if near:
+				continue
+			if want >= 0:
+				var u := n.cross(Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT).normalized() * edge
+				var v := n.cross(u)
+				for q in [u, -u, v, -v]:
+					near = near or (0 if _hidden(boxes, h[1] + n * 0.0005 + q, sun) else 1) != want
+				if near:
+					continue
+			var row: Array = on[h[0]]
+			row[0] += 1 if _state(img.get_pixel(x, y)) == want else 0
+			row[1] += 1
+			row[2] += 1 if want == 0 else 0
+	var right := 0
+	var seen := 0
+	var dark := 0
+	for r in on:
+		right += r[0]
+		seen += r[1]
+		dark += r[2]
+	_check(what, seen > 3000 and dark > 50 and right >= least * seen, "%d of %d pixels; right, seen, dark on each: %s" % [right, seen, on])
+
+
+func _shown_box(lo: Vector3i, hi: Vector3i, at: Vector3, axis: Vector3, deg: float) -> Array:
+	scene.physics.debug_show_piece(lo, hi, at - (Vector3(lo) + Vector3(hi - lo) * 0.5) * 0.05, axis, deg)
+	var b := Basis(axis.normalized(), deg_to_rad(deg))
+	var s := Vector3(hi - lo) * 0.05
+	return [at - b * (s * 0.5), b, s]
+
+
+## How far apart two pictures of the view are: pixels, of those lit or dark in the first.
+func _states_apart(a: Image, b: Image) -> Array:
+	var x := a.get_data()
+	var y := b.get_data()
+	var n := 0
+	var apart := 0
+	for i in range(0, x.size(), 3):
+		n += 1
+		apart += 1 if absi(x[i] - y[i]) + absi(x[i + 1] - y[i + 1]) + absi(x[i + 2] - y[i + 2]) > 60 else 0
+	return [apart, n]
+
+
+## The same lump, in the world and then as a piece in its place: the view must not change.
+func _loose_or_not(what: String, at: Vector3, r: float, look: Array, sphere: Callable) -> void:
+	var w: VoxelRings = scene.world
+	sphere.call(at, r, 1)
+	scene.camera.look_from(look[0], look[1])
+	await _settle()
+	await _frames(20)
+	var was := _image()
+	var again := _image()
+	var c := Vector3i((w.world_to_grid(at) if w.has_method(&"world_to_grid") else at / 0.05).floor())
+	var k := int(r / 0.05) + 3
+	scene.physics.debug_show_piece(c - Vector3i(k, k, k), c + Vector3i(k, k, k), Vector3.ZERO, Vector3.UP, 0.0)
+	sphere.call(at, r + 0.1, 0)
+	await _settle()
+	await _frames(20)
+	var now := _image()
+	now.save_png("res://shots/shadow_%s_piece.png" % what.get_slice(" ", 0))
+	was.save_png("res://shots/shadow_%s_world.png" % what.get_slice(" ", 0))
+	var drawn := int(scene.renderer.get_stats().objects_drawn)
+	scene.physics.debug_show_none()
+	await _frames(20)
+	var bare := _states_apart(was, _image())
+	var d := _states_apart(was, now)
+	_check("%s: a lump's light and shadow are the same in the world and as a piece" % what, drawn == 1 and d[0] < 0.002 * d[1] and bare[0] > 10 * maxi(1, d[0]) and _states_apart(was, again)[0] == 0,
+			"%d of %d pixels apart (%d when it is taken away); %d drawn" % [d[0], d[1], bare[0], drawn])
+
+
+func _pieces_part() -> void:
+	_exact(true)
+	var w: VoxelRings = scene.world
+	w.islands_enabled = false
+	var tw := _build_tower()
+	var c: Vector3 = tw[0]
+	await _look([c + Vector3(3.0, 9.0, 11.0), c + Vector3(0, 0.6, 0)])
+	var slab := [c - Vector3(9, 1, 9), Basis.IDENTITY, Vector3(18, 1, 18)]
+	var tower := [c - Vector3(0.5, 0, 0.5), Basis.IDENTITY, Vector3(1, 3, 1)]
+	# Blocks of the slab's stone, 2 x 0.8 x 1.4 m, turned.
+	var g := Vector3i((c / 0.05).round())
+	var lo := g + Vector3i(60, -18, 60)
+	var hi := lo + Vector3i(40, 16, 28)
+	for deg: float in SUNS:
+		var sun := _sun(deg)
+		scene.physics.debug_show_none()
+		var a := _shown_box(lo, hi, c + Vector3(3.2, 1.6, 1.5), Vector3(1.0, 0.4, 0.2), 33.0)
+		# One between the first and the sun, and one in the tower's shadow.
+		var b := _shown_box(lo, hi, c + Vector3(3.2, 1.6, 1.5) + sun * 2.2, Vector3(0.1, 1.0, 0.3), 20.0)
+		var e := _shown_box(lo, hi, c + Vector3(0, 1.0 if deg < 30.0 else 0.9, 0) - (sun * Vector3(1, 0, 1)).normalized() * (3.0 if deg < 30.0 else 1.9), Vector3(0.2, 1.0, 0.1), 50.0)
+		await _frames(30)
+		var img := _image()
+		img.save_png("res://shots/shadow_pieces_%.0f_view.png" % deg)
+		_against_boxes("three turned pieces, a tower and a slab: every shadow where geometry says, sun at %.0f" % deg, [slab, tower, a, b, e], sun, 0.06, 0.998, img)
+	scene.physics.debug_show_none()
+	_sun(45.0)
+	await _loose_or_not("flat 45", c + Vector3(-4.0, 1.0, 3.0), 1.1, [c + Vector3(0.0, 5.0, 9.0), c + Vector3(-4.0, 0.5, 3.0)],
+			func(p: Vector3, r: float, mode: int) -> void: w.edit_sphere(p, r, mode, VoxelRings.make_value(RED, 3)))
+	await _falling(c)
+	_exact(false)
+	w.islands_enabled = true
+
+
+## A pillar on the slab, cut at its foot: the ground in the shadow of its middle is dark in every frame until
+## it has moved, and then its shadow is where it is.
+func _falling(c: Vector3) -> void:
+	var w: VoxelRings = scene.world
+	var sun := _sun(45.0)
+	var p := c + Vector3(-5.0, 0.0, -3.0)
+	w.edit_box(p, p + Vector3(0.5, 6.0, 0.5), 1, VoxelRings.make_value(RED, 3))
+	var mid := p + Vector3(0.25, 3.5, 0.25)
+	var spot := mid - sun * (3.5 / sun.y)
+	scene.camera.look_from(spot + Vector3(1.0, 7.0, 6.0), spot + Vector3(-0.5, 0, 0))
+	await _settle()
+	await _frames(10)
+	var px := Vector2i(scene.camera.unproject_position(spot))
+	var before := _state(_image().get_pixelv(px))
+	w.islands_enabled = true
+	w.edit_box(p - Vector3(0.1, -0.5, 0.1), p + Vector3(0.6, 1.5, 0.6), 0, 0)
+	var light := 0
+	var frames := 0
+	var after := 0
+	var slab := [c - Vector3(9, 1, 9), Basis.IDENTITY, Vector3(18, 1, 18)]
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 15000 and after < 6:
+		scene.physics.update(scene.camera.global_position, false, 4.0)
+		await get_tree().process_frame
+		frames += 1
+		light += 1 if _state(_image().get_pixelv(px)) != 0 else 0
+		after += 1 if not scene.physics.get_bodies().is_empty() else 0
+	_check("a cut pillar's shadow is there in every frame as it comes loose", before == 0 and light == 0 and after == 6, "%d frames, %d with a body; light in %d" % [frames, after, light])
+	# Some way down, held there: what physics says is what is drawn.
+	var body: Dictionary = {}
+	t0 = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 400:
+		scene.physics.update(scene.camera.global_position, false, 4.0)
+		await get_tree().process_frame
+	scene.set_process(false)
+	scene.set_physics_process(false)
+	await _frames(12)
+	if not scene.physics.get_bodies().is_empty():
+		body = scene.physics.get_bodies()[0]
+		var img := _image()
+		img.save_png("res://shots/shadow_falling_view.png")
+		var stump := [p, Basis.IDENTITY, Vector3(0.5, 0.5, 0.5)]
+		var tower := [c - Vector3(0.5, 0, 0.5), Basis.IDENTITY, Vector3(1, 3, 1)]
+		_against_boxes("its shadow falls with it (%.2f m down)" % (p.y + 1.5 - body.position.y), [slab, stump, tower, [body.position, Basis(body.rotation), Vector3(body.size) * 0.05]], sun, 0.06, 0.998, img)
+	else:
+		_check("its shadow falls with it", false, "no body")
+	scene.set_process(true)
+	scene.set_physics_process(true)
+
+
 ## Off against Hard, pixel by pixel, no jitter: the same where the view says sun, never brighter elsewhere.
 func _still_part() -> void:
-	for p in ["spawn", "steep"]:
+	for p: String in _still_places:
 		_sun(45.0)
 		await _look(_places[p])
 		scene.set_process(false)
@@ -296,7 +534,7 @@ func _still_part() -> void:
 func _build_yard() -> void:
 	scene.world.islands_enabled = false
 	var c: Vector3 = _build_tower()[0]
-	var w := scene.world
+	var w: VoxelRings = scene.world
 	var stone := VoxelRings.make_value(Color(0.62, 0.6, 0.55), 3)
 	w.edit_box(c + Vector3(-6, 0, -4), c + Vector3(-2, 3, -3.6), 1, stone)
 	w.edit_box(c + Vector3(-4.6, 0, -4), c + Vector3(-3.6, 2.1, -3.6), 0, 0)
@@ -307,7 +545,8 @@ func _build_yard() -> void:
 
 
 func _shots_part() -> void:
-	_build_yard()
+	if scene is RingScene:
+		_build_yard()
 	for p: String in _places:
 		await _look(_places[p])
 		for deg: float in SUNS:
@@ -315,10 +554,10 @@ func _shots_part() -> void:
 			for m in 2:
 				Settings.set_value(&"sun_shadows", m)
 				await _frames(40)
-				_image().save_png("res://shots/shadow_%s_%.0f_%s.png" % [p, deg, ["off", "hard"][m]])
+				_image().save_png("res://shots/%s_%s_%.0f_%s.png" % [_tag, p, deg, ["off", "hard"][m]])
 			scene.renderer.set_debug_view(7)
 			await _frames(6)
-			_image().save_png("res://shots/shadow_%s_%.0f_view.png" % [p, deg])
+			_image().save_png("res://shots/%s_%s_%.0f_view.png" % [_tag, p, deg])
 			scene.renderer.set_debug_view(0)
 
 
@@ -348,7 +587,7 @@ func _time_part() -> void:
 ## The views: standing at the spawn, over it, from the highest ground near, in a valley, on a steep slope,
 ## in a cave's mouth.
 func _find_places() -> void:
-	var w := scene.world
+	var w: VoxelRings = scene.world
 	var g := w.terrain_height(0, 0)
 	_places["spawn"] = [Vector3(0, g + 1.65, 0), Vector3(20, w.terrain_height(20, 30), 30)]
 	_places["over"] = [Vector3(0, g + 60.0, 0), Vector3(1500, g - 40.0, 900)]
@@ -423,23 +662,31 @@ func _find_places() -> void:
 		print("[shadow] place %-9s eye %s at %s" % [p, _places[p][0].snapped(Vector3(0.1, 0.1, 0.1)), _places[p][1].snapped(Vector3(0.1, 0.1, 0.1))])
 
 
-func _run() -> void:
-	scene.measuring = true
-	_tonemap = scene.get_node(^"WorldEnvironment").environment.tonemap_mode
+## The camera is ours, no vsync; the --part asked for.
+func _start() -> String:
 	scene.camera.scripted = true
-	var part := ""
-	for a in OS.get_cmdline_user_args():
-		if a.begins_with("--part="):
-			part = a.trim_prefix("--part=")
+	_tonemap = scene.get_node(^"WorldEnvironment").environment.tonemap_mode
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--part="):
+			return a.trim_prefix("--part=")
+	return ""
+
+
+func _run() -> void:
+	scene.measuring = true
+	scene.camera.scripted = true
 	while scene.loading:
 		await get_tree().process_frame
+	var part := _start()
 	_find_places()
 	if part in ["", "still"]:
 		await _still_part()
 	if part in ["", "check"]:
 		await _check_part()
+	if part in ["", "pieces"]:
+		await _pieces_part()
 	if part in ["", "shots"]:
 		await _shots_part()
 	if part in ["", "time"]:
