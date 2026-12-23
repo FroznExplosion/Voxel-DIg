@@ -219,13 +219,14 @@ func _table(what: String, size: Vector3i) -> void:
 	var bs: Dictionary = phys.get_body_stats()
 	start_ms = bs.start_ms_last
 	var after := rings.debug_count_solid(around[0], around[1])
-	note("%s: %d boxes, shape %.1f ms, write-back %.1f ms (workers), %.0f ms from out of the world to falling, worst main-thread update %.2f ms (rings %.2f, collision %.2f, bodies %.2f), turned %.2f degrees" % [
+	note("%s: %d boxes, shape %.1f ms, write-back %.1f ms (workers), %.0f ms from out of the world to falling, worst main-thread update %.2f ms (rings %.2f, collision %.2f, bodies %.2f), turned %.5f degrees" % [
 			what, bs.boxes_last, bs.shape_ms_last, bs.settle_ms_last, start_ms, worst_update, worst_of[0], worst_of[1], worst_of[2], angle[0]])
 	check("%s: it lands and is written back, the log compacted meanwhile" % what, home and int(bs.settled_total) == 1 and int(rings.get_compaction_stats().done) > done0, "%d settled, %d compactions" % [
 			bs.settled_total, int(rings.get_compaction_stats().done) - done0])
-	# It lands in its own pit, so nothing is buried: exact unless it turned.
+	# It lands in its own pit, so nothing is buried: exact unless it turned. By a hair (under 0.01 degrees): a row of voxels
+	# here and there falls to the next one's place, 45 m up.
 	var off := absi(after - before)
-	check("%s: no voxel lost" % what, off <= (0 if angle[0] < 0.01 else piece / 50), "%d before, %d after" % [before, after])
+	check("%s: no voxel lost" % what, off <= (0 if angle[0] < 0.0001 else (piece / 50000 if angle[0] < 0.01 else piece / 50)), "%d before, %d after, turned %.5f degrees" % [before, after, angle[0]])
 	_no_trouble(what)
 
 

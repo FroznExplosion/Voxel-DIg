@@ -1,5 +1,7 @@
 # Handoff: bigger falling pieces (2026-12-22)
 
+**All five steps are done (2026-12-23).** What follows is the plan as it was; what runs is in Status.md.
+
 Read CLAUDE.md first, then this. Background: [IslandPlan.md](IslandPlan.md) (how pieces work today),
 [BackendPlan.md](BackendPlan.md) B4 (Delta ops), B7, B8, [PlanetPlan.md](PlanetPlan.md) section 17,
 [ShattergridNotes.md](ShattergridNotes.md).
@@ -100,7 +102,9 @@ half full:
    comes to rest up to about a cell into or off the ground, and is then written there. Mass should stay
    exact: give Jolt the mass and inertia from the voxels, not from the boxes.
 
-**5. Raise the limits in stages:** 1 M, 8 M, then 16 M voxels with `max_extent` 1,024, running the
+**5. Raise the limits in stages:** *(Done 2026-12-23, see Status.md. The gate below is met: `big_piece_probe`, `--fall --big`,
+`--planet-shots --part=big`. The wait for `fresh` collision is 0.4 s for the 45 m tower. The compacted head's 8.4 M uints were left
+as they are.)* 1 M, 8 M, then 16 M voxels with `max_extent` 1,024, running the
 probes at each. On the way:
    - `voxelize` walks the whole turned box and looks up every world voxel; walk the piece's bricks
      instead. `BodySet` has one worker by default, so a 2 s write-back holds up every new piece's shape.

@@ -23,7 +23,7 @@ Copying Shattergrid code means keeping its licence, copyright and NOTICE text, a
 | Water | Flat map polygons: refraction, reflections, floating | Simulated, volume exact |
 | **Sun shadows** | **Built** | **None** (R14, R15, V9 open) |
 | Lamps | 32 lights, 8 of them with voxel shadows | None |
-| **Size of a piece that can fall** | **No limit** | 262,144 voxels (a solid 3.2 m cube) and 12.8 m; past either it counts as anchored |
+| **Size of a piece that can fall** | **No limit** | 16.8 M voxels (a solid 12.8 m cube) and 51 m since 2026-12-23; past either it counts as anchored |
 | **Breaking on impact** | **Built**, both bodies | None: a piece only breaks after it settles |
 | Fast bodies | CCD, off for big slow ones | No CCD |
 | Awake bodies | 128 advised, 192 in a blast | 32 |

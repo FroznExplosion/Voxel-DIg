@@ -734,6 +734,7 @@ void BodySet::buoyancy(float dt) {
 
 void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &write, const Shown &shown) {
 	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+	const bool all_shown = !shown || shown();
 	// Shapes built since the last frame.
 	std::vector<std::unique_ptr<Shape>> done;
 	{
@@ -760,7 +761,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		}
 		const double lo[3] = { e.lo[0] - FOCUS_MARGIN, e.lo[1] - FOCUS_MARGIN, e.lo[2] - FOCUS_MARGIN };
 		const double hi[3] = { e.hi[0] + FOCUS_MARGIN, e.hi[1] + FOCUS_MARGIN, e.hi[2] + FOCUS_MARGIN };
-		if (!tc.fresh(lo, hi)) {
+		if ((!all_shown && e.ready++ < SHOWN_WAIT) || !tc.fresh(lo, hi)) {
 			continue;
 		}
 		JPH::BodyCreationSettings bcs(it->second->shape, JPH::RVec3(JPH::Real(e.pose.pos[0]), JPH::Real(e.pose.pos[1]), JPH::Real(e.pose.pos[2])),
@@ -828,7 +829,6 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		}
 	}
 	// Written ones go once the world has them, in the picture and solid.
-	const bool all_shown = !shown || shown();
 	for (size_t i = 0; i < entries_.size(); ++i) {
 		Entry &e = entries_[i];
 		if (e.state == Entry::WRITTEN && ++e.written > 1 && ((all_shown && tc.fresh(e.lo, e.hi)) || e.written > SHOWN_WAIT)) {

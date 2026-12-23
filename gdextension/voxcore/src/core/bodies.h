@@ -100,6 +100,7 @@ public:
 	// returns false when it cannot (the body then stays).
 	// `shown`: every edit so far is in the picture. A written body stays drawn and solid until then and until the
 	// ground's collision has it (SHOWN_WAIT frames at most), so a big one does not blink out nor drop what lies on it.
+	// Nor does a new one start before then: a big cut is made over several frames, and it would lie in what is left.
 	using WriteBack = std::function<bool(const std::vector<EditOp> &ops)>;
 	using Shown = std::function<bool()>;
 	void update(const TerrainCollision &tc, float dt, const WriteBack &write = WriteBack(), const Shown &shown = Shown());
@@ -206,6 +207,7 @@ private:
 		std::shared_ptr<Settle> held;  // voxelized, not written yet
 		int retry = 0;            // frames until it is offered again
 		int written = 0;          // frames since it was written
+		int ready = 0;            // frames its shape has waited to start
 		bool refused = false;     // counted in refused_total
 		float density = 2000.f;   // kg/m^3 it was made with
 		float wet = 0.f;          // the share of it under water at the last update
