@@ -162,7 +162,7 @@ public:
 		uint64_t refused_total = 0;   // the world had no room for them when they were to be written
 		int refused_waiting = 0;      // ... still waiting for it (they stay where they are)
 		int boxes_last = 0;      // boxes of the last shape built
-		float hull_fill_least = 1.f; // the least share of a hull its voxels fill
+		uint64_t hulls_total = 0; // shapes that are convex hulls (fragments)
 		double shape_ms_last = 0; // worker ms of the last shape
 		double start_ms_last = 0; // from out of the world to falling: its shape, then the ground's collision without it
 		double step_ms_last = 0;
@@ -175,7 +175,7 @@ public:
 		double water_ms_last = 0;     // buoyancy's main-thread ms
 	};
 	Stats stats() const;
-	// PROBES: the first body where it is now, its boxes against the ground's: the ms of finding what touches (the best of
+	// PROBES: every live body where it is now, its boxes (or hull) against the ground's: the ms of finding what touches (the best of
 	// three), how many pairs, how deep (m), and a sum over which. `jolt`: found Jolt's own way (compound_collide.h).
 	struct Contacts {
 		double ms = 0;

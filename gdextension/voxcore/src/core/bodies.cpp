@@ -36,6 +36,7 @@ constexpr float BODY_CONVEX_RADIUS = 0.01f;
 constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a body
 constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
+constexpr float HULL_FILL = 0.7f;          // a fragment filling less of its hull (a shell, an arch) keeps its boxes
 constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
 constexpr int SHOWN_WAIT = 60;             // a written body stays drawn this long at most
 constexpr int WRITE_RETRY_FRAMES = 30;     // the world had no room for it: offered again this much later
@@ -456,8 +457,9 @@ void BodySet::add_entry(Entry &&e) {
 			b->SetDensity(density);
 			return b;
 		};
-		if (grid->hull && !halves.empty()) {
-			// Its farthest corners along 160 directions spread over the sphere.
+		if (grid->breaks > 0 && halves.size() > 1) {
+			// Its hull (boxes on a slanted break are stairs of thousands: two such faces took 50 to 1,000 ms a step, hulls
+			// 6 to 20, Docs/BreakPlan.md), from its farthest corners along 160 directions spread over the sphere.
 			JPH::Array<JPH::Vec3> pts;
 			for (int i = 0; i < 160; ++i) {
 				const float y = 1.f - 2.f * (float(i) + 0.5f) / 160.f, r = std::sqrt(1.f - y * y), a = 2.39996323f * float(i);
@@ -475,14 +477,15 @@ void BodySet::add_entry(Entry &&e) {
 			}
 			JPH::ConvexHullShapeSettings hs(pts, BODY_CONVEX_RADIUS);
 			JPH::ShapeSettings::ShapeResult res = hs.Create();
-			if (res.IsValid()) {
-				JPH::Shape *h = const_cast<JPH::Shape *>(res.Get().GetPtr());
-				static_cast<JPH::ConvexShape *>(h)->SetDensity(density * float(grid->voxels) * vs * vs * vs / h->GetVolume());
-				s->shape = h;
-				s->fill = float(grid->voxels) * vs * vs * vs / h->GetVolume();
+			const float volume = float(grid->voxels) * vs * vs * vs;
+			if (res.IsValid() && volume >= HULL_FILL * res.Get()->GetVolume()) {
+				s->fill = volume / res.Get()->GetVolume();
+				static_cast<JPH::ConvexShape *>(res.Get().GetPtr())->SetDensity(density * s->fill);
+				s->shape = res.Get();
 			}
 		}
 		if (s->shape) {
+			// (the hull)
 		} else if (halves.size() == 1) {
 			JPH::RotatedTranslatedShapeSettings rts(centres[0], JPH::Quat::sIdentity(), box(0));
 			JPH::ShapeSettings::ShapeResult res = rts.Create();
@@ -519,27 +522,32 @@ struct SumHits final : JPH::CollideShapeCollector {
 } // namespace
 
 BodySet::Contacts BodySet::debug_contacts(bool jolt) {
-	Contacts best;
-	if (entries_.empty() || entries_[0].state != Entry::LIVE) {
-		return best;
-	}
+	Contacts all;
 	JPH::PhysicsSystem &sys = world_.impl().system;
-	const JPH::BodyID self(entries_[0].body);
-	const JPH::TransformedShape ts = sys.GetBodyInterfaceNoLock().GetTransformedShape(self);
 	JPH::CollideShapeSettings cs;
 	cs.mMaxSeparationDistance = sys.GetPhysicsSettings().mSpeculativeContactDistance;
 	set_compound_turned(!jolt);
-	for (int k = 0; k < 3; ++k) {
-		SumHits hits;
-		const auto t0 = Clock::now();
-		sys.GetNarrowPhaseQueryNoLock().CollideShape(ts.mShape, ts.GetShapeScale(), ts.GetCenterOfMassTransform(), cs, JPH::RVec3::sZero(), hits, {}, {}, JPH::IgnoreSingleBodyFilter(self));
-		hits.c.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-		if (k == 0 || hits.c.ms < best.ms) {
-			best = hits.c;
+	for (const Entry &e : entries_) {
+		if (e.state != Entry::LIVE) {
+			continue;
 		}
+		const JPH::BodyID self(e.body);
+		const JPH::TransformedShape ts = sys.GetBodyInterfaceNoLock().GetTransformedShape(self);
+		double ms = 1e9;
+		SumHits hits;
+		for (int k = 0; k < 3; ++k) {
+			hits = SumHits();
+			const auto t0 = Clock::now();
+			sys.GetNarrowPhaseQueryNoLock().CollideShape(ts.mShape, ts.GetShapeScale(), ts.GetCenterOfMassTransform(), cs, JPH::RVec3::sZero(), hits, {}, {}, JPH::IgnoreSingleBodyFilter(self));
+			ms = std::min(ms, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+		}
+		all.ms += ms;
+		all.hits += hits.c.hits;
+		all.deepest = std::max(all.deepest, hits.c.deepest);
+		all.which += hits.c.which;
 	}
 	set_compound_turned(true);
-	return best;
+	return all;
 }
 
 void BodySet::add_focus(TerrainCollision &tc) const {
@@ -844,7 +852,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	for (auto &s : done) {
 		stats_.boxes_last = s->boxes;
 		stats_.shape_ms_last = s->ms;
-		stats_.hull_fill_least = s->fill > 0.f ? std::min(stats_.hull_fill_least, s->fill) : stats_.hull_fill_least;
+		stats_.hulls_total += s->fill > 0.f ? 1 : 0;
 		const uint32_t id = s->id;
 		waiting_shapes_[id] = std::shared_ptr<Shape>(std::move(s));
 	}

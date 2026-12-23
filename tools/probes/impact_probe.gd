@@ -2,16 +2,13 @@ extends "res://tools/probes/probe.gd"
 ## How hard pieces land (Docs/BreakPlan.md): blocks of natural ground dropped on natural ground from known heights, square and
 ## tilted, and towers let go past their balance. For each: the hardest steps, as the energy the step took per kg
 ## (written as the speed it is worth, sqrt(2 E / m)), the contacts' closing speed, and where they were. Fixed steps of 1/60 s.
-## With --break=N the piece breaks into N at its first hard step (worth BREAK_AT), --rough=V voxels rough, --keep=K of its
-## speed before the hit kept: how long the split takes, that no voxel is lost, and what the fragments cost the physics.
-##     godot --headless --path . --script res://tools/probes/impact_probe.gd [-- --only=N] [--break=N --rough=V --keep=K]
+## With --break=N the piece breaks into N at its first hard step (worth BREAK_AT), --keep=K of its speed before the hit kept: how long the split takes, that no voxel is lost, and what the fragments cost the physics.
+##     godot --headless --path . --script res://tools/probes/impact_probe.gd [-- --only=N] [--break=N --keep=K]
 
 const DT := 1.0 / 60.0
 const BREAK_AT := 4.0  # m/s
 var parts := 0
-var rough := 2.0
 var keep := 0.5
-var hull := false
 ## Name, size (voxels), height of its lowest point over the ground (m), axis, degrees.
 const CASES := [
 	["1 x 2 x 1 m, 2 m", Vector3i(20, 40, 20), 2.0, Vector3(0.2, 0, 1), 10.0],
@@ -37,37 +34,11 @@ func _run() -> void:
 			only = int(a.trim_prefix("--only="))
 		elif a.begins_with("--break="):
 			parts = int(a.trim_prefix("--break="))
-		elif a.begins_with("--rough="):
-			rough = float(a.trim_prefix("--rough="))
-		elif a == "--hull":
-			hull = true
 		elif a.begins_with("--keep="):
 			keep = float(a.trim_prefix("--keep="))
 	for i in CASES.size():
 		if only < 0 or only == i:
 			await _case(CASES[i])
-
-
-## Seeds spread over the box, denser near `at` (voxels): each the best of 12 tries.
-static func seeds_for(size: Vector3i, n: int, at: Vector3) -> PackedVector3Array:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 7
-	var out := PackedVector3Array()
-	var reach := Vector3(size).length()
-	for i in n:
-		var best := Vector3.ZERO
-		var most := -1.0
-		for k in 12:
-			var p := Vector3(rng.randf() * size.x, rng.randf() * size.y, rng.randf() * size.z)
-			var d := INF
-			for q in out:
-				d = minf(d, p.distance_to(q))
-			d = minf(d, reach) / (0.35 + p.distance_to(at) / reach)
-			if d > most:
-				most = d
-				best = p
-		out.append(best)
-	return out
 
 
 func _case(c: Array) -> void:
@@ -116,6 +87,11 @@ func _case(c: Array) -> void:
 	var broke := false
 	var after := []
 	var awake := []
+	var slow := []
+	var ours := 0.0
+	var theirs := 0.0
+	var looks := 0
+	var alike := 0
 	t0 = Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t0 < 60000 and rest < 30:
 		rings.update(cam, 8.0, 64 << 20)
@@ -127,12 +103,21 @@ func _case(c: Array) -> void:
 		if broke:
 			after.append(bs.step_ms_last)
 			awake.append(int(bs.awake))
+			# What touches what, found our way and Jolt's (core/compound_collide): now and then, and when a step was slow.
+			if after.size() % 25 == 0 or (bs.step_ms_last > 10.0 and slow.size() < 6):
+				var k: Array = phys.debug_contacts()
+				ours = maxf(ours, k[0])
+				theirs = maxf(theirs, k[1])
+				looks += 1
+				alike += 1 if k[3] else 0
+				if bs.step_ms_last > 10.0:
+					slow.append("step %d: %.1f ms, %d awake, %d contacts in %.2f ms (Jolt's way %.2f)" % [frames, bs.step_ms_last, bs.awake, k[2], k[0], k[1]])
 		for m in now:
 			if parts > 0 and not broke and m.lost > 0.0 and sqrt(2.0 * m.lost / m.mass) >= BREAK_AT:
 				broke = true
 				var b: Dictionary = phys.get_bodies()[0]
 				var at: Vector3 = (b.rotation as Quaternion).inverse() * (m.at - b.position) / 0.05
-				var r: Dictionary = phys.debug_break_body(b.id, {"seeds": seeds_for(size, parts, at), "rough": rough, "hull": hull}, (m.vel as Vector3) * keep, (m.spin as Vector3) * keep)
+				var r: Dictionary = phys.debug_break_body(b.id, {"chunks": parts, "at": at}, (m.vel as Vector3) * keep, (m.spin as Vector3) * keep)
 				var kept: bool = r.voxels == r.had
 				check("%s: broken in %d, no voxel lost" % [c[0], r.parts], kept and r.parts > 1, "%d of %d, %.1f ms" % [r.voxels, r.had, r.ms])
 				break
@@ -160,8 +145,11 @@ func _case(c: Array) -> void:
 			span = span.expand(b.centre)
 		var again := hard.filter(func(m): return sqrt(2.0 * m.lost / m.mass) >= BREAK_AT).size() - 1
 		after.sort()
-		note("    broken: steps mean %.2f ms, median %.2f, 99%% %.2f, worst %.2f (%.2f in the first second); %d steps out of contacts; middles over %s m; %d more hits over the limit; hulls at least %.0f%% full, shape %.0f ms" % [
-				sum / after.size(), after[after.size() / 2], after[int(after.size() * 0.99)], after[-1], first, bs.full_steps, span.size.snapped(Vector3.ONE * 0.1), again, 100.0 * bs.hull_fill_least, bs.shape_ms_last])
+		note("    broken: steps mean %.2f ms, median %.2f, 99%% %.2f, worst %.2f (%.2f in the first second); %d steps out of contacts; middles over %s m; %d more hits over the limit; %d hulls" % [
+				sum / after.size(), after[after.size() / 2], after[int(after.size() * 0.99)], after[-1], first, bs.full_steps, span.size.snapped(Vector3.ONE * 0.1), again, bs.hulls_total])
+		check("%s: the fragments' contacts are those Jolt finds" % c[0], looks > 5 and alike == looks, "%d looks, %d the same; all the fragments' contacts %.2f ms at most, Jolt's way %.2f" % [looks, alike, ours, theirs])
+		for l in slow:
+			note("      " + l)
 		return
 	for m in hard.slice(0, 5):
 		note("    step %d: took %.0f kJ of %.0f, worth %.2f m/s; speed changed %.2f, spin %.2f; closing %.2f; %d contacts over %s m" % [

@@ -112,6 +112,8 @@ class DeltaWriter {
 public:
 	// The brick's voxels whose bit (dense_index) is set in `words` (128) take their value in `dense` (4096).
 	void add(int32_t bx, int32_t by, int32_t bz, const uint32_t *words, const Value *dense);
+	// A brick as another delta has it, all of it: `words` are its set voxels (`n` of them, none of them air).
+	void copy(int32_t bx, int32_t by, int32_t bz, const EditDelta::Brick &from, const uint32_t *words, uint32_t n);
 	uint32_t bricks() const { return uint32_t(keys_.size()); }
 	uint64_t voxels() const { return voxels_; }
 	size_t uints() const { return 8 + 6 * keys_.size() + data_.size(); }

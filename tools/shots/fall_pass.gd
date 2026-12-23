@@ -274,7 +274,7 @@ func _pieces(t: Vector3) -> void:
 	get_tree().quit(0 if _failed == 0 else 1)
 
 
-## Pictures only (Docs/BreakPlan.md): a 10 m cube of natural ground broken in several ways, its fragments a little apart
+## Pictures only (Docs/BreakPlan.md): a 10 m cube of natural ground broken into rough chunks, its fragments a little apart
 ## in the air; then dropped 5 m, broken as it hits, and at rest.
 func _break_looks(t: Vector3) -> void:
 	var w := scene.world
@@ -283,18 +283,13 @@ func _break_looks(t: Vector3) -> void:
 	var at := _flat(t, 2)
 	var s := Vector3i(200, 200, 200)
 	var lo := Vector3i((at / 0.05).floor()) - Vector3i(100, 320, 100)
-	var seeds: Callable = load("res://tools/probes/impact_probe.gd").seeds_for
-	var layers := Vector3(0.45, 1.6, 0.45)
-	var ways := {
-		"8_smooth": [8, 0.0, 12.0, Vector3.ONE], "8_rough": [8, 3.0, 10.0, Vector3.ONE], "16_rough": [16, 3.0, 10.0, Vector3.ONE],
-		"30_rough": [30, 3.0, 10.0, Vector3.ONE], "16_layers": [16, 3.0, 10.0, layers]}
+	var ways := {"6": 6, "16": 16, "24": 24}
 	scene.camera.look_from(at + Vector3(-15, 14, -15), at + Vector3(0, 5, 0))
 	for i in 90:
 		await _frame()
 	await _settle()
 	for name in ways:
-		var y: Array = ways[name]
-		var p := {"seeds": seeds.call(s, y[0], Vector3(60, 0, 60)), "rough": y[1], "grain": y[2], "scale": y[3], "hull": true}
+		var p := {"chunks": ways[name], "at": Vector3(60, 0, 60)}
 		var up := Vector3(0, 26.0, 0)
 		var r: Array = scene.physics.debug_show_broken(lo, lo + s, up, Vector3(0.2, 0, 1), 12.0, p, 1.18)
 		scene.camera.look_from(at + Vector3(-17, 24, -17), at + Vector3(0, 14.5, 0))

@@ -16,7 +16,8 @@ constexpr uint32_t tag(const char (&t)[5]) {
 }
 constexpr uint32_t WORLD = tag("WRLD"), EDITS = tag("EDIT"), WATER = tag("WATR"), SCENE = tag("SCNE"),
 		BODIES = tag("BODY"),  // before 2026-12-23: a bit per voxel of a piece's box, 4 bytes per solid one
-		PIECES = tag("PIEC");  // its bricks, as they are in memory
+		PIECES = tag("PIEC"),  // its bricks, as they are in memory
+		BREAKS = tag("BRKS");  // since 2026-12-23, after them: how often each was broken off a bigger one
 
 struct Out {
 	std::vector<uint8_t> b;
@@ -176,6 +177,13 @@ std::vector<uint8_t> planet_save_bytes(const PlanetSave &s, const std::vector<co
 	}
 	o.end(at);
 
+	at = o.begin(BREAKS);
+	o.put(uint32_t(s.bodies.size()));
+	for (const SavedBody &b : s.bodies) {
+		o.put(b.body.grid->breaks);
+	}
+	o.end(at);
+
 	at = o.begin(SCENE);
 	o.raw(s.scene.data(), s.scene.size());
 	o.end(at);
@@ -270,6 +278,13 @@ bool planet_save_read(const uint8_t *data, size_t size, PlanetSave &s, std::vect
 					return false;
 				}
 				s.bodies.push_back(std::move(b));
+			}
+		} else if (t == BREAKS) {
+			if (in.get<uint32_t>() != s.bodies.size()) {
+				return false;
+			}
+			for (SavedBody &b : s.bodies) {
+				std::const_pointer_cast<BodyGrid>(b.body.grid)->breaks = in.get<uint8_t>();
 			}
 		} else if (t == SCENE) {
 			s.scene.assign(in.p, in.e);

@@ -49,6 +49,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_record_impacts", "on"), &VoxelPhysics::debug_record_impacts);
 	ClassDB::bind_method(D_METHOD("debug_take_impacts"), &VoxelPhysics::debug_take_impacts);
 	ClassDB::bind_method(D_METHOD("debug_show_broken", "lo", "hi", "offset", "axis", "degrees", "p", "gap"), &VoxelPhysics::debug_show_broken);
+	ClassDB::bind_method(D_METHOD("debug_break_check", "lo", "hi", "p"), &VoxelPhysics::debug_break_check);
 	ClassDB::bind_method(D_METHOD("debug_break_body", "id", "p", "vel", "spin"), &VoxelPhysics::debug_break_body);
 	ClassDB::bind_method(D_METHOD("debug_show_none"), &VoxelPhysics::debug_show_none);
 	ClassDB::bind_method(D_METHOD("debug_fake_gpu", "state"), &VoxelPhysics::debug_fake_gpu);
@@ -493,18 +494,13 @@ Array VoxelPhysics::debug_take_impacts() {
 namespace {
 vox::BreakPattern pattern_of(const Dictionary &p) {
 	vox::BreakPattern b;
-	const PackedVector3Array s = p["seeds"];
-	for (const Vector3 &v : s) {
-		b.seeds.insert(b.seeds.end(), { float(v.x), float(v.y), float(v.z) });
-	}
-	const Vector3 scale = p.get("scale", Vector3(1, 1, 1));
+	b.chunks = int(p.get("chunks", b.chunks));
+	b.most = int(p.get("most", b.most));
+	b.salt = uint32_t(int64_t(p.get("salt", 1)));
+	const Vector3 at = p.get("at", Vector3());
 	for (int k = 0; k < 3; ++k) {
-		b.scale[k] = scale[k];
+		b.at[k] = float(at[k]);
 	}
-	b.rough = p.get("rough", 0.0);
-	b.grain = p.get("grain", 12.0);
-	b.noise = uint32_t(int64_t(p.get("noise", 1)));
-	b.hull = p.get("hull", false);
 	return b;
 }
 Vector3 at_pose(const vox::BodyPose &o, const double v[3]) {
@@ -544,6 +540,118 @@ Array VoxelPhysics::debug_show_broken(Vector3i lo, Vector3i hi, Vector3 offset, 
 		out.push_back(int64_t(f.grid->voxels));
 	}
 	return out;
+}
+
+Dictionary VoxelPhysics::debug_break_check(Vector3i lo, Vector3i hi, Dictionary p) const {
+	Dictionary d;
+	vox::ObjectView o;
+	if (!debug_piece(lo, hi, Vector3(), Vector3(0, 1, 0), 0.0, o)) {
+		return d;
+	}
+	const vox::BodyGrid &g = *o.grid;
+	const vox::BreakPattern pattern = pattern_of(p);
+	std::vector<vox::Fragment> parts, again;
+	double ms = 1e9;
+	for (int i = 0; i < 3; ++i) {
+		again.swap(parts);
+		parts.clear();
+		const auto t0 = std::chrono::steady_clock::now();
+		vox::break_grid(g, pattern, parts);
+		ms = std::min(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+	}
+	bool same = again.size() == parts.size();
+	const size_t nx = size_t(g.dims[0]), ny = size_t(g.dims[1]), nz = size_t(g.dims[2]);
+	std::vector<uint8_t> seen(nx * ny * nz, 0);
+	int64_t wrong = 0, twice = 0, all = 0, pieces = 0, least = INT64_MAX, most = 0, uints = 0;
+	double mass_off = 0.0, mid_off = 0.0;
+	for (size_t i = 0; i < parts.size(); ++i) {
+		const vox::Fragment &f = parts[i];
+		const int32_t *dm = f.grid->dims;
+		same = same && again[i].grid->delta->gpu == f.grid->delta->gpu;
+		std::vector<uint8_t> in(size_t(dm[0]) * size_t(dm[1]) * size_t(dm[2]), 0);
+		int64_t n = 0;
+		double mass = 0.0, mid[3] = {};
+		bool tight[6] = {};
+		for (int32_t z = 0; z < dm[2]; ++z) {
+			for (int32_t y = 0; y < dm[1]; ++y) {
+				for (int32_t x = 0; x < dm[0]; ++x) {
+					vox::Value v = 0, w = 0;
+					if (!f.grid->get(x, y, z, v)) {
+						continue;
+					}
+					const int32_t q[3] = { x + f.lo[0], y + f.lo[1], z + f.lo[2] };
+					if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[0] >= g.dims[0] || q[1] >= g.dims[1] || q[2] >= g.dims[2]) {
+						wrong++;
+						continue;
+					}
+					wrong += !g.get(q[0], q[1], q[2], w) || v != w ? 1 : 0;
+					uint8_t &s = seen[(size_t(q[2]) * ny + size_t(q[1])) * nx + size_t(q[0])];
+					twice += s;
+					s = 1;
+					n++;
+					in[(size_t(z) * size_t(dm[1]) + size_t(y)) * size_t(dm[0]) + size_t(x)] = 1;
+					const double m = double(vox::material_density(vox::value_material(v)));
+					mass += m;
+					const int32_t at[3] = { x, y, z };
+					for (int k = 0; k < 3; ++k) {
+						mid[k] += m * (q[k] + 0.5);
+						tight[k * 2] = tight[k * 2] || at[k] == 0;
+						tight[k * 2 + 1] = tight[k * 2 + 1] || at[k] == dm[k] - 1;
+					}
+				}
+			}
+		}
+		wrong += n != int64_t(f.grid->voxels) || std::find(tight, tight + 6, false) != tight + 6 ? 1 : 0;
+		mass_off = std::max(mass_off, std::abs(mass / double(n) - double(f.grid->density)) / double(f.grid->density));
+		for (int k = 0; k < 3; ++k) {
+			mid_off = std::max(mid_off, std::abs(mid[k] / mass - f.mid[k]));
+		}
+		// How many pieces it is in.
+		std::vector<size_t> stack;
+		const size_t step[3] = { 1, size_t(dm[0]), size_t(dm[0]) * size_t(dm[1]) };
+		for (size_t c = 0; c < in.size(); ++c) {
+			if (!in[c]) {
+				continue;
+			}
+			pieces++;
+			in[c] = 0;
+			stack.push_back(c);
+			while (!stack.empty()) {
+				const size_t a = stack.back();
+				stack.pop_back();
+				const int32_t at[3] = { int32_t(a % step[1]), int32_t(a / step[1] % size_t(dm[1])), int32_t(a / step[2]) };
+				for (int k = 0; k < 3; ++k) {
+					if (at[k] > 0 && in[a - step[k]]) {
+						in[a - step[k]] = 0;
+						stack.push_back(a - step[k]);
+					}
+					if (at[k] < dm[k] - 1 && in[a + step[k]]) {
+						in[a + step[k]] = 0;
+						stack.push_back(a + step[k]);
+					}
+				}
+			}
+		}
+		const auto read = vox::body_grid_from_bricks(f.grid->dims, f.grid->shift, std::vector<uint32_t>(f.grid->delta->gpu));
+		same = same && read && read->voxels == f.grid->voxels && std::abs(read->density - f.grid->density) < 0.01f;
+		all += n;
+		least = std::min(least, n);
+		most = std::max(most, n);
+		uints += int64_t(f.grid->gpu_uints());
+	}
+	d["ms"] = ms;
+	d["voxels"] = int64_t(g.voxels);
+	d["parts"] = int64_t(parts.size());
+	d["pieces"] = pieces;  // the fragments, if each hangs together
+	d["wrong"] = wrong + twice + std::abs(all - int64_t(g.voxels));
+	d["least"] = least;
+	d["most"] = most;
+	d["mass_off"] = mass_off;
+	d["mid_off"] = mid_off;
+	d["same"] = same;  // broken again the same way, and each read back as a save holds it
+	d["uints"] = uints;
+	d["was_uints"] = int64_t(g.gpu_uints());
+	return d;
 }
 
 Dictionary VoxelPhysics::debug_break_body(int64_t id, Dictionary p, Vector3 vel, Vector3 spin) {
@@ -880,7 +988,7 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["speck_ms_last"] = speck_ms_last_;
 	d["boxes_last"] = s.boxes_last;
 	d["shape_ms_last"] = s.shape_ms_last;
-	d["hull_fill_least"] = s.hull_fill_least;
+	d["hulls_total"] = int64_t(s.hulls_total);
 	d["start_ms_last"] = s.start_ms_last;
 	d["step_ms_last"] = s.step_ms_last;
 	d["full_steps"] = int64_t(world_ ? world_->full_steps() : 0);

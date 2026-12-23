@@ -27,7 +27,7 @@ struct BodyGrid {
 	std::vector<uint32_t> dir;
 	std::shared_ptr<const EditDelta> delta;
 	uint32_t voxels = 0;
-	bool hull = false;  // a fragment (core/body_break): it collides as its convex hull
+	uint8_t breaks = 0;   // times it was broken off a bigger piece (core/body_break): such a one collides as its convex hull
 	float density = 2000.f;  // kg/m^3: the mean of its voxels' materials' (bodies.h material_density)
 
 	// What the renderer has of it. Told by its thread, read by the main one: a piece is cut out of the world
@@ -54,6 +54,9 @@ struct BodyGrid {
 using BrickValues = std::function<void(int32_t bx, int32_t by, int32_t bz, Value *dense)>;
 // The piece's grid, its voxels' values from `values`. `carve` (optional): the op that takes it out of the world.
 std::shared_ptr<const BodyGrid> make_body_grid(const Island &is, const BrickValues &values, EditOp *carve = nullptr);
+
+// From its bricks (their brick 0 holds its low corner) and its mass, in voxels of 1 kg/m^3.
+std::shared_ptr<BodyGrid> body_grid_of(const int32_t dims[3], const int32_t shift[3], DeltaWriter &w, double mass);
 
 // As saves hold it (core/planet_save): dims, shift and delta->gpu. Null when they do not hold together: every
 // record is checked, so a broken file cannot be read past its end.

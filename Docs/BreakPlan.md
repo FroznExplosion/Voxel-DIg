@@ -1,7 +1,7 @@
 # Plan: big pieces break when they land hard
 
-Status: **waiting for the user's yes** (2026-12-23). A prototype exists on the branch `break-on-impact` (`core/body_break`,
-`impact_probe`, `--fall --break-looks`); nothing breaks in the game yet. Follows [Handoff-BigPieces.md](Handoff-BigPieces.md).
+Status: **approved 2026-12-23, rough chunks. Step 1 done** (Status.md); nothing breaks in the game yet.
+Follows [Handoff-BigPieces.md](Handoff-BigPieces.md).
 
 ## What was measured
 
@@ -38,7 +38,8 @@ rolling stay under about 3 m/s.
 | 45 m tower into 30 | 272-838 ms | 9.0 ms |
 
 A slanted face of boxes is a staircase of thousands, against another one. The voxels fill 79-93% of their hulls.
-The 20 ms that is left is late, when many hulls lie on the ground; not looked into yet (step 2).
+The 20 ms that was left, late, when many hulls lie on the ground, was Jolt testing each against every ground box in its
+upright bounds: under 1 ms since step 1 (`core/compound_collide`).
 
 ## How it will work
 
@@ -59,11 +60,10 @@ The 20 ms that is left is late, when many hulls lie on the ground; not looked in
 
 ## Steps, each probed, measured and merged on its own
 
-1. **The split and the hulls** (`core/body_break`, hulls in `BodySet`), still off in the game: the split faster (whole bricks
+1. *(Done.)* **The split and the hulls** (`core/body_break`, hulls in `BodySet`), still off in the game: the split faster (whole bricks
    copied, several workers), fragments in one connected piece each, saves and the planet's switches keep them. Probe: no voxel
    lost, over solid, hollow and thin pieces.
-2. **Breaking on impact**, in the game: recording hits, getting ready while falling, the swap, the limits above. The late 20 ms
-   steps looked into first. Probe: nothing breaks under the limit, voxels before = after across a break, caps and a full pool.
+2. **Breaking on impact**, in the game: recording hits, getting ready while falling, the swap, the limits above. Probe: nothing breaks under the limit, voxels before = after across a break, caps and a full pool.
 3. **Seen and timed**: `--fall --big` with breaking (no frame over 20 ms, 33 for the 45 m tower, on a quiet machine; in the
    picture in every frame), the planet's parts, the numbers above tuned, Status.md and PerfAndVisuals.md.
 
@@ -71,11 +71,11 @@ The 20 ms that is left is late, when many hulls lie on the ground; not looked in
 
 Dust and chips (V8), craters where it lands, breaking what it lands on, and stress (P3b).
 
-## For the user to choose: the look
+## The look: rough chunks (the user's choice, 2026-12-23)
 
 `shots/break_looks.png` (made by `--fall --break-looks`): a 10 m cube of natural ground, dropped 5 m. Left to right: its
 fragments held apart, 0.7 s after the hit, at rest.
 
-- **Rough chunks**, more of them the harder it hits (`8_rough`, `16_rough`, `30_rough`): proposed.
+- **Rough chunks**, more of them the harder it hits (`8_rough`, `16_rough`, `30_rough`): chosen.
 - **Smooth chunks** (`8_smooth`): flat cuts.
 - **Layered slabs** (`16_layers`): splits along the rock's beds. Costs the same.
