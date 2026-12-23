@@ -26,6 +26,10 @@ constexpr int BDX[4] = { 1, -1, 0, 0 };
 constexpr int BDZ[4] = { 0, 0, 1, -1 };
 constexpr int REACH = 2;        // columns from the water a bank is filled
 constexpr int DROP = 200;       // voxels a bank runs down at most to the ground under it (10 m)
+constexpr int TRIES = 5;        // ticks in a row ground that is not known is asked for
+constexpr uint32_t WAIT_TICKS = 16;  // ... and then every so many
+constexpr int SEA_REACH = 24;   // voxels from the simulated sea its waves are let in
+constexpr int BAND = 8;         // ... and this far over and under the level (0.4 m: the waves' default)
 constexpr int FLOOR = 60;       // ... and a wet column's rough floor
 
 inline int32_t fdiv(int32_t a, int32_t b) {
@@ -125,6 +129,16 @@ void WaterSim::set_banks(bool on) {
 
 void WaterSim::update_banks() {
 	bank_tiles_last_ = 0;
+	// Tiles whose ground was not there (water left far away): looked at again now and then, until it is.
+	if (!bank_wait_.empty() && tick_ % WAIT_TICKS == 0) {
+		for (const uint64_t k : bank_wait_) {
+			if (Tile *t = tile(int32_t(uint32_t(k >> 32)), int32_t(uint32_t(k)), false)) {
+				bank_touch(*t, 0, 0, n_ - 1, n_ - 1);
+				t->bank_tries = TRIES;
+			}
+		}
+		bank_wait_.clear();
+	}
 	if (bank_dirty_.empty()) {
 		return;
 	}
@@ -158,19 +172,225 @@ void WaterSim::update_banks() {
 			}
 		}
 	}
+	// Where the sea's waves come, in the tiles around: one where that changed is looked at whole.
+	bank_seen_.clear();
+	for (Tile *t : dirty) {
+		for (int d = 0; d < 9 && sea_level_ != INT32_MIN; ++d) {
+			const int32_t tx = t->tx + d % 3 - 1, tz = t->tz + d / 3 - 1;
+			if (!bank_seen_.insert(key(tx, tz)).second) {
+				continue;
+			}
+			Tile *o = tile(tx, tz, false);
+			Tile none{};
+			none.tx = tx;
+			none.tz = tz;
+			if (!o && sea_key(none) == 0) {
+				continue;  // nothing there, and no simulated sea by it
+			}
+			o = o ? o : tile(tx, tz, true);
+			if (!sea_reach(*o)) {
+				continue;
+			}
+			const auto it = bank_at_.emplace(o, bank_work_.size());
+			if (it.second) {
+				bank_work_.push_back({ o, 0, 0, n_ - 1, n_ - 1 });
+			} else {
+				BankWork &a = bank_work_[it.first->second];
+				a = { o, 0, 0, n_ - 1, n_ - 1 };
+			}
+		}
+	}
 	for (const BankWork &b : bank_work_) {
 		const int tries = b.t->bank_tries;
 		ground_missing_ = false;
 		bank_tile(b);
-		if (ground_missing_ && tries < 100) {
+		b.t->bank_tries = 0;
+		if (ground_missing_ && tries < TRIES) {
 			// Its ground is being worked out again: looked at again with the next tick.
 			bank_touch(*b.t, b.x0, b.z0, b.x1, b.z1);
 			b.t->bank_tries = uint8_t(tries + 1);
-		} else {
-			b.t->bank_tries = 0;
+		} else if (ground_missing_) {
+			bank_wait_.insert(key(b.t->tx, b.t->tz));
 		}
 	}
 	bank_tiles_last_ = uint32_t(bank_work_.size());
+}
+
+uint64_t WaterSim::sea_key(const Tile &t) const {
+	if (sea_level_ == INT32_MIN) {
+		return 0;
+	}
+	uint64_t h = 0xCBF29CE484222325ull;
+	auto mix = [&h](uint64_t v) { h = (h ^ v) * 0x100000001B3ull; };
+	bool any = false;
+	for (int d = 0; d < 9; ++d) {
+		const Tile *o = d == 4 ? &t : tile_c(t.tx + d % 3 - 1, t.tz + d / 3 - 1);
+		mix(o ? o->ground_epoch : 0u);
+		for (size_t k = 0; o && o->wet > 0 && k < o->spans.size(); ++k) {
+			const WaterSpan &s = o->spans[k];
+			if (s.depth > 0 && s.kind == WATER_SOURCE && s.top() == sea_level_) {
+				mix(uint64_t(d) << 32 | k / WATER_SPANS);  // its column: which of its spans may change
+				any = true;
+			}
+		}
+	}
+	return any ? h | 1u : 0;
+}
+
+// Where the sea's waves come, dug ground included: the voxels between the crests and the troughs the sea
+// runs into (Tile::reach, C x C bits a column), kept until the ground or the sea's columns there or in a
+// tile beside change. Under the level: open and joined to the sea there. Over it: washed over from beside,
+// a layer at a time, where ground or that water is right under it: a crest runs up a slope and over a
+// ledge, but does not fill a dry hole behind a wall. Did it change?
+bool WaterSim::sea_reach(Tile &t) {
+	const uint64_t want = cfg_.banks ? sea_key(t) : 0;
+	if (want == t.reach_key) {
+		return false;
+	}
+	std::vector<uint64_t> old;
+	old.swap(t.reach);
+	t.reach_key = want;
+	if (want == 0) {
+		return !old.empty();
+	}
+	for (int d = 0; d < 9; ++d) {
+		Tile *o = d == 4 ? &t : tile(t.tx + d % 3 - 1, t.tz + d / 3 - 1, true);
+		if (!masks(*o, (sea_level_ - BAND) >> 6) || !masks(*o, (sea_level_ + BAND - 1) >> 6)) {
+			t.reach_key = 0;
+			bank_wait_.insert(key(t.tx, t.tz));
+			return !old.empty();
+		}
+	}
+	struct Row {
+		uint64_t w[2];
+	};
+	const int m = (SEA_REACH + C_ - 1) / C_;
+	const int gw = n_ + 2 * m;
+	const int H = gw * C_;  // at most 64 + 2 * 24 = 112 voxels a side
+	const uint64_t cm = (1ull << C_) - 1;
+	auto put = [&](std::vector<Row> &v, int layer, int cx, int cz, uint64_t bits) {
+		for (int j = 0; j < C_; ++j) {
+			const uint64_t r = (bits >> (j * C_)) & cm;
+			Row &row = v[size_t(layer * H + cz * C_ + j)];
+			row.w[(cx * C_) >> 6] |= r << ((cx * C_) & 63);  // C_ divides 64: never across the words
+		}
+	};
+	std::vector<Row> open(size_t(2 * BAND * H), Row{}), wet(size_t(2 * BAND * H), Row{});
+	const Layer L(C_);
+	bool any = false;
+	for (int cz = 0; cz < gw; ++cz) {
+		for (int cx = 0; cx < gw; ++cx) {
+			const Col c = col(t.tx * n_ - m + cx, t.tz * n_ - m + cz);
+			for (int k = 0; k < 2 * BAND; ++k) {
+				const uint64_t sb = solid_bits(c, sea_level_ - BAND + k);
+				if (sb != ~0ull) {
+					put(open, k, cx, cz, ~sb & L.all);
+				}
+			}
+			const WaterSpan *s = c.spans();
+			bool sea = false;
+			for (int k = 0; s && k < WATER_SPANS; ++k) {
+				sea = sea || (s[k].depth > 0 && s[k].kind == WATER_SOURCE && s[k].top() == sea_level_);
+			}
+			if (sea || (gen_sea(c) && !blocked(c, sea_level_ - 1))) {
+				put(wet, BAND - 1, cx, cz, L.all);
+				any = true;
+			}
+		}
+	}
+	if (!any) {
+		return !old.empty();
+	}
+	auto spread = [](Row &r, const Row &o) {  // along x, through the open voxels
+		for (bool again = true; again;) {
+			Row g;
+			g.w[0] = (r.w[0] | (r.w[0] << 1) | (r.w[0] >> 1) | (r.w[1] << 63)) & o.w[0];
+			g.w[1] = (r.w[1] | (r.w[1] << 1) | (r.w[1] >> 1) | (r.w[0] >> 63)) & o.w[1];
+			again = g.w[0] != r.w[0] || g.w[1] != r.w[1];
+			r = g;
+		}
+	};
+	auto take = [&](int layer, int z, const Row &from) {  // the water of a row beside comes in; did any?
+		Row &r = wet[size_t(layer * H + z)];
+		const Row &o = open[size_t(layer * H + z)];
+		const uint64_t a = from.w[0] & o.w[0] & ~r.w[0], e = from.w[1] & o.w[1] & ~r.w[1];
+		if ((a | e) == 0) {
+			return false;
+		}
+		r.w[0] |= a;
+		r.w[1] |= e;
+		spread(r, o);
+		return true;
+	};
+	auto sweep = [&](int layer) {
+		bool ran = false;
+		for (bool again = true; again;) {
+			again = false;
+			for (int z = 1; z < H; ++z) {
+				again |= take(layer, z, wet[size_t(layer * H + z - 1)]);
+			}
+			for (int z = H - 2; z >= 0; --z) {
+				again |= take(layer, z, wet[size_t(layer * H + z + 1)]);
+			}
+			ran |= again;
+		}
+		return ran;
+	};
+	for (int z = 0; z < H; ++z) {
+		Row &r = wet[size_t((BAND - 1) * H + z)];
+		const Row &o = open[size_t((BAND - 1) * H + z)];
+		r.w[0] &= o.w[0];
+		r.w[1] &= o.w[1];
+		spread(r, o);
+	}
+	sweep(BAND - 1);
+	for (bool again = true; again;) {  // under the level: down, and back up under ledges
+		again = false;
+		for (int k = BAND - 2; k >= 0; --k) {
+			for (int z = 0; z < H; ++z) {
+				again |= take(k, z, wet[size_t((k + 1) * H + z)]);
+			}
+			again |= sweep(k);
+		}
+		for (int k = 1; k < BAND; ++k) {
+			for (int z = 0; z < H; ++z) {
+				again |= take(k, z, wet[size_t((k - 1) * H + z)]);
+			}
+			again |= sweep(k);
+		}
+	}
+	std::vector<Row> under(open.begin() + (BAND - 1) * H, open.begin() + BAND * H);  // open right under the layer
+	for (int k = BAND; k < 2 * BAND; ++k) {
+		for (int z = 0; z < H; ++z) {
+			Row &o = open[size_t(k * H + z)], &u = under[size_t(z)];
+			const Row &w = wet[size_t((k - 1) * H + z)], all = o;
+			o.w[0] &= ~u.w[0] | w.w[0];
+			o.w[1] &= ~u.w[1] | w.w[1];
+			u = all;
+		}
+		for (int z = 0; z < H; ++z) {
+			take(k, z, wet[size_t((k - 1) * H + z)]);
+		}
+		sweep(k);
+	}
+	for (int k = 1; k < 2 * BAND; ++k) {
+		for (int z = 0; z < H; ++z) {
+			wet[size_t(z)].w[0] |= wet[size_t(k * H + z)].w[0];
+			wet[size_t(z)].w[1] |= wet[size_t(k * H + z)].w[1];
+		}
+	}
+	t.reach.assign(size_t(n_) * size_t(n_), 0);
+	for (int cz = 0; cz < n_; ++cz) {
+		for (int cx = 0; cx < n_; ++cx) {
+			uint64_t bits = 0;
+			const int x = (cx + m) * C_;
+			for (int j = 0; j < C_; ++j) {
+				bits |= ((wet[size_t((cz + m) * C_ + j)].w[x >> 6] >> (x & 63)) & cm) << (j * C_);
+			}
+			t.reach[size_t(cz * n_ + cx)] = bits;
+		}
+	}
+	return t.reach != old;
 }
 
 uint64_t WaterSim::bank_fill(const Col &c, int32_t top, int32_t bottom, uint64_t seeds, int32_t &low) {
@@ -347,6 +567,18 @@ void WaterSim::bank_tile(const BankWork &b) {
 						v = none;
 					}
 				}
+			}
+			// Where the sea's waves come: its bank, over any lower water's.
+			const uint64_t sea = t.reach.empty() ? 0 : t.reach[size_t(i)];
+			if (sea && (!v.open || v.top <= sea_level_)) {
+				const bool was = v.open && v.top == sea_level_ && v.kind == WATER_SOURCE;
+				if (!was) {
+					v = none;
+					v.top = sea_level_;
+					v.bottom = v.rest = sea_level_ - 1;
+					v.kind = WATER_SOURCE;
+				}
+				v.open |= sea;
 			}
 			if (t.bank.empty()) {
 				if (!v.open) {

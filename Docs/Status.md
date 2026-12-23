@@ -68,6 +68,8 @@ WaterPlan section 23b.
 ## 2026-12-22: Water touches the voxels
 - Water is drawn into every open voxel it touches along a bank and down to a rough floor: no more dry gaps
   up to 15 cm wide beside its 20 cm columns, on the planet and in the flat world. The flow is unchanged.
+- In dug ground by the sea the water also follows the waves: under ledges at a trough, up slopes and over low
+  walls at a crest, no surf at a dug mouth (`Docs/WaterPlan.md` 23c).
 - No white surf squares along a channel dug in from the sea.
 - `--flood` 8/8 on a quiet machine, before and after: the earlier 7/8 runs were other programs' load.
 Details: [WaterPlan.md](WaterPlan.md) section 23.
