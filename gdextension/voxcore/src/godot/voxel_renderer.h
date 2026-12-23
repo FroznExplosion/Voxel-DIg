@@ -86,7 +86,8 @@ public:
 	int get_march_flags() const { return march_flags_; }
 	// Sun shadows (Docs/Handoff-SunShadows.md), rings only: 0 off, the march and the objects pass light
 	// everything themselves; 1 they keep the sun's part apart (img_sun_) and the sun pass
-	// (shaders/voxel_shadow.glsl) adds it where a ray towards the sun meets nothing.
+	// (shaders/voxel_shadow.glsl) adds it where a ray towards the sun meets nothing; 2 soft: the rays spread over the sun's
+	// disc, one a frame, for FSR2 or TAA to average (without them as 1).
 	void set_sun_shadows(int v) { sun_shadows_ = v; }
 	int get_sun_shadows() const { return sun_shadows_; }
 	void set_lod_distance(float m) { lod_distance_ = m; }  // metres; the leaf LOD starts here

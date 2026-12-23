@@ -21,6 +21,28 @@ Plan and measurements: [BreakPlan.md](BreakPlan.md). Nothing breaks in play yet:
 - Planet saves have a new part, how often each falling piece was broken off a bigger one; older saves are read.
 - Every other headless probe passes (`edit_index_probe` 3, a timing, failed once with five probes at once; 0.02 ms alone).
 
+## 2026-12-23: Sun shadows, step 4: Soft; and FSR2 averages again
+
+Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). `sun_shadows` is Off, Hard (the default) or Soft, in both worlds.
+
+- **Soft:** each pixel's one ray goes to another point of the sun's disc (0.27 degrees) every frame, by blue noise
+  (`tools/blue_noise.py`), and FSR2 averages them. An edge is ~1 cm wide a metre from what casts it, so on the ground's own voxels it
+  looks as Hard; long shadows of built things show it. Without FSR2 it is Hard, to the byte.
+- `--shadow --part=soft`: an edge is as light as the share of the sun's disc seen from it, within 0.046 on average (hard 0.200) and
+  -0.001 all told; a still picture is as still as with Hard.
+- GPU time, uncapped, RTX 3070 Ti, quiet: over `--fly` 0.299 ms with Hard and with Soft (GPU frame 1.46 and 1.45, Off 1.16; no frame over
+  6 ms). Standing, Soft is 0.00-0.03 ms more than Hard; the planet's ground 0.53 ms at 45 degrees and 1.06 at 16.
+- **Two faults found on the way, in every picture of the game under Godot 4.8:**
+  - 4.8 put 16 bytes more into the scene data our shaders read. The fog, the jitter and all of last frame's camera were misread: false
+    motion vectors, and hardly any haze in the flat world. **With it right the haze is back as the setting "Normal" was made.**
+    New `scene_data_probe` holds our copy against the engine's own source: run it after every Godot update.
+  - The voxels were written with alpha 1, which Godot gives FSR2 as "do not use the frames before". It averaged nothing.
+  - A still picture changed by 9.4 (steep), 5.6 (from above) and 10.6 (mountain) of 255 a frame, now by 0.5, 0.2 and 0.3.
+  - A new 1 m hole is 97% its final picture in its first frame; falling pieces leave no trail in the pictures.
+- `water_pass` 11 waits 60 frames for the water to be gone (FSR2 keeps it for some 20) and looks without haze: 24. `--flood` 8, `--fall` 7,
+  planet water 8, fall 5; all of `--shadow`.
+- Pictures and look comparisons from before this under 4.8 were taken without haze and without averaging.
+
 ## 2026-12-23: Pieces up to 16.8 M voxels and 51 m fall (big pieces, step 5)
 
 Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). `IslandLimits` are 2^24 voxels and 1,024 long (was 262,144 and 256), raised in
@@ -1257,7 +1279,6 @@ headless probes ran, and the user's editor opened during the uncapped run: **ind
 | Frames waiting for collision | 0 | 0 |
 | Lowest feet - ground under the centre | -0.00 m | -0.00 m |
 
-
 ### Not built yet (known)
 
 - Collision reads **ring 0** (5 cm, 51 m cube centred on the camera): enough for the player. Bodies
@@ -1325,7 +1346,6 @@ thread's share is 0.4-0.6 ms a frame).
 - Uniform sectors under the ground are generated but never drawn; a camera deep inside terrain in
   the ring scene costs as in Phase 0 (rays skip solid until air).
 - Pools are sized by hand (209 MB) instead of from measurement.
-
 
 ## 2026-12-06: Phase 0 (foundations) built
 
