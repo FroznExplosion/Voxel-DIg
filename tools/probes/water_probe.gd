@@ -591,6 +591,38 @@ func _wave_reach(c: int) -> void:
 	w.ground_sea(0, 0, Vector2i.ZERO, Vector2i.ZERO)
 
 
+## A ball of water (F): its whole volume on open ground; none through a wall, or a roof lower than it.
+func _ball(c: int) -> void:
+	w.ground_reset(40)
+	w.create(c, 20000)
+	var r := 20
+	var got: int = w.pour_ball(Vector3i(2, 40, 2), r * 0.05)
+	var want := 4.0 / 3.0 * PI * r * r * r / float(c * c)
+	check("%d cm: ball: all of it stands on open ground" % (c * 5), absf(got - want) < 0.12 * want, "%d units of %.0f" % [got, want])
+	w.ground_reset(40)
+	w.create(c, 20000)
+	w.ground_box(Vector3i(-24, 10, -24), Vector3i(24, 40, 24), false)
+	got = w.pour_ball(Vector3i(2, 10, 2), r * 0.05)
+	var t := _settle(3000)
+	var dried := int(w.get_stats().units_dried)
+	check("%d cm: ball: in a pit it comes to rest and none is lost" % (c * 5), t > 0 and dried < got / 10 and w.count_finite() + dried == got,
+			"%d held, %d dried" % [w.count_finite(), dried])
+	# A room 16 voxels high under 14 of ground; another behind a wall two columns thick.
+	w.ground_reset(40)
+	w.create(c, 20000)
+	w.ground_box(Vector3i(0, 10, 0), Vector3i(24, 26, 24), false)
+	w.ground_box(Vector3i(24 + 2 * c, 10, 0), Vector3i(48 + 2 * c, 26, 24), false)
+	got = w.pour_ball(Vector3i(12, 10, 12), 1.5)
+	var inside := 0
+	var out := 0
+	for sp in _spans(-64, -64, 128, 128):
+		if sp.cx >= 0 and sp.cx < 24 / c and sp.cz >= 0 and sp.cz < 24 / c and sp.bottom >= 10 and sp.bottom + sp.depth <= 26:
+			inside += sp.depth
+		else:
+			out += sp.depth
+	check("%d cm: ball: in a room it stays in the room" % (c * 5), got > 0 and inside == got and out == 0, "%d inside, %d outside" % [inside, out])
+
+
 func _run() -> void:
 	w = VoxelWater.new()
 	for c in SIZES:
@@ -606,5 +638,6 @@ func _run() -> void:
 		_banks(c)
 		_slots(c)
 		_wave_reach(c)
+		_ball(c)
 	var st: Dictionary = w.get_stats()
 	note("columns refused for want of a third span (last run): %d" % st.overflow_refused)

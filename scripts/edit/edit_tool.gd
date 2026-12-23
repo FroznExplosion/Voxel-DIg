@@ -14,6 +14,7 @@ const SAVE_PATH := "user://edits.bin"
 const REACH := 2000.0
 const REPEAT_S := 0.12
 const BUCKET_REACH := 6.0  ## metres: how far the bucket reaches for water
+const BALL_MAX := 8.0  ## metres: VoxelWater.pour_ball's biggest
 const RADII := [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
 ## [name, colour, material id] (terrain_gen.h material ids).
 const MATERIALS := [
@@ -31,6 +32,7 @@ var last_action := ""
 ## Finite water units in the bucket (VoxelWater: one bucket is get_bucket_units(), 1 m^3).
 var bucket_units := 0
 var _bucket_pending := false
+var _ball_pending := false
 ## The bucket drawn (Docs/WaterPlan.md section 17), held in view.
 var bucket_view: BucketView
 var last_target := {}
@@ -73,11 +75,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		if f != null:
 			f.store_buffer(scene.world.save_edits())
 			last_action = "saved %d ops" % scene.world.get_edit_count()
-	elif (k.keycode == KEY_B or k.keycode == KEY_N) and "water" in scene and scene.water != null:
+	elif k.keycode in [KEY_B, KEY_N, KEY_F] and "water" in scene and scene.water != null:
 		# Water (Docs/WaterPlan.md steps 2-3): B is the bucket (empty: scoop the water aimed at; full:
-		# pour it 1 m above the aimed point); N puts a spring (a source) there, or takes it away.
+		# pour it 1 m above the aimed point); N puts a spring (a source) there, or takes it away;
+		# F makes a ball of water there, as big as the edit radius.
 		if k.keycode == KEY_B:
 			_bucket()
+			return
+		if k.keycode == KEY_F:
+			_ball()
 			return
 		var t := target()
 		if t.is_empty():
@@ -168,12 +174,31 @@ func _bucket() -> void:
 			water.splash(t.position + Vector3(0, 0.05, 0), 0.5, 4.4, 0.0)
 
 
+## A ball of water on the ground aimed at (F). Between ticks only, as the bucket.
+func _ball() -> void:
+	var water: VoxelWater = scene.water
+	_ball_pending = water.is_busy()
+	if _ball_pending:
+		return
+	var t := target()
+	if t.is_empty():
+		last_action = "aim at the ground to place water"
+		return
+	var size := minf(radius(), BALL_MAX)
+	var m3: float = maxi(0, water.pour_ball(t.before, size)) * water.get_unit_m3()
+	last_action = "placed %.2f m^3 of water" % m3 if m3 > 0.0 else "no room for water here"
+	if m3 > 0.0:
+		water.splash(t.position + Vector3(0, 0.05, 0), minf(size, 1.0), 4.4, 0.0)
+
+
 func _process(delta: float) -> void:
 	_crosshair.visible = scene.camera != null and scene.camera.is_captured()
 	if "water" in scene and scene.water != null:
 		bucket_view.fill = float(bucket_units) / float(maxi(1, scene.water.get_bucket_units()))
 	if _bucket_pending:
 		_bucket()
+	if _ball_pending:
+		_ball()
 	if _held < 0:
 		return
 	_repeat -= delta

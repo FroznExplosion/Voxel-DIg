@@ -71,6 +71,7 @@ const MENU_KEYS := [
 	["Left / right button", "dig / build (mouse captured)"],
 	["B", "bucket: scoop up water, press again to pour it"],
 	["N", "put (or take away) a spring where you aim"],
+	["F", "place a ball of water where you aim, as big as the dig size (up to 8 m)"],
 	["T, Shift+T", "next, last cube seam"],
 	["M", "the cube corners' beacons"],
 	["F8", "save"],

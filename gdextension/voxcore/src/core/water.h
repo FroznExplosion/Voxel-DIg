@@ -321,6 +321,9 @@ public:
 	// Finite water over every column the footprint [x0, x1) x [z0, z1) touches: `depth` voxels deep with
 	// its bottom at y (in the air it falls). Returns the units added (columns with room only).
 	int64_t add_finite(int32_t x0, int32_t z0, int32_t x1, int32_t z1, int32_t y, int depth);
+	// A ball of finite water, `r` voxels its radius, standing on the open voxel (x, y, z): only where it is
+	// joined to that voxel through open columns (not through a wall or a roof). Returns the units added.
+	int64_t add_ball(int32_t x, int32_t y, int32_t z, double r);
 	// A source in the column holding voxel (x, z): its top at `top`, its bottom the floor under it.
 	bool add_source(int32_t x, int32_t z, int32_t top);
 	// Remove the sources of that column. Returns how many.

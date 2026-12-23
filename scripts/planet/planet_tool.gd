@@ -7,11 +7,12 @@ extends Node
 ## down they repeat, waiting for a big edit to be applied. Ctrl + wheel changes the size. Edits go
 ## into the scene's list and every ring (PlanetScene.edit_sphere). B: the bucket (empty: scoops 1 m^3 of the
 ## water aimed at; full: pours it over the ground aimed at). N: a spring on the ground aimed at, or
-## takes away the one there.
+## takes away the one there. F: a ball of water of the dig size (at most BALL_MAX) on the ground aimed at.
 
 const REACH := 2000.0
 const REPEAT_S := 0.12
 const BUCKET_REACH := 6.0
+const BALL_MAX := 8.0  ## metres: VoxelWater.pour_ball's biggest
 const SIZES := [0.15, 0.3, 0.5, 0.8, 1.2, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0]
 
 var scene: PlanetScene
@@ -20,7 +21,7 @@ var last_distance := -1.0  ## metres to the last target (-1: none yet, or nothin
 var bucket_units := 0  ## water in the bucket (VoxelWater units)
 var bucket_view: BucketView
 var last_action := ""
-var _water_key := 0  ## B or N waiting: water is touched between its ticks only, and not during a switch
+var _water_key := 0  ## B, N or F waiting: water is touched between its ticks only, and not during a switch
 var _cooldown := 0.0
 var _dirt := 0
 var _crosshair: Label
@@ -53,7 +54,7 @@ func radius() -> float:
 func _unhandled_input(event: InputEvent) -> void:
 	if not scene.camera.is_captured():
 		return
-	if event is InputEventKey and event.pressed and not event.echo and (event.keycode == KEY_B or event.keycode == KEY_N):
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_B, KEY_N, KEY_F]:
 		_water_key = event.keycode
 	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -68,6 +69,8 @@ func _process(delta: float) -> void:
 	if _water_key != 0 and water_ready():
 		if _water_key == KEY_B:
 			use_bucket()
+		elif _water_key == KEY_F:
+			use_ball()
 		else:
 			use_spring()
 		scene.saver.changed()
@@ -136,6 +139,22 @@ func use_bucket() -> void:
 		bucket_view.pour()
 		if poured > 0:
 			water.splash(at + up * 0.05, 0.5, 4.4, 0.0)
+
+
+## F. Only while water_ready(). Returns the m³ of water made.
+func use_ball() -> float:
+	var water := scene.water
+	var cam := scene.camera
+	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_basis.z, 60.0)
+	if hit.is_empty():
+		last_action = "aim at the ground nearby to place water"
+		return 0.0
+	var size := minf(radius(), BALL_MAX)
+	var m3: float = maxi(0, water.pour_ball(hit.before, size)) * water.get_unit_m3()
+	last_action = "placed %.2f m³ of water%s" % [m3, " (%.0f m is the biggest)" % BALL_MAX if radius() > BALL_MAX else ""] if m3 > 0.0 else "no room for water here"
+	if m3 > 0.0:
+		water.splash(hit.position + hit.position.normalized() * 0.05, minf(size, 1.0), 4.4, 0.0)
+	return m3
 
 
 ## N. Only while water_ready().
