@@ -77,6 +77,8 @@ public:
 	// Every body, out of this set (its Jolt bodies removed).
 	void take_all(std::vector<Carried> &out);
 	void add(Carried &&c);
+	// One of them, out of this set; its middle of mass (metres, world). False when it is not live.
+	bool take_one(uint32_t id, Carried &out, double com[3]);
 	// The same, left as they are (a save).
 	void copy_all(std::vector<Carried> &out) const;
 	// Every body voxelized where it is now, as Fill ops, and out of this set.
@@ -160,6 +162,7 @@ public:
 		uint64_t refused_total = 0;   // the world had no room for them when they were to be written
 		int refused_waiting = 0;      // ... still waiting for it (they stay where they are)
 		int boxes_last = 0;      // boxes of the last shape built
+		float hull_fill_least = 1.f; // the least share of a hull its voxels fill
 		double shape_ms_last = 0; // worker ms of the last shape
 		double start_ms_last = 0; // from out of the world to falling: its shape, then the ground's collision without it
 		double step_ms_last = 0;
@@ -181,6 +184,21 @@ public:
 		uint64_t which = 0;
 	};
 	Contacts debug_contacts(bool jolt);
+	// What a live body struck in one step: the energy the step took from it (J, its fall and spin before against after),
+	// the change of its speed (m/s) and spin (rad/s), and where: the contacts new in the step that closed at IMPACT_MIN or more.
+	struct Impact {
+		uint32_t id = 0;
+		uint64_t step = 0;
+		double mass = 0, lost = 0, had = 0;  // kg, J, J
+		float dv = 0, dspin = 0, closing = 0;  // closing: m/s at the hardest contact
+		double at[3] = { 0, 0, 0 };  // world metres, the mean of the contacts weighed by closing speed
+		double lo[3] = { 0, 0, 0 }, hi[3] = { 0, 0, 0 };  // the box of them
+		int contacts = 0;
+		float vel[3] = { 0, 0, 0 }, spin[3] = { 0, 0, 0 };  // before the step
+	};
+	static constexpr float IMPACT_MIN = 0.5f;  // m/s
+	void record_impacts(bool on);
+	void take_impacts(std::vector<Impact> &out) { out.swap(impacts_); impacts_.clear(); }
 	void set_max_bodies(int n) { max_bodies_ = n; }
 	int room() const { return entries_.empty() ? INT32_MAX : max_bodies_ - int(entries_.size()); }  // more under the cap
 
@@ -231,6 +249,10 @@ private:
 	float density_ = 0.0f;
 	void buoyancy(float dt);
 	Stats stats_;
+	struct Listener;
+	std::unique_ptr<Listener> listener_;
+	std::vector<Impact> impacts_;
+	uint64_t steps_ = 0;
 
 	struct Walker {
 		bool on = false;

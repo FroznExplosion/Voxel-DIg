@@ -97,6 +97,18 @@ std::shared_ptr<const BodyGrid> make_body_grid(const Island &is, const BrickValu
 	return g;
 }
 
+std::shared_ptr<BodyGrid> body_grid_of(const int32_t dims[3], const int32_t shift[3], DeltaWriter &w, double mass) {
+	auto g = std::make_shared<BodyGrid>();
+	g->id = g_next_grid++;
+	std::copy(dims, dims + 3, g->dims);
+	std::copy(shift, shift + 3, g->shift);
+	g->voxels = uint32_t(w.voxels());
+	g->density = g->voxels ? float(mass / double(g->voxels)) : 2000.f;
+	g->delta = w.finish(EditMode::Fill).delta;
+	fill_dir(*g);
+	return g;
+}
+
 bool BodyGrid::tile(int32_t x, int32_t y, int32_t z, SectorOccupancy &out) const {
 	std::fill(std::begin(out.rows), std::end(out.rows), uint64_t(0));
 	const int32_t lo[3] = { x + shift[0], y + shift[1], z + shift[2] };  // in the bricks' voxels

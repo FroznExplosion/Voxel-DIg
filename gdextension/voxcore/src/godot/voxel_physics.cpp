@@ -1,5 +1,6 @@
 #include "godot/voxel_physics.h"
 
+#include "core/body_break.h"
 #include "core/far_terrain.h"
 #include "core/planet_carry.h"
 #include "core/world.h"
@@ -45,6 +46,10 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_show_piece", "lo", "hi", "offset", "axis", "degrees"), &VoxelPhysics::debug_show_piece);
 	ClassDB::bind_method(D_METHOD("debug_drop_piece", "lo", "hi", "offset", "axis", "degrees"), &VoxelPhysics::debug_drop_piece);
 	ClassDB::bind_method(D_METHOD("debug_contacts"), &VoxelPhysics::debug_contacts);
+	ClassDB::bind_method(D_METHOD("debug_record_impacts", "on"), &VoxelPhysics::debug_record_impacts);
+	ClassDB::bind_method(D_METHOD("debug_take_impacts"), &VoxelPhysics::debug_take_impacts);
+	ClassDB::bind_method(D_METHOD("debug_show_broken", "lo", "hi", "offset", "axis", "degrees", "p", "gap"), &VoxelPhysics::debug_show_broken);
+	ClassDB::bind_method(D_METHOD("debug_break_body", "id", "p", "vel", "spin"), &VoxelPhysics::debug_break_body);
 	ClassDB::bind_method(D_METHOD("debug_show_none"), &VoxelPhysics::debug_show_none);
 	ClassDB::bind_method(D_METHOD("debug_fake_gpu", "state"), &VoxelPhysics::debug_fake_gpu);
 	ClassDB::bind_method(D_METHOD("get_offered_count"), &VoxelPhysics::get_offered_count);
@@ -452,6 +457,128 @@ Array VoxelPhysics::debug_contacts() {
 	return Array::make(a.ms, b.ms, a.hits, a.hits == b.hits && a.deepest == b.deepest && a.which == b.which);
 }
 
+void VoxelPhysics::debug_record_impacts(bool on) {
+	if (bodies_) {
+		bodies_->record_impacts(on);
+	}
+}
+
+Array VoxelPhysics::debug_take_impacts() {
+	Array out;
+	std::vector<vox::BodySet::Impact> all;
+	if (bodies_) {
+		bodies_->take_impacts(all);
+	}
+	for (const vox::BodySet::Impact &m : all) {
+		Dictionary d;
+		d["id"] = int64_t(m.id);
+		d["step"] = int64_t(m.step);
+		d["mass"] = m.mass;
+		d["had"] = m.had;
+		d["lost"] = m.lost;
+		d["dv"] = m.dv;
+		d["dspin"] = m.dspin;
+		d["closing"] = m.closing;
+		d["contacts"] = m.contacts;
+		d["vel"] = Vector3(m.vel[0], m.vel[1], m.vel[2]);
+		d["spin"] = Vector3(m.spin[0], m.spin[1], m.spin[2]);
+		d["at"] = Vector3(m.at[0], m.at[1], m.at[2]);
+		d["lo"] = Vector3(m.lo[0], m.lo[1], m.lo[2]);
+		d["hi"] = Vector3(m.hi[0], m.hi[1], m.hi[2]);
+		out.push_back(d);
+	}
+	return out;
+}
+
+namespace {
+vox::BreakPattern pattern_of(const Dictionary &p) {
+	vox::BreakPattern b;
+	const PackedVector3Array s = p["seeds"];
+	for (const Vector3 &v : s) {
+		b.seeds.insert(b.seeds.end(), { float(v.x), float(v.y), float(v.z) });
+	}
+	const Vector3 scale = p.get("scale", Vector3(1, 1, 1));
+	for (int k = 0; k < 3; ++k) {
+		b.scale[k] = scale[k];
+	}
+	b.rough = p.get("rough", 0.0);
+	b.grain = p.get("grain", 12.0);
+	b.noise = uint32_t(int64_t(p.get("noise", 1)));
+	b.hull = p.get("hull", false);
+	return b;
+}
+Vector3 at_pose(const vox::BodyPose &o, const double v[3]) {
+	return Vector3(o.pos[0], o.pos[1], o.pos[2]) + Quaternion(o.rot[0], o.rot[1], o.rot[2], o.rot[3]).xform(Vector3(v[0], v[1], v[2]) * vox::VOXEL_SIZE_M);
+}
+} // namespace
+
+Array VoxelPhysics::debug_show_broken(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees, Dictionary p, double gap) {
+	Array out;
+	vox::ObjectView o;
+	if (!debug_piece(lo, hi, offset, axis, degrees, o)) {
+		return out;
+	}
+	std::vector<vox::Fragment> parts;
+	double ms = 1e9;
+	for (int i = 0; i < 3; ++i) {
+		parts.clear();
+		const auto t0 = std::chrono::steady_clock::now();
+		vox::break_grid(*o.grid, pattern_of(p), parts);
+		ms = std::min(ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+	}
+	out.push_back(ms);
+	const double half[3] = { o.grid->dims[0] * 0.5, o.grid->dims[1] * 0.5, o.grid->dims[2] * 0.5 };
+	std::lock_guard<std::mutex> lock(offered_mutex_);
+	for (const vox::Fragment &f : parts) {
+		vox::ObjectView v;
+		v.grid = f.grid;
+		v.id = 0x80000000u + f.grid->id;
+		v.pose = o.pose;
+		const double at[3] = { double(f.lo[0]), double(f.lo[1]), double(f.lo[2]) };
+		const Vector3 c = at_pose(o.pose, at) + (at_pose(o.pose, f.mid) - at_pose(o.pose, half)) * gap;
+		for (int k = 0; k < 3; ++k) {
+			v.pose.pos[k] = c[k];
+		}
+		v.prev = v.pose;
+		shown_.push_back(v);
+		out.push_back(int64_t(f.grid->voxels));
+	}
+	return out;
+}
+
+Dictionary VoxelPhysics::debug_break_body(int64_t id, Dictionary p, Vector3 vel, Vector3 spin) {
+	Dictionary d;
+	vox::BodySet::Carried c;
+	double com[3];
+	if (!bodies_ || !bodies_->take_one(uint32_t(id), c, com)) {
+		return d;
+	}
+	std::vector<vox::Fragment> parts;
+	const auto t0 = std::chrono::steady_clock::now();
+	vox::break_grid(*c.grid, pattern_of(p), parts);
+	d["ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	d["parts"] = int64_t(parts.size());
+	d["had"] = int64_t(c.grid->voxels);
+	int64_t n = 0;
+	for (const vox::Fragment &f : parts) {
+		n += f.grid->voxels;
+		vox::BodySet::Carried e;
+		e.grid = f.grid;
+		e.density = f.grid->density;
+		e.pose = c.pose;
+		const double at[3] = { double(f.lo[0]), double(f.lo[1]), double(f.lo[2]) };
+		const Vector3 pos = at_pose(c.pose, at), v = vel + spin.cross(at_pose(c.pose, f.mid) - Vector3(com[0], com[1], com[2]));
+		for (int k = 0; k < 3; ++k) {
+			e.pose.pos[k] = pos[k];
+			e.vel[k] = v[k];
+			e.spin[k] = spin[k];
+		}
+		bodies_->add(std::move(e));
+	}
+	d["voxels"] = n;
+	return d;
+}
+
 void VoxelPhysics::debug_show_none() {
 	std::lock_guard<std::mutex> lock(offered_mutex_);
 	shown_.clear();
@@ -753,6 +880,7 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["speck_ms_last"] = speck_ms_last_;
 	d["boxes_last"] = s.boxes_last;
 	d["shape_ms_last"] = s.shape_ms_last;
+	d["hull_fill_least"] = s.hull_fill_least;
 	d["start_ms_last"] = s.start_ms_last;
 	d["step_ms_last"] = s.step_ms_last;
 	d["full_steps"] = int64_t(world_ ? world_->full_steps() : 0);

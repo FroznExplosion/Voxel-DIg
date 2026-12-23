@@ -27,6 +27,7 @@ struct BodyGrid {
 	std::vector<uint32_t> dir;
 	std::shared_ptr<const EditDelta> delta;
 	uint32_t voxels = 0;
+	bool hull = false;  // a fragment (core/body_break): it collides as its convex hull
 	float density = 2000.f;  // kg/m^3: the mean of its voxels' materials' (bodies.h material_density)
 
 	// What the renderer has of it. Told by its thread, read by the main one: a piece is cut out of the world
