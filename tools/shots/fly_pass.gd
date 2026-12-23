@@ -13,7 +13,7 @@ extends Node
 ## sizing the GPU part of the pools). Both ways report CPU worker ms of generation.
 ## `--gen-sectors` / `--gen-bricks`: the GPU sector pass for the run, one workgroup per sector (the
 ## default) or per brick (VoxelRenderer.gen_bricks; A/B).
-## `--no-shadows`: the sun_shadows setting Off for the run (A/B).
+## `--no-shadows`, `--soft-shadows`: the sun_shadows setting Off or Soft for the run (A/B).
 ## `--mountains`: start over the highest ground found within 40 km and fly 60 s (3 km) instead.
 
 const SPEED := 50.0
@@ -52,6 +52,8 @@ func _run() -> void:
 	print("[fly] GPU sector pass: %s" % ("gen_bricks" if scene.renderer.gen_bricks else "gen_sectors"))
 	if "--no-shadows" in OS.get_cmdline_user_args():
 		Settings.set_value(&"sun_shadows", 0)
+	elif "--soft-shadows" in OS.get_cmdline_user_args():
+		Settings.set_value(&"sun_shadows", 2)
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)

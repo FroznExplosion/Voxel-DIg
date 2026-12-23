@@ -5,7 +5,7 @@ extends "res://tools/shots/shadow_pass.gd"
 ##   check: against the exact ray, on open land, on a steep slope, where two areas' grids meet, on a cube
 ##     edge and on lumps built over the sea at a cube corner.
 ##   still: Hard against Off.  pieces: a lump in the world and as a piece.  shots, time: as there.
-##     godot --path . res://scenes/planet.tscn -- --shadow --no-vsync [--part=check|still|specks|pieces|shots|time]
+##     godot --path . res://scenes/planet.tscn -- --shadow --no-vsync [--part=check|still|specks|soft|pieces|shots|time]
 ## Settings defaults, never saved; the planet is not saved in a test window.
 
 var _up := Vector3.UP
@@ -136,6 +136,8 @@ func _run() -> void:
 		await _still_part()
 	if part in ["", "specks"]:
 		await _specks_part()
+	if part in ["", "soft"]:
+		await _soft_part()
 	if part in ["", "pieces"]:
 		await _pieces_part()
 	if part in ["", "shots"]:

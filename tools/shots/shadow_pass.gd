@@ -12,7 +12,7 @@ extends Node
 ##     pillar cut at its foot has a shadow in every frame, and it falls with it.
 ##   shots: Off and Hard at both suns: shots/shadow_<place>_<sun>_<off|hard>.png and the debug view.
 ##   time: GPU ms of the march and the sun pass at each place and sun (medians).
-##     godot --path . res://scenes/rings.tscn -- --shadow --no-vsync [--part=check|still|specks|pieces|shots|time]
+##     godot --path . res://scenes/rings.tscn -- --shadow --no-vsync [--part=check|still|specks|soft|pieces|shots|time]
 ## Settings defaults, never saved. (worktree with override.cfg)
 
 const SUNS := [45.0, 16.0]
@@ -607,6 +607,121 @@ func _still_part() -> void:
 		_exact(false)
 
 
+## Soft (2). Without FSR2 it is Hard to the byte. (A Hard picture that moves too means FSR2 averages nothing: 6-9 of
+## 255 with Godot's scene data misread or an alpha of 1, scene_data_probe.gd and voxel_composite.glsl.) With it: how much two frames of a picture that stands still differ
+## (Hard's own beside it), and in the flat world the light at a shadow's edge against the share of the sun's
+## disc seen from there.
+func _soft_part() -> void:
+	VoxelWater.hold_clock(100.0)
+	for p: String in _still_places:
+		await _look(_places[p])
+		_sun(16.0)
+		_exact(true)
+		await _frames(6)
+		var hard := _image().get_data()
+		scene.renderer.set_sun_shadows(2)
+		await _frames(6)
+		_check("%s: soft without FSR2 is hard" % p, _image().get_data() == hard, "to the byte")
+		_exact(false)
+		var moved := []
+		for m in [1, 2]:
+			scene.renderer.set_sun_shadows(m)
+			await _frames(90)
+			var a := _image().get_data()
+			var sum := 0
+			var big := 0
+			for f in 4:
+				await _frames(1)
+				var b := _image().get_data()
+				for i in range(1, a.size(), 3):
+					var d := absi(a[i] - b[i])
+					sum += d
+					big += 1 if d > 12 else 0
+				a = b
+			moved.append([sum / (4.0 * a.size() / 3.0), 400.0 * big / (4.0 * 4.0 * a.size() / 3.0)])
+		scene.renderer.set_sun_shadows(1)
+		_check("%s: a still picture stays still, with hard and with soft shadows" % p, moved[0][0] < 1.5 and moved[1][0] < moved[0][0] + 0.2 and moved[1][1] < moved[0][1] + 0.2,
+				"frame to frame, of 255: hard %.3f, soft %.3f; pixels over 12: hard %.3f%%, soft %.3f%%" % [moved[0][0], moved[1][0], moved[0][1], moved[1][1]])
+	if scene is RingScene:
+		await _soft_edge()
+	VoxelWater.hold_clock(-1.0)
+
+
+func _soft_edge() -> void:
+	scene.world.islands_enabled = false
+	var c: Vector3 = _build_tower()[0]
+	var sun := _sun(25.0)
+	var away := -(sun * Vector3(1, 0, 1)).normalized()
+	var tip := c + away * (3.0 / tan(deg_to_rad(25.0)) - 0.4)
+	await _look([tip + Vector3(0, 2.2, 0) + away * 0.8, tip])
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+	get_viewport().scaling_3d_scale = 1.0
+	_view(true)
+	var side := sun.cross(Vector3.UP).normalized()
+	var up := sun.cross(side)
+	var disc := []
+	for i in 256:
+		var r := tan(deg_to_rad(0.27)) * sqrt((i + 0.5) / 256.0)
+		disc.append((sun + side * r * cos(i * 2.399963) + up * r * sin(i * 2.399963)).normalized())
+	var light := []
+	for m in [1, 2]:
+		scene.renderer.set_sun_shadows(m)
+		await _frames(90)
+		var l := {}
+		for f in 8:
+			await _frames(1)
+			var img := _image()
+			for y in range(3, img.get_height(), 7):
+				for x in range(3, img.get_width(), 7):
+					l[Vector2i(x, y)] = l.get(Vector2i(x, y), 0.0) + img.get_pixel(x, y).srgb_to_linear().g / 8.0
+		light.append(l)
+	_image().save_png("res://shots/shadow_soft_edge_view.png")
+	scene.renderer.set_sun_shadows(1)
+	# The tower as its voxels are (a side can be a voxel off the box asked for: as much as the edge is wide).
+	var w: VoxelRings = scene.world
+	var lo := c
+	var hi := c
+	for q: Vector3 in [Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD, Vector3.UP]:
+		var hit: Dictionary = w.raycast(c + Vector3(0.012, 1.512, 0.012) + q * 4.0, -q, 5.0)
+		var side_at: Vector3 = Vector3(hit.before) * 0.05 + Vector3.ONE * 0.025 - q * 0.025
+		var k := (q.abs()).max_axis_index()
+		if q[k] > 0.0:
+			hi[k] = side_at[k]
+		else:
+			lo[k] = side_at[k]
+	print("[shadow]    the tower: %.3v to %.3v from the slab's middle" % [lo - c, hi - c])
+	var cam: Camera3D = scene.camera
+	var n := 0
+	var err := [0.0, 0.0]
+	var bias := 0.0
+	var whole := 0
+	var whole_off := 0
+	for px: Vector2i in light[0]:
+		var o := cam.project_ray_origin(Vector2(px) + Vector2(0.5, 0.5))
+		var d := cam.project_ray_normal(Vector2(px) + Vector2(0.5, 0.5))
+		if d.y >= -0.01:
+			continue
+		var p := o + d * ((c.y - o.y) / d.y)
+		if absf(p.x - c.x) > 8.8 or absf(p.z - c.z) > 8.8 or (absf(p.x - c.x) < 0.7 and absf(p.z - c.z) < 0.7):
+			continue
+		var seen := 0
+		for q: Vector3 in disc:
+			seen += 0 if _in_box(p, q, lo, hi) else 1
+		var share := seen / 256.0
+		if seen in [0, 256]:
+			whole += 1
+			whole_off += 1 if absf(light[1][px] - share) > 0.1 else 0
+			continue
+		n += 1
+		bias += light[1][px] - share
+		for k in 2:
+			err[k] += absf(light[k][px] - share)
+	_exact(false)
+	_check("a soft edge is as light as the share of the sun's disc seen from it", n > 100 and err[1] / n < 0.08 and absf(bias / n) < 0.03 and err[1] < 0.5 * err[0],
+			"%d points on edges: off by %.3f on average (hard %.3f), %+.3f all told" % [n, err[1] / maxi(1, n), err[0] / maxi(1, n), bias / maxi(1, n)])
+	_check("away from the edges soft is all light or all shadow", whole > 1000 and whole_off < 0.01 * whole, "%d of %d points not" % [whole_off, whole])
+
+
 ## Something built, near enough to see its shadows well: a wall with a doorway, a pillar, a gate.
 func _build_yard() -> void:
 	scene.world.islands_enabled = false
@@ -628,10 +743,10 @@ func _shots_part() -> void:
 		await _look(_places[p])
 		for deg: float in SUNS:
 			_sun(deg)
-			for m in 2:
+			for m in 3:
 				Settings.set_value(&"sun_shadows", m)
 				await _frames(40)
-				_image().save_png("res://shots/%s_%s_%.0f_%s.png" % [_tag, p, deg, ["off", "hard"][m]])
+				_image().save_png("res://shots/%s_%s_%.0f_%s.png" % [_tag, p, deg, ["off", "hard", "soft"][m]])
 			scene.renderer.set_debug_view(7)
 			await _frames(6)
 			_image().save_png("res://shots/%s_%s_%.0f_view.png" % [_tag, p, deg])
@@ -650,17 +765,17 @@ func _time_part() -> void:
 		await _look(_places[p])
 		for deg: float in SUNS:
 			_sun(deg)
-			var march := [[], []]
-			var sun := [[], []]
-			for b in 8:
-				Settings.set_value(&"sun_shadows", b % 2)
+			var march := [[], [], []]
+			var sun := [[], [], []]
+			for b in 12:
+				Settings.set_value(&"sun_shadows", b % 3)
 				await _frames(8)
 				for i in 40:
 					await get_tree().process_frame
 					var r: Dictionary = scene.renderer.get_stats()
-					march[b % 2].append(r.march_gpu_ms)
-					sun[b % 2].append(r.shadow_gpu_ms)
-			print("[shadow] %-9s sun %.0f: march off %.3f hard %.3f ms; sun pass %.3f ms" % [p, deg, _median(march[0]), _median(march[1]), _median(sun[1])])
+					march[b % 3].append(r.march_gpu_ms)
+					sun[b % 3].append(r.shadow_gpu_ms)
+			print("[shadow] %-9s sun %.0f: march off %.3f hard %.3f ms; sun pass %.3f ms, soft %.3f" % [p, deg, _median(march[0]), _median(march[1]), _median(sun[1]), _median(sun[2])])
 
 
 ## The sun pass with loose pieces about: 1 x 0.5 x 0.7 m blocks held over a slab, in the picture.
@@ -793,6 +908,8 @@ func _run() -> void:
 		await _check_part()
 	if part in ["", "specks"]:
 		await _specks_part()
+	if part in ["", "soft"]:
+		await _soft_part()
 	if part in ["", "pieces"]:
 		await _pieces_part()
 	if part in ["", "shots"]:
