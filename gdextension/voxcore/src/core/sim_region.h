@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vox {
@@ -90,6 +91,7 @@ private:
 	// Sectors waiting to be sent, by column (x, z): a few columns a frame, nearest first (a jump
 	// rebuilds the whole region; sending it at once took ~15 ms of the main thread).
 	std::unordered_map<uint64_t, std::vector<IVec3s>> pending_;
+	std::unordered_set<uint64_t> edited_;  // those of them an op touched: they go first
 	static constexpr size_t COLUMNS_PER_FRAME = 128;
 
 	uint32_t slot_of(const IVec3s &s) const;

@@ -178,6 +178,36 @@ void near_walk(PRay ray, float t_end, inout WaterHit h) {
 		float t_in = t;
 		int ax_in = axis, side_in = side;
 		ivec2 clo = col * C;
+		if (pw_bank(s0, s1) && !(((s0 >> 30u) & 3u) == 2u && pw_top(s0) == pc.sea.x)) {
+			// A bank: from cell to cell of it, those with water.
+			int cs = max(C / 4, 1);
+			for (int m = 0; m < 8 && t <= t_max; m++) {
+				ivec2 lo = clo + clamp((c.xz - clo) / cs, ivec2(0), ivec2(C / cs - 1)) * cs;
+				bool in_cell = pw_in(s0, s1, lo - clo, C);
+				float a = t;
+				int ax = axis, sd = side;
+				leave_box(ray, c, lo, lo + cs, t, axis, side, t_max);
+				float b = t;
+				if (in_cell) {
+					shell(ray, pw_bottom(s0), pw_top(s0), a, b, ax, sd);
+					if (a < b && a < t_end) {
+						h.hit = true;
+						h.t = a;
+						h.t_out = b;
+						h.axis = ax;
+						h.side = sd;
+						h.kind = (s0 >> 30u) & 3u;
+						h.top = pw_top(s0);
+						h.col = col;
+						return;
+					}
+				}
+				if (any(lessThan(c.xz, clo)) || any(greaterThanEqual(c.xz, clo + C))) {
+					break;
+				}
+			}
+			continue;
+		}
 		leave_box(ray, c, clo, clo + C, t, axis, side, t_max);
 		if ((s0 | s1) == 0u) {
 			continue;
@@ -185,7 +215,7 @@ void near_walk(PRay ray, float t_end, inout WaterHit h) {
 		float best = 1e30;
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = k == 0u ? s0 : s1;
-			if (s == 0u || (((s >> 30u) & 3u) == 2u && pw_top(s) == pc.sea.x)) {
+			if ((s >> 30u) == 0u || (((s >> 30u) & 3u) == 2u && pw_top(s) == pc.sea.x)) {
 				continue;  // a sea column is the planet pass's
 			}
 			float a = t_in, b = t;

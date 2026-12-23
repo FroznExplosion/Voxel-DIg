@@ -237,6 +237,19 @@ BodySet::~BodySet() {
 	}
 }
 
+void BodyGrid::index_rows() {
+	const size_t rows = size_t(dims[1]) * size_t(dims[2]);
+	prefix.resize(rows);
+	uint32_t n = 0;
+	for (size_t r = 0; r < rows; ++r) {
+		prefix[r] = n;
+		for (uint32_t k = 0; k < words_per_row; ++k) {
+			n += uint32_t(std::popcount(bits[r * words_per_row + k]));
+		}
+	}
+	voxels = n;
+}
+
 void BodySet::add(RingSet::Detached &&d) {
 	auto g = std::make_shared<BodyGrid>();
 	for (int k = 0; k < 3; ++k) {
@@ -245,16 +258,7 @@ void BodySet::add(RingSet::Detached &&d) {
 	g->words_per_row = d.shape.words_per_row;
 	g->bits = std::move(d.shape.bits);
 	g->values = std::move(d.values);
-	g->voxels = d.shape.voxels;
-	const size_t rows = size_t(g->dims[1]) * size_t(g->dims[2]);
-	g->prefix.resize(rows);
-	uint32_t n = 0;
-	for (size_t r = 0; r < rows; ++r) {
-		g->prefix[r] = n;
-		for (uint32_t k = 0; k < g->words_per_row; ++k) {
-			n += uint32_t(std::popcount(g->bits[r * g->words_per_row + k]));
-		}
-	}
+	g->index_rows();
 	Entry e;
 	if (density_ > 0.f) {
 		e.density = density_;
@@ -283,24 +287,34 @@ void BodySet::add(Carried &&c) {
 	add_entry(std::move(e));
 }
 
-void BodySet::take_all(std::vector<Carried> &out) {
-	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
-	for (Entry &e : entries_) {
-		Carried c;
-		c.grid = e.grid;
-		c.pose = e.pose;
-		c.density = e.density;
-		std::copy(e.vel, e.vel + 3, c.vel);
-		std::copy(e.spin, e.spin + 3, c.spin);
-		if (e.state == Entry::LIVE) {
-			const JPH::Vec3 v = bi.GetLinearVelocity(JPH::BodyID(e.body)), w = bi.GetAngularVelocity(JPH::BodyID(e.body));
-			for (int k = 0; k < 3; ++k) {
-				c.vel[k] = v[k];
-				c.spin[k] = w[k];
-			}
+BodySet::Carried BodySet::carried(const Entry &e) const {
+	Carried c;
+	c.grid = e.grid;
+	c.pose = e.pose;
+	c.density = e.density;
+	std::copy(e.vel, e.vel + 3, c.vel);
+	std::copy(e.spin, e.spin + 3, c.spin);
+	if (e.state == Entry::LIVE) {
+		const JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+		const JPH::Vec3 v = bi.GetLinearVelocity(JPH::BodyID(e.body)), w = bi.GetAngularVelocity(JPH::BodyID(e.body));
+		for (int k = 0; k < 3; ++k) {
+			c.vel[k] = v[k];
+			c.spin[k] = w[k];
 		}
+	}
+	return c;
+}
+
+void BodySet::copy_all(std::vector<Carried> &out) const {
+	for (const Entry &e : entries_) {
+		out.push_back(carried(e));
+	}
+}
+
+void BodySet::take_all(std::vector<Carried> &out) {
+	for (Entry &e : entries_) {
+		out.push_back(carried(e));
 		remove(e);
-		out.push_back(std::move(c));
 	}
 	entries_.clear();
 	waiting_shapes_.clear();

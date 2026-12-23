@@ -3,6 +3,33 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Water touches the voxels
+- Water is drawn into every open voxel it touches along a bank and down to a rough floor: no more dry gaps
+  up to 15 cm wide beside its 20 cm columns, on the planet and in the flat world. The flow is unchanged.
+- No white surf squares along a channel dug in from the sea.
+- `--flood` 8/8 on a quiet machine, before and after: the earlier 7/8 runs were other programs' load.
+Details: [WaterPlan.md](WaterPlan.md) section 23.
+
+## 2026-12-22: Loose pieces on the planet's far map
+
+[PlanetPlan.md](PlanetPlan.md) section 21. A piece cut loose leaves the far map, one set down is on it (before, a tower that
+had been felled still stood there from afar); in loaded saves too. `planet_map_probe` 7/7, `--planet-shots --part=fall` 5/5.
+0.1 ms a piece. The map looks at one column every ~3 m: most small pieces fall between.
+
+## 2026-12-22: The planet is saved
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 20.
+
+- By itself (20 s after a change at the soonest, F8, and at the end), and loaded at the start: edits, water, pieces still
+  falling, the player. The save before is kept; a damaged one falls back to it. Shift + F9 twice: a new planet.
+- New `planet_save_probe` 8/8; `--planet-shots --part=save` 3/3 then `--part=load` 8/8, and 3/3, 6/6 when killed after a save.
+- Fixed, the flat world too: after a jump, water and pieces waited for the ground of a fresh dig until the whole
+  simulation region was built (9,151 ms, now 16-23: `sim_probe` 12). Poured water stood as a tower meanwhile.
+- Fixed: a switch of area lost ~3% of a small pond. The renderer leaked a shader and a pipeline.
+- Still busy-machine checks, in main as here: `edit_probe` 3 (one of two runs in each), `sim_probe` 10 (6.0-8.0 ms side by
+  side in both, limit 6). `water_ring_probe` 2 failed once (its pour fell into a running tick), then passed 3 of 3.
+- Other programs were running: the times are for scale.
+
 ## 2026-12-22: Sun shadows, step 1: the sun's part apart
 
 Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). No shadows yet, and nothing looks different.

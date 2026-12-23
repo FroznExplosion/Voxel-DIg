@@ -53,11 +53,16 @@ public:
 	// Keep the pipes' node graph from tick to tick (WaterPlan section 15; default on).
 	void set_flow_keep_graph(bool on);
 	bool get_flow_keep_graph() const;
+	// The banks' open voxels drawn wet (WaterPlan section 23; on by default; off for comparison).
+	void set_banks(bool on);
+	bool get_banks() const;
 	// Debug: the pipes' outflows (+x, -x, +z, -z: voxels a tick) and fraction of a span slot.
 	PackedFloat32Array debug_flow(Vector2i column, int slot) const;
 	// Debug: column's motion word as the GPU reads it (gpu_layout.h, water cols): falls in, their
 	// height, foam, surface velocity. -1 while a tick runs.
 	int64_t debug_motion(Vector2i column) const;
+	// Is this voxel drawn full of water (its column's, or a bank's)? False while a tick runs.
+	bool debug_drawn(Vector3i voxel) const;
 	// One volume unit (a column one voxel deep) in cubic metres.
 	double get_unit_m3() const;
 
@@ -139,6 +144,15 @@ public:
 	// this one's grid, on this one's worker (is_busy until it is done). Water over a kilometre from the
 	// grid's centre is kept as it was, for when its area comes back. False: one of them is ticking.
 	bool begin_import(const Ref<VoxelWater> &old);
+	// A save (VoxelPlanetSave): begin_save asks for a copy of all the water, made on the worker between two
+	// ticks from the next frame() on; is_save_ready says when. finish_save waits for it (the program ends).
+	void begin_save() { save_ = SAVE_ASKED; }
+	bool is_save_ready() const { return save_ == SAVE_COPYING && !busy_.load(); }
+	void finish_save();
+	// C++: the copy, once. False when none is ready.
+	bool take_saved(std::vector<vox::WaterCarry> &out);
+	// C++: the water of a save laid on this one's grid, as begin_import.
+	bool begin_load(const std::vector<vox::WaterCarry> &saved);
 	// Paused: no ticks start (a switch is under way); changed tiles still go to the renderer.
 	void set_paused(bool on) { paused_ = on; }
 	bool get_paused() const { return paused_; }
@@ -194,6 +208,10 @@ private:
 	vox::PlanetFace chart_ = {};
 	bool paused_ = false, packed_ = false;
 	std::atomic<bool> camera_in_sea_{ false };
+	enum Save : uint8_t { SAVE_NONE, SAVE_ASKED, SAVE_COPYING } save_ = SAVE_NONE;  // main thread
+	std::vector<vox::WaterCarry> saved_;  // the worker's while busy_
+	void copy_for_save();
+	void lay(std::shared_ptr<std::vector<vox::WaterCarry>> carries);
 	std::vector<vox::WaterCarry> stash_;  // water too far from this grid's centre to lie on it
 	// A world position in the grid's metres (the flat world: as it is).
 	void to_metres(const Vector3 &p, double out[3]) const;
@@ -206,6 +224,7 @@ private:
 	int flow_substeps_ = -1;
 	int flow_threads_ = 4;
 	bool flow_keep_graph_ = true;
+	bool banks_ = true;
 	uint64_t last_tick_usec_ = 0;
 
 	// What each GPU table entry and pool slot holds (main thread, gpu_layout.h "Water"), and the packed
@@ -220,6 +239,7 @@ private:
 		int64_t d2;
 		int32_t tx, tz;
 		uint32_t version;
+		bool wet = true;  // false: only bank water
 	};
 	Entry table_[vox::WATER_TABLE];
 	uint32_t want_stamp_[vox::WATER_TABLE] = {};

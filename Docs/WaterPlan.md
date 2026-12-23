@@ -853,3 +853,35 @@ with main's library: frames 1.71 ms mean both, water pass 0.500 against 0.496 ms
 `--no-vsync` before the scene (capped at 60 Hz: its frame numbers were thrown away), and the first
 uncapped run was slower in every number (frames 2.23 ms) and was run again.
 
+## 23. Water touches the voxels: the banks (2026-12-22)
+
+`core/water_bank.cpp`, both water shaders and the planet pass, `water_probe` 105 (3 new a size),
+`--planet-shots --part=water` close-ups (`planet_channel_bank_*`, `planet_pond_bank`, `_off` without).
+
+**The gaps.** A column is 4 x 4 voxels and blocked where any of them is solid, so along a bank the open
+voxels of a partly solid column held no water: dry gaps up to three voxels wide, in steps of 20 cm. A
+ledge one voxel under the surface stayed dry too (water steps down only two voxels). Columns of one voxel
+would be 16 times the columns, active and drawn; the flow keeps its 20 cm and the drawing fills the rest.
+
+- **Banks:** at the layer under a wet column's surface the water is let voxel by voxel into the open
+  voxels of the dry columns beside it, through at most two of them, where ground is under it. A wall one
+  voxel thick stops it, and it does not hang over a drop or widen a spill on open ground.
+- **Rough floors:** a span rests on the highest voxel of its column's floor; it is drawn down to the
+  lowest one within a column's width, so a film's edge does not float.
+- **Drawn only:** the simulation, its volume, the save, swimming and the far summaries know nothing of it.
+  The probe runs a pour with and without: the same state every tick.
+- Worked out on the worker at the end of a tick, around the columns that changed (`bank_touch`). On the GPU
+  a dry column's first word is the span, its second the mask of its 4 x 4 cells (kind 0: no span). At
+  40 cm columns a cell is two voxels.
+- **Surf on dug ground:** the sea's white edge was drawn wherever the generated ground is near the level,
+  so a channel dug through a beach had white 20 cm squares along its banks. Where the ground seen is well
+  under the generated one there is no surf now; a dug ledge as high as the sea is still washed over.
+
+**Measured** (RTX 3070 Ti, uncapped, no other Godot running, one run of each build): `--flood` 8/8 with
+both. Frames 1.86 ms mean, 4.0 worst (main: 1.74, 8.8); the water's tick 39.65 ms mean, 70.6 worst (39.91,
+85.0), the banks 1.9 ms of it; the water pass 0.603 ms (0.517); 499 tiles drawn (488). Four more runs
+overlapped another project's Godots, and the two timing checks failed in both builds (worst frames 12-91 ms,
+worst ticks 127-1734 ms): that is what the earlier 7/8 runs were.
+
+Left: a gap farther than two columns from the water (a crack one voxel wide running on) stays dry; a pond's
+own level may still differ by a voxel from column to column.

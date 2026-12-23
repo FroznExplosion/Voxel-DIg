@@ -27,6 +27,8 @@ struct PlanetEdit {
 
 // A sphere given in world metres on a chart's grid. False when its centre is past the grid's reach.
 bool planet_sphere_op(const PlanetFace &chart, const double centre[3], double radius_m, EditMode mode, Value value, EditOp &out);
+// A piece's edit (EditOp::is_piece) made on chart `chart`.
+PlanetEdit planet_piece_edit(const EditOp &op, const float chart[4]);
 // `e` on chart `to` (its quaternion). False when nothing of it is within the chart's reach.
 bool planet_edit_op(const PlanetEdit &e, const float to[4], EditOp &out);
 
@@ -38,12 +40,14 @@ public:
 
 	void add_sphere(const double centre[3], double radius_m, EditMode mode, Value value);
 	void add_mask(const EditOp &op, const float chart[4]);
+	void add_saved(PlanetEdit &&e);  // read back from a save: what the save does not say is worked out here
 	size_t size() const { return edits_.size(); }
 	const PlanetEdit &operator[](size_t i) const { return edits_[i]; }
 
 	// The edits from number `from` on that may lie within area `a`'s reach, in the order made. They
 	// stay where they are: a worker may read them while more are added.
 	void within(size_t a, size_t from, std::vector<const PlanetEdit *> &out) const;
+	void all(std::vector<const PlanetEdit *> &out) const;  // every one, in the order made
 
 private:
 	struct Area {
