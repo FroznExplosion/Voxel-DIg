@@ -3,6 +3,32 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-23: Big pieces break when they land hard (breaking on impact, step 2)
+
+Plan and the falls it was measured on: [BreakPlan.md](BreakPlan.md). On in both worlds (`VoxelPhysics.breaking`).
+
+- **What breaks:** a piece of 0.2 M voxels or more (a 3 m cube) that one physics step stops by 5 m/s' worth or more (a fall of about 1.3 m,
+  a toppling tower). Into 6 rough chunks at 5 m/s, 16 at 10, 24 from 14 on, smaller near the hit. A chunk of 1 M voxels or more
+  (a 5 m cube) breaks once more. Smaller pieces and softer landings stay whole.
+- **No wait at the hit:** from 4 m/s on the fragments, their hulls and their grids on the GPU are made while the piece falls (one worker,
+  60-170 ms for big ones; again when it gets half as fast again). They take its place in the frame of the hit, 0.02-0.1 ms on the main
+  thread (0.6 for a hollow one, whose fragments keep their boxes).
+- They keep half the speed and spin their part had, and up to 6 m/s outwards: without that, a block landing square on a level floor only cracked
+  and stood there.
+- **Whole instead:** no room under the 32 bodies (a break never pushes another piece out), no room on the GPU, or not ready within
+  0.25 s of the hit. F1 counts those without room.
+- The GPU's pool for loose pieces is 48 MB (was 16): a big piece and its fragments are in it together. A painted 45 m tower takes 11 MB, and
+  did not break until then.
+- `break_probe` (new parts `drop`, `topple`): 4.4 m/s whole, 5.7 breaks; the caps, a renderer without room or that never answers; **every
+  voxel in the bodies in every frame, and in the world once written back**.
+- `--fall --big`: both towers break, and every fragment is in the picture in every frame (71,000 and 55,000 looks). The 10 m cube, which
+  falls 1 m in its pit, stays whole.
+- A hull's contacts were not always all Jolt finds in step 1: near touches (a gap of 2 cm) up to 3 mm past the margin were left out, for Jolt's
+  hulls stand out of their own faces a little. The margin is their skin now; the same in 1,900 poses.
+- The planet: `big` (the ball's voxels all through the switch), `fall`, `bodies`, `save` and `load`, also `--waiting`.
+- Known limits: what it lands on is not damaged, and there is no dust (V8). Square on a level floor from 5 m the sides come off
+  and the middle stands. Two big pieces falling at once share the 32 bodies.
+
 ## 2026-12-23: A loose piece can be split into rough chunks (breaking on impact, step 1; off in the game)
 
 Plan and measurements: [BreakPlan.md](BreakPlan.md). Nothing breaks in play yet: that is step 2.
@@ -84,7 +110,7 @@ three stages with the probes run at each. A piece past them still hangs, and F1 
   `--planet-shots` cross 2, keep 3, map 3, fall 5, bodies 6, big 1, spring 3, save 3 and load 8. With the CPU busy `water_bench_probe` 3
   and 9 and `edit_probe` 3 (timings) fail now and then, in main too.
 - Known:
-  - A piece lands whole however hard it falls (breaking is the next work), and a tower on a neck one voxel wide still stands.
+  - ~~A piece lands whole however hard it falls~~ (it breaks since, see above). A tower on a neck one voxel wide still stands.
   - The log's compacted head holds 8.4 M uints, about four 45 m towers lying at a slant. Past that a compaction fails, and
     new pieces that find no room stay in the ground, counted on F1.
   - Pieces refused for lack of room in the log, or still being looked for (0.1 s after the cut), are saved as ground: loaded, they hang

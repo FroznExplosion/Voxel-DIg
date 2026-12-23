@@ -35,6 +35,7 @@ What runs today: [Docs/Status.md](Docs/Status.md).
 | [Docs/QuickVerdict.md](Docs/QuickVerdict.md) | Short answers and decisions |
 | [Docs/Handoff-SunShadows.md](Docs/Handoff-SunShadows.md) | The brief for sun shadows on terrain, pieces and the planet |
 | [Docs/Handoff-BigPieces.md](Docs/Handoff-BigPieces.md) | The brief for pieces up to 16 M voxels falling and landing |
+| [Docs/BreakPlan.md](Docs/BreakPlan.md) | Big pieces that break into chunks when they land hard: the plan and its measurements |
 | [Docs/ShattergridNotes.md](Docs/ShattergridNotes.md) | What two other Godot destruction projects do, and what to take from them |
 | [Docs/VideoNotes.md](Docs/VideoNotes.md) | Techniques from "AI Wrote Its Own Voxel Engine in 2 Days" |
 | [Docs/plan.html](Docs/plan.html) | The illustrated plan (open in a browser) |

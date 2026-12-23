@@ -88,6 +88,7 @@ func _world(s: int) -> void:
 	phys = VoxelPhysics.new()
 	phys.create(rings)
 	phys.write_back = false
+	phys.breaking = false  # whole pieces, however they land (their fragments: impact_probe --break)
 
 
 ## The lowest and highest ground within `r` metres of (x, z).
