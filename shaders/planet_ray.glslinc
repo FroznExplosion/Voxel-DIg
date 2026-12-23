@@ -3,6 +3,13 @@
 // push constants pc.cam (the camera's level-0 cell) and pc.cam_frac (its fraction), and sets g_N, g_U, g_V
 // (pl_chart) before pray_make.
 
+// The grid position the rays start from: the camera's. The sun pass (voxel_shadow.glsl) sets its own, the
+// point the sun ray leaves, before the include.
+#ifndef PL_CAM
+#define PL_CAM pc.cam
+#define PL_FRAC pc.cam_frac
+#endif
+
 // The ray, as the planet's grid sees it (planet.glslinc). All in metres, planet-centred.
 struct PRay {
 	vec3 o;          // the camera
@@ -23,7 +30,21 @@ vec3 g_N, g_U, g_V;  // the rings' chart (core/planet.h, PlanetPlan section 12):
 
 // The level-0 grid coordinate of the camera along an axis: its cell plus its fraction.
 float cam_g(int axis) {
-	return float(pc.cam[axis]) + pc.cam_frac[axis];
+	return float(PL_CAM[axis]) + PL_FRAC[axis];
+}
+
+// sin and atan of small angles, to float32's own digits. The GPU's are good to ~1e-7 whatever the angle: of
+// the ~0.003 between the camera and a plane 10 m away that is 0.005 voxels, and for a ray slow along that
+// axis several mm of way. The march then took a side just ahead for one long passed, never left through it,
+// and went by the ground's first voxels one cell beside itself (specks, seen once there were shadows).
+float sin_small(float x) {
+	const float q = x * x;
+	return abs(x) < 0.1 ? x * (1.0 - q * (1.0 / 6.0 - q * (1.0 / 120.0))) : sin(x);
+}
+
+float atan_small(float x) {
+	const float q = x * x;
+	return abs(x) < 0.1 ? x * (1.0 - q * (1.0 / 3.0 - q * (1.0 / 5.0 - q * (1.0 / 7.0)))) : atan(x);
 }
 
 // Where the ray crosses the plane of level-0 coordinate A on grid axis 0 (a) or 2 (b); 1e30 if never.
@@ -35,8 +56,8 @@ float cam_g(int axis) {
 // through the view, on that plane).
 float plane_t(PRay r, int axis, int A) {
 	float ca = cos(PL_THETA * float(A) / PL_FACE_HALF);
-	float dt = (float(pc.cam[axis] - A) + pc.cam_frac[axis]) / PL_FACE_HALF;
-	float diff = sin(PL_THETA * dt) / ((axis == 0 ? r.cos_ta : r.cos_tb) * ca * PL_TAN_THETA);  // x_cam - x_A
+	float dt = (float(PL_CAM[axis] - A) + PL_FRAC[axis]) / PL_FACE_HALF;
+	float diff = sin_small(PL_THETA * dt) / ((axis == 0 ? r.cos_ta : r.cos_tb) * ca * PL_TAN_THETA);  // x_cam - x_A
 	float den = (axis == 0 ? r.ka : r.kb) + diff * r.dN;
 	if (abs(den) < 1e-12) {
 		return 1e30;
@@ -46,7 +67,7 @@ float plane_t(PRay r, int axis, int A) {
 
 // The ray against the sphere of level-0 radial coordinate Y: both roots (stable form), or 1e30s.
 vec2 sphere_t(PRay r, int Y) {
-	float dy = (float(pc.cam[1] - Y) + pc.cam_frac[1]) * PL_VOXEL_M;  // |o| - rho, exactly
+	float dy = (float(PL_CAM[1] - Y) + PL_FRAC[1]) * PL_VOXEL_M;  // |o| - rho, exactly
 	float rho = r.r_cam - dy;
 	float c = dy * (r.r_cam + rho);  // |o|^2 - rho^2
 	float disc = r.od * r.od - c;
@@ -76,15 +97,15 @@ ivec3 cell_at_t(int L, PRay r, float t, int skip) {
 		}
 		float xc = axis == 0 ? r.xa_cam : r.xb_cam;
 		float dx = t * (axis == 0 ? r.ka : r.kb) / den;
-		float du = atan(PL_TAN_THETA * dx / (1.0 + PL_TAN_THETA * PL_TAN_THETA * xc * (xc + dx))) / PL_THETA;
-		float w = pc.cam_frac[axis] + du * PL_FACE_HALF;
-		c[axis] = (pc.cam[axis] + int(floor(w))) >> L;
+		float du = atan_small(PL_TAN_THETA * dx / (1.0 + PL_TAN_THETA * PL_TAN_THETA * xc * (xc + dx))) / PL_THETA;
+		float w = PL_FRAC[axis] + du * PL_FACE_HALF;
+		c[axis] = (PL_CAM[axis] + int(floor(w))) >> L;
 	}
 	if (skip != 1) {
 		float q = t * (2.0 * r.od + t);
 		float dr = q / (sqrt(max(r.r_cam * r.r_cam + q, 0.0)) + r.r_cam);
-		float w = pc.cam_frac[1] + dr / PL_VOXEL_M;
-		c[1] = (pc.cam[1] + int(floor(w))) >> L;
+		float w = PL_FRAC[1] + dr / PL_VOXEL_M;
+		c[1] = (PL_CAM[1] + int(floor(w))) >> L;
 	}
 	return c;
 }
@@ -96,11 +117,11 @@ vec3 grid_rel(PRay r, float t) {
 	for (int axis = 0; axis < 3; axis += 2) {
 		float xc = axis == 0 ? r.xa_cam : r.xb_cam;
 		float dx = t * (axis == 0 ? r.ka : r.kb) / den;
-		float du = atan(PL_TAN_THETA * dx / (1.0 + PL_TAN_THETA * PL_TAN_THETA * xc * (xc + dx))) / PL_THETA;
-		g[axis] = pc.cam_frac[axis] + du * PL_FACE_HALF;
+		float du = atan_small(PL_TAN_THETA * dx / (1.0 + PL_TAN_THETA * PL_TAN_THETA * xc * (xc + dx))) / PL_THETA;
+		g[axis] = PL_FRAC[axis] + du * PL_FACE_HALF;
 	}
 	float q = t * (2.0 * r.od + t);
-	g.y = pc.cam_frac[1] + q / (sqrt(max(r.r_cam * r.r_cam + q, 0.0)) + r.r_cam) / PL_VOXEL_M;
+	g.y = PL_FRAC[1] + q / (sqrt(max(r.r_cam * r.r_cam + q, 0.0)) + r.r_cam) / PL_VOXEL_M;
 	return g;
 }
 

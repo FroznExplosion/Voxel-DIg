@@ -81,9 +81,11 @@ time does not change. A pixel with no sun part (facing away, sky, night) does no
    blue noise and let FSR2 average it. The user found dithered ring edges fuzzy, so Hard stays the default
    and Soft is judged by eye. With FSR2 off there is nothing to average it: fall back to Hard.
 
-**Step 2: done (2026-12-22), numbers in Status.md.** To repeat: the GPU times (`--shadow --part=time`, `--fly` with and
-without `--no-shadows`, all `--no-vsync`), which were taken with an editor open. The user chose Hard as the default,
-with the kind of shadow a setting in the game.
+**Step 2: done (2026-12-22), numbers in Status.md.** The user chose Hard as the default,
+with the kind of shadow a setting in the game, and to keep shadows as dark as they are.
+
+**Step 3: built and checked (2026-12-22), numbers in Status.md.** Over the planet's cost gate with a low sun (1.0 ms on the
+ground at 16 degrees, 0.51 at 45). Half resolution was tried and got 2-8% of the pixels wrong.
 
 ## Gate
 
@@ -109,5 +111,5 @@ with the kind of shadow a setting in the game.
 
 ## Decide with the user
 
-- How dark shadows are: the ambient colours were chosen without shadows and may now be too bright or too blue.
+- How dark shadows are: **decided (2026-12-22), as they are.**
 - The sun is fixed (45 degrees in the flat world). A time of day would show this work best, and is not here.

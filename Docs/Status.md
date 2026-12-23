@@ -65,10 +65,45 @@ Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as t
 - Known: a piece still waiting for room in the pool when the planet is saved is saved as ground, and hangs after loading
   until it is dug at.
 
+## 2026-12-22: Sun shadows, step 3: loose pieces and the planet cast and receive
+
+Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). The setting `sun_shadows` (Off, Hard) works in both worlds; the planet has
+the options menu now too (Esc).
+
+- The planet's pass walks the march's own text (`planet_walk.glslinc`), from the exact grid face that was hit. Every sun ray also walks
+  the loose pieces' voxels, and a piece's pixels send rays as the ground's do.
+- **A fault in the planet's march, there before the shadows:** about one ray in 10,000 went past the ground's first voxels, one cell beside
+  themselves. It showed as dark specks once there were shadows. The GPU's `sin` and `atan` are good to ~1e-7 whatever the angle: 0.005
+  voxels at 10 m, several mm of way for a ray slow along that axis. Small angles are worked out as series now (`planet_ray.glslinc`).
+- `--shadow` checks (flat, and `planet_shadow_pass.gd`: open and steep ground, two areas' border, a cube edge, a cube corner; 45 and 16
+  degrees): all sampled ring 0 points as the exact ray says, 5028 flat and 6600 planet. New `--part=specks`: every lone dark or lone lit
+  pixel against the exact ray; at most 1 wrong in a view (it was up to 53). Turned pieces' shadows where geometry says; a lump looks the
+  same in the world and as a piece (flat 0 pixels apart, planet 92-132 of 1,024,000); a cut pillar's shadow is in every frame and
+  falls with it. `--fall` 7, `--planet-shots --part=fall` 5, `options_probe` 9.
+- GPU time, uncapped, RTX 3070 Ti, quiet: flat `--fly` 0.27-0.29 ms mean, p99 0.53-0.61, GPU frame 1.39-1.44 ms with Hard and 1.12-1.15
+  with Off, no frame over 7 ms. One loose piece in view +0.01 ms, 8 +0.06, 32 +0.24.
+- Planet, the pass alone (gate 0.7 ms on the ground; **over it with a low sun**):
+
+  | View | Sun 45 | Sun 16 |
+  |---|---|---|
+  | Ground | 0.51 ms | 1.00 |
+  | Far, from 30 m | 0.54 | 0.97 |
+  | Areas' border | 0.59 | 0.93 |
+  | Steep | 0.55 | 0.83 |
+  | Cube edge | 0.73 | 0.53 |
+  | Cube corner | 0.81 | 1.21 |
+
+- Half resolution was tried for that (R19). One ray per 2x2 pixels: 0.67 ms on the ground at 16 degrees, but 2-8% of the sun-facing pixels
+  wrong and 7 of the 10 exact-ray checks failed. With a ray more wherever a block covers several faces: right, and slower than full
+  resolution at 16 degrees (1.14 ms). Not used.
+- One planet timing run read 2-4 ms for the pass; no run since has, with the same shader. Not explained.
+- Limits: Godot meshes neither cast nor receive; planet land past the rings (the far map) neither; water glints, foam and caustics keep the
+  full sun; under an overhang it is as bright as in open shade (V5 and V10 are next for that).
+
 ## 2026-12-22: Sun shadows, step 2: the flat world's terrain casts and receives
 
 Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). Setting `sun_shadows`: Off or Hard (the default), in the
-options menu of the flat world. The planet has no shadows yet (step 3).
+options menu of the flat world.
 
 - From each pixel with a sun part `voxel_shadow.glsl` walks the rings towards the sun, from the empty cell in front of
   the face at the hit's own ring level. No shadow map, bias or distance limit. The walk is the march's own text
@@ -78,11 +113,10 @@ options menu of the flat world. The planet has no shadows yet (step 3).
   it; sunlit pixels as with Off (0 of 900971 apart). While the rings move 32 of 2592 looks at known points changed
   (1.2%; a point is met again within 12 mm, so shadow edges are the likely cause, not confirmed). `--fall` 5/5, planet
   `--sun` 6/6.
-- GPU time, uncapped, RTX 3070 Ti, **provisional: the brickcity editor was open** (to be repeated with it closed).
-  The pass over `--fly` (two runs): mean 0.27-0.29 ms, p99 0.42-0.64, max 1.05-1.29 (gate: mean 0.35). Standing:
-  0.13-0.40 ms, a steep slope with the sun at 16 degrees 0.51. The GPU frame 1.42 ms with Hard, 1.10 with Off; no
-  frame of either over 17.5 ms (worst 10.2). March: the same with Off and Hard.
-- Limits: loose pieces neither cast nor receive (step 3); Godot meshes neither; water glints, foam and caustics keep the
+- GPU time, uncapped, RTX 3070 Ti, no editor open. The pass over `--fly` (two runs): mean 0.28-0.29 ms, p99 0.62-0.64,
+  max 1.75-2.86 (gate: mean 0.35). Standing: 0.13-0.39 ms, a steep slope with the sun at 16 degrees 0.50. The GPU frame
+  1.41-1.44 ms with Hard, 1.11-1.17 with Off; no frame of either over 17.5 ms (worst 10.4). March: the same with Off and Hard.
+- Limits: Godot meshes neither cast nor receive; water glints, foam and caustics keep the
   full sun; under an overhang it is as bright as in open shade (no ambient occlusion yet).
 
 ## 2026-12-22: Water touches the voxels in steep dug pits too

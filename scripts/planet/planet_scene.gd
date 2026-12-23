@@ -57,6 +57,24 @@ const PENDING_SETTLED_FRAMES := 3
 ## The next chart's rings build within these while the current ones are drawn (frames stay smooth).
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
+## The settings used here: the options menu (Esc) shows these.
+const USED_SETTINGS := [&"sun_shadows", &"debug_view", &"vsync", &"max_fps"]
+const MENU_KEYS := [
+	["Esc", "this menu (opening frees the mouse)"],
+	["Left click", "capture the mouse (look with it)"],
+	["Right button held", "look without capturing"],
+	["W A S D", "move"],
+	["Space / E, C / Q", "up, down (flying); Space jumps when walking"],
+	["Shift, Alt", "fast, slow"],
+	["Mouse wheel", "speed (flying), dig size (mouse captured)"],
+	["V", "walk / fly"],
+	["Left / right button", "dig / build (mouse captured)"],
+	["B", "bucket: scoop up water, press again to pour it"],
+	["N", "put (or take away) a spring where you aim"],
+	["T, Shift+T", "next, last cube seam"],
+	["M", "the cube corners' beacons"],
+	["F8", "save"],
+]
 ## The box of the ground the simulations know around the camera, in 3.2 m sectors across (SimRegion).
 const SIM_SECTORS := 60
 const WATER_UPLOAD_CAP := 256 << 10
@@ -115,6 +133,7 @@ var edits := VoxelPlanetEdits.new()
 var walker: PlanetWalker
 var tool: PlanetTool
 var saver: PlanetSaver
+var options: OptionsMenu
 var _hud: Label
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
@@ -179,6 +198,13 @@ func _ready() -> void:
 	add_child(saver)  # after them: it leaves the tree before they do, and saves
 	_last_cam = camera.global_position  # no jump: the rings are around it already
 
+	options = OptionsMenu.new()
+	options.scene = self
+	add_child(options)
+	Settings.changed.connect(_on_setting)
+	for id: StringName in USED_SETTINGS:
+		_on_setting(id, Settings.get_value(id))
+
 	var hud_layer := CanvasLayer.new()
 	hud_layer.layer = 90
 	add_child(hud_layer)
@@ -193,14 +219,22 @@ func _ready() -> void:
 		var close_node: Node = load("res://tools/shots/planet_closeups.gd").new()
 		close_node.set("scene", self)
 		add_child(close_node)
-	if "--sun" in OS.get_cmdline_user_args():
-		var sun_node: Node = load("res://tools/shots/sun_pass.gd").new()
-		sun_node.set("scene", self)
-		add_child(sun_node)
+	if "--shadow" in OS.get_cmdline_user_args():
+		var shadow_node: Node = load("res://tools/shots/planet_shadow_pass.gd").new()
+		shadow_node.set("scene", self)
+		add_child(shadow_node)
 	if "--planet-shots" in OS.get_cmdline_user_args():
 		var pass_node: Node = load("res://tools/shots/planet_pass.gd").new()
 		pass_node.set("scene", self)
 		add_child(pass_node)
+
+
+func _on_setting(id: StringName, value: Variant) -> void:
+	for r in renderers:
+		if id == &"sun_shadows":
+			r.set_sun_shadows(int(value))
+		elif id == &"debug_view":
+			r.set_debug_view(int(value))
 
 
 ## New rings on area `a`'s grid, to start with every edit so far within its reach: gathered on a thread,
