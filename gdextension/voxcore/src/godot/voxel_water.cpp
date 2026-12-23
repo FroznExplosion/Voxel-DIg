@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <thread>
 #include <cstring>
 
 using namespace godot;
@@ -48,6 +49,9 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("water_over", "feet", "height"), &VoxelWater::water_over);
 	ClassDB::bind_method(D_METHOD("current_at", "feet", "height"), &VoxelWater::current_at);
 	ClassDB::bind_method(D_METHOD("begin_import", "old"), &VoxelWater::begin_import);
+	ClassDB::bind_method(D_METHOD("begin_save"), &VoxelWater::begin_save);
+	ClassDB::bind_method(D_METHOD("is_save_ready"), &VoxelWater::is_save_ready);
+	ClassDB::bind_method(D_METHOD("finish_save"), &VoxelWater::finish_save);
 	ClassDB::bind_method(D_METHOD("set_paused", "on"), &VoxelWater::set_paused);
 	ClassDB::bind_method(D_METHOD("get_paused"), &VoxelWater::get_paused);
 	ClassDB::bind_method(D_METHOD("is_packed"), &VoxelWater::is_packed);
@@ -61,8 +65,11 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_flow_threads"), &VoxelWater::get_flow_threads);
 	ClassDB::bind_method(D_METHOD("set_flow_keep_graph", "on"), &VoxelWater::set_flow_keep_graph);
 	ClassDB::bind_method(D_METHOD("get_flow_keep_graph"), &VoxelWater::get_flow_keep_graph);
+	ClassDB::bind_method(D_METHOD("set_banks", "on"), &VoxelWater::set_banks);
+	ClassDB::bind_method(D_METHOD("get_banks"), &VoxelWater::get_banks);
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
+	ClassDB::bind_method(D_METHOD("debug_drawn", "voxel"), &VoxelWater::debug_drawn);
 	ClassDB::bind_static_method("VoxelWater", D_METHOD("hold_clock", "seconds"), &VoxelWater::hold_clock);
 }
 
@@ -88,6 +95,7 @@ void VoxelWater::reset(int column_vox, int budget_columns) {
 	cfg.flow_substeps = flow_substeps_;
 	cfg.flow_threads = flow_threads_;
 	cfg.flow_keep_graph = flow_keep_graph_;
+	cfg.banks = banks_;
 	if (rings_.is_valid()) {
 		const vox::SimRegion *reg = rings_->sim_region();
 		std::shared_ptr<std::atomic<size_t>> need = ops_needed_;
@@ -183,6 +191,17 @@ void VoxelWater::set_flow_keep_graph(bool on) {
 	});
 }
 
+void VoxelWater::set_banks(bool on) {
+	run([this, on]() {
+		banks_ = on;
+		sim_->set_banks(on);
+	});
+}
+
+bool VoxelWater::get_banks() const {
+	return banks_;
+}
+
 bool VoxelWater::get_flow_keep_graph() const {
 	return flow_keep_graph_;
 }
@@ -209,6 +228,10 @@ PackedFloat32Array VoxelWater::debug_flow(Vector2i column, int slot) const {
 
 int64_t VoxelWater::debug_motion(Vector2i column) const {
 	return busy_.load() ? -1 : int64_t(sim_->motion_word(column.x, column.y));
+}
+
+bool VoxelWater::debug_drawn(Vector3i voxel) const {
+	return !busy_.load() && sim_->drawn_at(voxel.x, voxel.y, voxel.z);
 }
 
 int VoxelWater::get_flow_substeps() const {
@@ -359,6 +382,44 @@ bool VoxelWater::begin_import(const Ref<VoxelWater> &old) {
 	}
 	auto carries = std::make_shared<std::vector<vox::WaterCarry>>(old->stash_);
 	carries->push_back(vox::water_lift(*old->sim_, old->chart_q_));
+	lay(std::move(carries));
+	return true;
+}
+
+bool VoxelWater::begin_load(const std::vector<vox::WaterCarry> &saved) {
+	if (!planet_ || busy_.load() || !poll()) {
+		return false;
+	}
+	lay(std::make_shared<std::vector<vox::WaterCarry>>(saved));
+	return true;
+}
+
+void VoxelWater::copy_for_save() {
+	saved_ = stash_;
+	saved_.push_back(vox::water_lift(*sim_, chart_q_));
+}
+
+void VoxelWater::finish_save() {
+	while (!poll()) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	if (save_ != SAVE_COPYING) {
+		copy_for_save();
+		save_ = SAVE_COPYING;
+	}
+}
+
+bool VoxelWater::take_saved(std::vector<vox::WaterCarry> &out) {
+	if (!is_save_ready()) {
+		return false;
+	}
+	out = std::move(saved_);
+	saved_.clear();
+	save_ = SAVE_NONE;
+	return true;
+}
+
+void VoxelWater::lay(std::shared_ptr<std::vector<vox::WaterCarry>> carries) {
 	busy_.store(true);
 	vox::WaterSim *sim = sim_.get();
 	pool_->push(0, [this, sim, carries]() {
@@ -370,7 +431,6 @@ bool VoxelWater::begin_import(const Ref<VoxelWater> &old) {
 		stash_ = std::move(*carries);
 		busy_.store(false);
 	});
-	return true;
 }
 
 double VoxelWater::frame(Vector3 camera, int upload_cap) {
@@ -424,7 +484,14 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 			++it;
 		}
 		const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-		if (!paused_ && now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
+		if (save_ == SAVE_ASKED) {
+			save_ = SAVE_COPYING;
+			busy_.store(true);
+			pool_->push(0, [this]() {
+				copy_for_save();
+				busy_.store(false);
+			});
+		} else if (!paused_ && now - last_tick_usec_ >= uint64_t(tick_interval_ms_ * 1000.0)) {
 			last_tick_usec_ = now;
 			start_tick();
 		}
@@ -436,7 +503,7 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	const int n = sim_->columns_per_tile();
 	const size_t spans = size_t(n) * size_t(n) * vox::WATER_SPANS;
-	const size_t uints = spans + size_t(n) * size_t(n);  // the spans, then the motion words
+	const size_t uints = spans + size_t(n) * size_t(n) * 2;  // the spans, the motion words, the bank words
 	const uint32_t C = uint32_t(sim_->column_vox());
 	constexpr int32_t E = int32_t(vox::WATER_TABLE_EDGE), HALF = E / 2;
 	auto entry = [](int32_t tx, int32_t tz) { return uint32_t(tx & (E - 1)) + uint32_t(E) * uint32_t(tz & (E - 1)); };
@@ -474,11 +541,13 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 			dist_list_.push_back({ (uint32_t(ex) & 0xFFFFu) | (uint32_t(ez) << 16), tx, tz, version, d2 });
 		}
 	};
-	sim_->for_each_wet_tile([&](int32_t tx, int32_t tz, uint32_t version) {
+	sim_->for_each_wet_tile([&](int32_t tx, int32_t tz, uint32_t version, bool wet) {
 		const int32_t dx = tx - cam_tx, dz = tz - cam_tz;
 		const int64_t d2 = int64_t(dx) * dx + int64_t(dz) * dz;
 		if (dx >= -HALF && dx < HALF && dz >= -HALF && dz < HALF) {
-			want_.push_back({ d2, tx, tz, version });
+			want_.push_back({ d2, tx, tz, version, wet });
+		} else if (!wet) {
+			return;  // bank water alone is drawn near only
 		} else if (dx >= -FH && dx < FH && dz >= -FH && dz < FH) {
 			far_want.push_back({ d2, tx, tz, version });
 		} else {
@@ -489,7 +558,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	const size_t slots = vox::water_pool_slots(sim_->column_vox());
 	if (want_.size() > slots) {
 		// Past the pool's slots: the rest are drawn far (summaries).
-		far_want.insert(far_want.end(), want_.begin() + std::ptrdiff_t(slots), want_.end());
+		std::copy_if(want_.begin() + std::ptrdiff_t(slots), want_.end(), std::back_inserter(far_want), [](const Want &a) { return a.wet; });
 		want_.resize(slots);
 	}
 	stamp_++;
@@ -535,7 +604,11 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		t.version = w.version;
 		vox::WaterUpload u = header(e, w.tx, w.tz, 1u | (uint32_t(t.pool) << 8));
 		u.cols.resize(uints);
-		sim_->pack_tile(w.tx, w.tz, u.cols.data());
+		int32_t bank_base = 0;
+		bool bank_sea = false;
+		sim_->pack_tile(w.tx, w.tz, u.cols.data(), bank_base, bank_sea);
+		u.header[2] |= bank_sea ? 2u : 0u;
+		u.header[3] |= uint32_t(bank_base) << 8;
 		t.ylo = INT32_MAX;
 		t.yhi = INT32_MIN;
 		for (size_t k = 0; k < spans; ++k) {
@@ -549,6 +622,14 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 				if ((m & 15u) != 0u && ((m >> 14) & 1u) == k % vox::WATER_SPANS) {
 					t.yhi = std::max(t.yhi, top + int32_t((m >> 4) & 255u));
 				}
+			}
+		}
+		for (size_t k = spans / vox::WATER_SPANS * 3; k < uints; ++k) {
+			if (const uint32_t b = u.cols[k]) {
+				const int32_t top = bank_base + int32_t((b >> 16) & 1023u);
+				const int32_t d = int32_t(b >> 26);
+				t.yhi = std::max(t.yhi, top);
+				t.ylo = std::min(t.ylo, top - (d <= 32 ? d : 32 + (d - 32) * (d - 32)));
 			}
 		}
 		bytes += uints * 4;
@@ -1202,6 +1283,7 @@ Dictionary VoxelWater::get_stats() const {
 	d["apply_ms_total"] = s.apply_ms_total;
 	d["dry_ms_total"] = s.dry_ms_total;
 	d["level_ms_total"] = s.level_ms_total;
+	d["bank_ms_total"] = s.bank_ms_total;
 	d["levelled_bodies"] = int64_t(s.levelled_bodies);
 	d["levelled_columns"] = int64_t(s.levelled_columns);
 	d["tiles"] = int64_t(s.tiles);

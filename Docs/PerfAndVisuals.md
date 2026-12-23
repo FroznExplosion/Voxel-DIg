@@ -32,7 +32,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | R12 | **Far rings generated directly** at their own resolution | A far view without full-res data | P1, **Built** (Phase 1, 2026-12-07): CPU workers | All | — |
 | R13 | **Hysteresis** on slab updates | No regeneration churn while the camera sits at a sector edge | P1, **Built** (Phase 1, 2026-12-07): a ring moves when the camera is 2 sectors past centre | All | — |
 | R14 | **Secondary rays step to coarser rings** as they travel (cone rule `level = max(ring, log2(t/d0))`) | Far shadows and large AO in a few steps | P1 | All | Voxel cone tracing |
-| R15 | **Cached light-space sun shadow map**, time-sliced and refreshed for edited regions | Replaces a shadow ray per pixel on Low (the sun moves slowly, edits are local) | P1 | Low, Medium | Brickcity's baked sun shadows (Terrain.md 19.9) |
+| R15 | **Cached light-space sun shadow map**, time-sliced and refreshed for edited regions | Replaces a shadow ray per pixel on Low (the sun moves slowly, edits are local) | P1, **not needed** so far: a sun ray per pixel costs about 0.3 ms (Status.md, sun shadows step 2) | Low, Medium | Brickcity's baked sun shadows (Terrain.md 19.9) |
 | R16 | **Dynamic resolution** to a frame-time target | Holds 60 fps through heat throttling on the Legion Go | P1 | All | Brickcity heat log: 90–99 °C under load |
 | R17 | **Stochastic ring boundaries** (blue-noise jitter of switch distance ±10%, resolved by TAA) | No visible LOD lines, with no extra rays | P1, **Built** (Phase 1, 2026-12-07): per-pixel jitter of 0 or 1 sector, resolved by TAA | All | [NVIDIA spatiotemporal blue noise](https://developer.nvidia.com/blog/rendering-in-real-time-with-spatiotemporal-blue-noise-textures-part-1) |
 | R18 | **Objects pass with per-tile object lists** (vehicles, debris bodies, each marched in object space) | Dozens of machines and hundreds of bodies without per-object full-screen cost | P3a | All | Teardown's box raster + march |
@@ -67,10 +67,10 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 
 | # | Feature | What it buys | Phase | Tier | Source |
 |---|---|---|---|---|---|
-| S1 | **Debris leaves the world** and re-enters only at rest | Video: 15× faster than rewriting the world | P3a, **Built** 2026-12-11: pieces leave as one carve op each, become bodies, and are written back as one op with all their values after 30 frames asleep (Status.md) | All | The video |
+| S1 | **Debris leaves the world** and re-enters only at rest | Video: 15× faster than rewriting the world | P3a, **Built** 2026-12-11: pieces leave as one carve op each, become bodies, and are written back as one op with all their values after 30 frames asleep; they stay in the world until the GPU has them, so none is missing from the picture (2026-12-22, `--fall`; Status.md) | All | The video |
 | S2 | **GPU-predicted crowd flight**: landing spot and time computed once, the GPU animates | Video: 2 → 80 fps with 4 M voxels airborne. Brickcity crumbs: worst tick 141.7 → 4–71 ms | P3a | All | The video; brickcity GpuOffload.md 2.1 |
 | S3 | **Islands by bounded flood fill**, brick level first, early exit at an anchor | Collapse detection in ms | P3a, **Built** 2026-12-10: bit-parallel rows, 0.2-1.1 ms of fill (`core/islands`); pieces over the limits are counted (`big_piece_probe`) | All | [Voxel continuity](https://legalian.github.io/voxel/2018/03/19/voxel-continuity-algorithm.html) |
-| S4 | **Box-compound bodies built on workers** (greedy box decomposition) | No main-thread spikes when parts split off | P3a, **Built** 2026-12-11: 64^3 tiles, 0.06 ms for a 99k-voxel tower (`core/bodies`) | All | Brickcity |
+| S4 | **Box-compound bodies built on workers** (greedy box decomposition) | No main-thread spikes when parts split off | P3a, **Built** 2026-12-11: 64^3 tiles, 0.06 ms for a 99k-voxel tower (`core/bodies`); voxels by brick, 10 m cube 1.6 MB (`core/body_grid`, 2026-12-22) | All | Brickcity |
 | S5 | **Debris caps and sweeping** | Bounded cost in long sessions | P3a, **partly built** 2026-12-13 (BackendPlan B7): specks land at once, over the 32-body cap the most rested is written back (`debris_probe`), and waits, solid and drawn, while the edit log has no room (`big_piece_probe`) | Cap per tier | Brickcity PerfCaps.md |
 | S6 | **Stress on a coarse cluster graph** (leaf or brick nodes), async, cascading | ~500× fewer nodes than voxels | P3b | All | Brickcity `strength_tree` |
 | S7 | **Terrain cohesion rules instead of a stress solve** (rock holds, dirt holds small spans, sand never hangs) | Cheap believable ground collapse | P3b | All | Brickcity `terrain_collapse` |
@@ -90,7 +90,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | V6 | **Tonemap (AgX), exposure, colour grading LUT, FSR sharpening (RCAS)** | A finished image | P1 | All | Brickcity LightRig (AgX, its own exposure) |
 | V7 | **Per-voxel scorch, wet and paint** (recolour the palette entry or switch the brick to direct mode) | Destruction leaves marks | P3a | All | — |
 | V8 | **Dust, smoke and spark GPU particles** on breaks | Weight and impact | P3a | All | — |
-| V9 | **Soft sun shadows** (jittered sun rays + TAA) | Long evening shadows with soft edges | P6 | High+ | The video's evening light |
+| V9 | **Soft sun shadows** (jittered sun rays + TAA) | Long evening shadows with soft edges | P6; hard ones **built** for the flat world's terrain (2026-12-22, setting `sun_shadows`), Handoff-SunShadows.md | High+ | The video's evening light |
 | V10 | **Ray-traced AO** (half res on Medium) | Large-scale occlusion indoors and under overhangs | P6 | Medium+ | Teardown |
 | V11 | **Face-edge lines** (a faux bevel) near the camera, fading with distance | Teardown-like crispness on 5 cm cubes, with no shimmer far away | P6 | Optional (Medium+) | — |
 | V12 | **Volumetric light shafts** (froxels, shadowed by coarse occupancy) | God rays through dust after destruction | P6 | High+ | — |

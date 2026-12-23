@@ -71,7 +71,11 @@ masks and the 16-value limit. The lookup is already general (`eop_delta_lookup(b
    - Then size `GEN_MASK_UINTS`: a 10 m piece is about 1 M uints lying square, more at a slant. 2^22 or 2^23 (16 or 32 MB)
      are the candidates. Report the GPU memory.
 
-**3. The same brick form for `BodyGrid` and the pool.** Uniform bricks are one record, others bits plus
+**3. The same brick form for `BodyGrid` and the pool.** *(Done 2026-12-22, see Status.md. The form is `core/body_grid.h`,
+the ray through it `shaders/object_grid.glslinc`, the wait for the GPU `RingSet::take_offered`. Still open for step 5: a
+planet save holds a falling piece in the old form (a bit per voxel of its box and 4 bytes per solid voxel, so about 60 MB
+for 13 M voxels): give it the bricks as a part of its own and keep reading the old one. A piece that still waits for room in
+the pool when the planet is saved is saved as ground: loaded, it hangs until it is dug at.)* Uniform bricks are one record, others bits plus
 4-bit palette indices. The objects pass steps over empty 16^3 bricks whole; today it walks voxel by voxel
 through the box. Split uploads over frames (one 34 MB `buffer_update` is a long frame), and **carve the
 piece out of the world only once its grid is on the GPU**, so it is never missing from the picture.
@@ -125,22 +129,3 @@ probes at each. On the way:
 
 Step 4, if coarse collision is needed: how far a big piece may visibly sink into or float over the
 ground (10 cm and 20 cm cells are the likely choices). Show pictures of both.
-
-## Step 3: where it stands (2026-12-22, on branch `big-pieces`, not merged)
-
-Written: `core/body_grid` (a piece's bricks, one form for bodies and GPU), `shaders/object_grid.glslinc` (the ray
-walk, empty bricks in one step; usable for shadow rays too), uploads of at most 4 MB a frame
-(`VoxelRenderer::send_grids`), and the cut held back until the piece's grid is on the GPU
-(`RingSet::take_offered`). At a planet area switch the next renderer is sent the pieces ahead
-(`set_physics_ahead`).
-
-Passing: big_piece 48, body 11, debris 4, island 6, far 10, edit_save 10, compaction 12, planet_store 7;
-windowed `--fall` 6, `--fall --pieces` 2 (0.00% of the pixels differ from the world's), planet `--part=fall` 4,
-`--part=bodies` 6. Objects pass 0.018 to 0.034 ms for pieces up to 6 x 45 x 6 m (0.01 to 1.45 MB in the pool),
-taken with another project's Godots running: measure again on a quiet machine.
-
-Left before merging:
-- Probes for the held-back cut: the pool full (the piece waits, then falls), a piece bigger than the pool, the
-  world changed under a waiting piece, and the 120-update timeout. None of these paths has been run.
-- water_ring, player, planet_far, planet_cave, planet_map, planet_pool, ring and gpu_gen again.
-- Docs/Status.md and the rows in Docs/PerfAndVisuals.md; then merge main, merge, push.

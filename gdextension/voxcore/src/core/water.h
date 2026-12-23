@@ -178,6 +178,24 @@ inline uint32_t water_pack_span(const WaterSpan &s) {
 	return (uint32_t(s.bottom) & 0xFFFFFu) | (d << 20) | (uint32_t(s.kind & 3u) << 30);
 }
 
+// A column's bank (core/water_bank.cpp) as the GPU reads it: bits 0-15 its cells with water, 16-25 its top
+// over the tile's bank base (voxels), 26-31 its depth: 1-32 as it is, 32 + k past that 32 + k * k, rounded
+// up (into the ground). 0 = none; also where the top is more than 51 m over the base.
+inline uint32_t water_pack_bank(uint32_t cells, int32_t top, int32_t depth) {
+	if (cells == 0 || top < 0 || top > 1023 || depth <= 0) {
+		return 0u;
+	}
+	uint32_t d = uint32_t(depth);
+	if (d > 32) {
+		uint32_t k = 1;
+		while (k < 31 && 32 + k * k < d) {
+			++k;
+		}
+		d = 32 + k;
+	}
+	return (cells & 0xFFFFu) | (uint32_t(top) << 16) | (d << 26);
+}
+
 // One water tile slot's upload (gpu_layout.h, water buffers): the slot's header and, when it has
 // water, its packed columns (empty: only the header is written).
 struct WaterUpload {
@@ -220,6 +238,7 @@ struct WaterConfig {
 	int flow_max_nodes = 400000;         // pipe nodes a tick at most (further water waits a tick)
 	int flow_threads = 4;                // the substeps' threads (the tick's own included; 1: on the tick's thread)
 	int flow_parallel_nodes = 16384;     // ... used from this many nodes (fewer are not worth waking them)
+	bool banks = true;                   // draw the banks' open voxels wet (core/water_bank.cpp; section 23)
 	bool flow_keep_graph = true;         // keep the pipes' nodes and links from tick to tick (section 15; false: made anew each tick)
 	int sea_cut_max_columns = 16384;     // a dug sea channel this big is taken to reach the sea (section 22)
 };
@@ -254,6 +273,7 @@ struct WaterStats {
 	double apply_ms_total = 0.0;
 	double dry_ms_total = 0.0;
 	double level_ms_total = 0.0;
+	double bank_ms_total = 0.0;  // the drawn banks (core/water_bank.cpp)
 	uint64_t levelled_bodies = 0;
 	uint64_t levelled_columns = 0;
 	uint32_t tiles = 0;
@@ -291,6 +311,8 @@ public:
 	void set_flow_substeps(int n) { cfg_.flow_substeps = n; }
 	// The substeps' threads (WaterConfig::flow_threads; 1: none but the tick's). Between ticks.
 	void set_flow_threads(int n) { cfg_.flow_threads = n; }
+	// Draw the banks (WaterConfig::banks), from the next tick. Between ticks.
+	void set_banks(bool on);
 	// Keep the pipes' node graph between ticks (WaterConfig::flow_keep_graph). Between ticks.
 	void set_flow_keep_graph(bool on) { cfg_.flow_keep_graph = on; fgraph_tick_ = 0; }
 	int column_vox() const { return C_; }
@@ -346,15 +368,23 @@ public:
 	uint64_t state_hash() const;
 	// Every wet column: cx, cz, and its spans.
 	void for_each_column(const std::function<void(int32_t cx, int32_t cz, const WaterSpan *spans, int n)> &fn) const;
+	// The same with what each span holds past its whole voxels, in 1/256 (the pipes'): units_finite has it in.
+	void for_each_column_frac(const std::function<void(int32_t cx, int32_t cz, const WaterSpan *spans, const uint8_t *frac, int n)> &fn) const;
 	// A tile (sector footprint tx, tz): its version (bumped whenever its water changes; 0 when the tile
 	// does not exist) and how many columns hold water.
 	void tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const;
-	// Every tile holding water (any order): its coordinates and version.
-	void for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz, uint32_t version)> &fn) const;
+	// Every tile with water to draw (any order): its coordinates and version. wet false: only bank water
+	// (voxels beside a neighbour tile's water; core/water_bank.cpp).
+	void for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz, uint32_t version, bool wet)> &fn) const;
+	// Is voxel (x, y, z) drawn full of water (a span, the rough floor under it, or a bank)?
+	bool drawn_at(int32_t x, int32_t y, int32_t z) const;
 	// The tile packed for the GPU (gpu_layout.h, water cols): its spans (water_pack_span), n*n*WATER_SPANS
 	// uints, column (lx, lz) at (lz * n + lx) * WATER_SPANS, then n*n motion words (motion_word) at
-	// n*n*WATER_SPANS + lz * n + lx. False when the tile has no water.
-	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out) const;
+	// n*n*WATER_SPANS + lz * n + lx. A dry column with bank water: its span, then its voxels' mask
+	// (gpu_layout.h). False when the tile has nothing to draw.
+	// ... then n*n bank words (water_pack_bank), their tops over `bank_base`; `bank_sea`: those at the
+	// sea's level are the sea's.
+	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out, int32_t &bank_base, bool &bank_sea) const;
 	// The tile's far summary (gpu_layout.h, far pool): WATER_FAR_SLOT_UINTS cells. False when no cell
 	// holds water (a dry tile, or only the sea).
 	bool pack_far(int32_t tx, int32_t tz, uint32_t *out) const;
@@ -374,7 +404,20 @@ private:
 	struct Ground {
 		int32_t sy;
 		std::vector<uint64_t> mask;  // per column: bit y = blocked at sector voxel y
+		// The voxels themselves (the banks, solid_bits): 64 words, layer y's place (0 empty, 1 full, else
+		// 2 + k), then the layers neither empty nor full, 64 rows of 64 bits each.
+		std::vector<uint64_t> fine;
 	};
+	// A column's drawn bank water, over any of its own (core/water_bank.cpp; Docs/WaterPlan.md section 23).
+	struct Bank {
+		uint64_t open = 0;               // its voxels with water, (x, z) at z * C + x; 0: none
+		int32_t bottom = 0, top = 0;
+		int32_t rest = 0;                // the bottom of the water it comes from
+		uint8_t kind = 0;
+		int8_t dx = 0, dz = 0;           // the column it comes from
+		bool operator==(const Bank &) const = default;
+	};
+	struct Low { int32_t bottom = INT32_MIN; uint32_t epoch = 0; uint8_t drop = 0; };
 	// A finite span's momentum and fraction (the pipes), kept beside its span slot.
 	struct FlowRec {
 		float q[4] = { 0.f, 0.f, 0.f, 0.f };  // outflow toward +x, -x, +z, -z: voxels a tick
@@ -392,6 +435,13 @@ private:
 		std::vector<Ground> ground;     // a few sector layers
 		int32_t mask_sy = INT32_MIN;    // the layer masks() found last (its buffer survives the vector growing)
 		const uint64_t *mask_last = nullptr;
+		const uint64_t *fine_last = nullptr;
+		std::vector<Bank> bank;         // n*n, empty until it has a bank
+		std::vector<Low> low;           // n*n*WATER_SPANS: how far under a span's bottom its floor goes down
+		int32_t banks = 0;              // columns with bank water
+		int16_t bank_box[4] = { 0, 0, 0, 0 };  // the columns changed since the banks were last worked out
+		bool bank_dirty = false;
+		uint8_t bank_tries = 0;
 		std::vector<FlowRec> flow;      // n*n*WATER_SPANS beside spans, empty until water moves by the pipes
 		std::vector<uint32_t> fn_tick;  // n*n*2: this tick's pipe nodes of a column (stamp, index)
 		std::vector<int32_t> fn;
@@ -423,6 +473,13 @@ private:
 	int C_, n_, R_, fall_;
 	std::unordered_map<uint64_t, std::unique_ptr<Tile>> tiles_;
 	std::unordered_set<uint64_t> wet_tiles_;  // tiles with wet > 0
+	std::unordered_set<uint64_t> bank_tiles_; // tiles with banks > 0
+	struct BankWork { Tile *t; int x0, z0, x1, z1; };
+	std::vector<Tile *> bank_dirty_;
+	std::vector<BankWork> bank_work_;
+	std::unordered_map<Tile *, size_t> bank_at_;
+	std::vector<Bank> bank_first_;
+	uint32_t bank_tiles_last_ = 0;
 	std::vector<Col> next_, cur_;
 	uint32_t wake_stamp_ = 1;
 	mutable uint32_t pack_epoch_ = 1;  // bumped by every pack_tile: a neighbour is bumped once between packs
@@ -510,6 +567,14 @@ private:
 	Col nbr(const Col &c, int d);
 	void ensure_spans(Tile &t);
 	const uint64_t *masks(Tile &t, int32_t sy);
+	// The banks (core/water_bank.cpp). A column's solid voxels at height y (all ones: not known).
+	uint64_t solid_bits(const Col &c, int32_t y);
+	void bank_touch(Tile &t, int x0, int z0, int x1, int z1);
+	void bank_touch(const Col &c) { bank_touch(*c.t, c.i % n_, c.i / n_, c.i % n_, c.i / n_); }
+	void update_banks();
+	void bank_tile(const BankWork &b);
+	uint64_t bank_fill(const Col &c, int32_t top, int32_t bottom, uint64_t seeds, int32_t &low);
+	uint32_t bank_cells(uint64_t open) const;
 	// Ground queries for a column. A missing sector reads as blocked (water waits for it).
 	bool blocked(const Col &c, int32_t y);
 	// The floor of the open run containing open voxel y: one above the highest blocked voxel below y.

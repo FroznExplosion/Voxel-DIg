@@ -227,6 +227,8 @@ public:
 	// uints of pieces' ops the log may hold (EditLog::piece_uints; the GPU's room by default; probes make it
 	// smaller).
 	uint64_t log_room() const { return log_room_; }
+	// The biggest grid the objects pass can hold (probes make it small).
+	void set_pool_room(uint64_t uints) { pool_room_ = std::min<uint64_t>(uints, OBJECT_POOL_UINTS); }
 	void set_log_room(uint64_t uints) { log_room_ = std::min<uint64_t>(uints, GEN_PIECE_UINTS); }
 	// Something of `uints` was refused for lack of room: a compaction would make some.
 	void ask_for_room(uint64_t uints);
@@ -368,6 +370,9 @@ private:
 	std::vector<NoRoom> no_room_;
 	std::vector<PieceBox> hanging_;     // too big, counted already (the last HANGING_KEPT)
 	static constexpr size_t HANGING_KEPT = 64;
+	std::vector<PieceBox> undrawable_;  // bigger than the objects pass's pool, likewise
+	static bool note_hanging(std::vector<PieceBox> &list, const PieceBox &b);
+	uint64_t pool_room_ = OBJECT_POOL_UINTS;
 	std::vector<PieceBox> looked_;      // found by looks since the last take (under results_mutex_)
 	IslandResult look_last_;            // under results_mutex_ (its islands dropped)
 	uint64_t looks_ = 0;                // under results_mutex_: done

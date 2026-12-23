@@ -89,7 +89,8 @@ bool sea_at(vec3 d, bool close, out float bed) {
 	return h < PL_SEA_Y;
 }
 
-// Is there simulated sea (a source up to the level: a channel dug in from the sea) at direction d? bed: its floor.
+// Is there simulated sea (a source up to the level: a channel dug in from the sea) at direction d? bed: the
+// ground's y there, made its floor.
 bool sim_sea(vec3 d, inout float bed) {
 	if ((pc.water & 256u) == 0u || dot(d, g_N) < 0.1) {
 		return false;
@@ -101,10 +102,36 @@ bool sim_sea(vec3 d, inout float bed) {
 	if (!pw_column(ivec2(floor(g / float(C))), C, b, m)) {
 		return false;
 	}
-	for (uint k = 0u; k < 2u; k++) {
-		uint s = cols[b + k];
-		if (s != 0u && ((s >> 30u) & 3u) == 2u && pw_top(s) == PL_SEA_Y) {
-			bed = min(bed, float(pw_bottom(s)));
+	ivec2 v = ivec2(floor(g)) - ivec2(floor(g / float(C))) * C;
+	bool bank = pw_bank_sea(pw_bank, pw_tile, PL_SEA_Y) && pw_bank_in(pw_bank, v, C);
+	for (uint k = 0u; k < 3u; k++) {
+		uint s = k < 2u ? cols[b + k] : 0u;
+		if (k == 2u ? bank : (s != 0u && ((s >> 30u) & 3u) == 2u && pw_top(s) == PL_SEA_Y)) {
+			// Dug out of the land: no surf there (its floor, a column's, would whiten in squares).
+			bed = bed < float(PL_SEA_Y) ? min(bed, float(k == 2u ? pw_bank_bottom(pw_bank, pw_tile) : pw_bottom(s))) : float(PL_SEA_Y) - 100.0;
+			return true;
+		}
+	}
+	return false;
+}
+
+// Does direction d's column lie beside one of simulated sea (its waves wash over a ledge as high as the sea)?
+bool sim_sea_beside(vec3 d) {
+	if ((pc.water & 256u) == 0u || dot(d, g_N) < 0.1) {
+		return false;
+	}
+	int C = int(pc.water & 255u);
+	float dn = dot(d, g_N);
+	vec2 g = vec2(pl_unwarp(dot(d, g_U) / dn), pl_unwarp(dot(d, g_V) / dn)) * PL_FACE_HALF;
+	ivec2 col = ivec2(floor(g / float(C)));
+	for (int k = 0; k < 4; k++) {
+		uint b, m;
+		int s = (k & 1) * 2 - 1;
+		if (!pw_column(col + (k < 2 ? ivec2(s, 0) : ivec2(0, s)), C, b, m)) {
+			continue;
+		}
+		uint s0 = cols[b], s1 = cols[b + 1u];
+		if (((s0 >> 30u) == 2u && pw_top(s0) == PL_SEA_Y) || ((s1 >> 30u) == 2u && pw_top(s1) == PL_SEA_Y) || pw_bank_sea(pw_bank, pw_tile, PL_SEA_Y)) {
 			return true;
 		}
 	}
@@ -421,7 +448,25 @@ void main() {
 			// The generated sea, a channel the sea was let into, or a beach the waves run up (where the sand is
 			// higher than they are, it is in front of them).
 			bool swash = t_sea < 300.0 && amp > 0.0 && bed < float(PL_SEA_Y) + amp / PL_VOXEL_M;
-			if (!sim_sea(d, bed) && !here && !swash) {
+			if (swash && !here && vdepth > 0.0) {
+				// Where the ground seen there was dug away no beach is left: no surf, and only a ledge as
+				// high as the sea is washed over, not a hole.
+				vec3 gp = o + rd * t_solid;
+				int gh = tg_planet_height(pc.seed, ivec3(floor(normalize(gp) * 160000.0 + 0.5)), 0);
+				if (length(gp) < pl_radius_at(float(gh) - 2.5)) {
+					swash = length(gp) > pl_radius_at(float(PL_SEA_Y) - 0.5);
+					bed = float(PL_SEA_Y) - 100.0;
+				}
+			}
+			bool sim = sim_sea(d, bed);
+			if (!sim && !here && !swash && vdepth > 0.0 && t_sea < 60.0 && amp > 0.0) {
+				float over = length(o + rd * t_solid) - pl_radius_at(float(PL_SEA_Y));
+				if (over > -0.5 * PL_VOXEL_M && over < amp && sim_sea_beside(d)) {
+					swash = true;
+					bed = float(PL_SEA_Y) - 100.0;
+				}
+			}
+			if (!sim && !here && !swash) {
 				t_sea = -1.0;
 			}
 		}
@@ -454,6 +499,8 @@ void main() {
 			}
 			float clarity = exp(-under * 0.25);
 			vec3 water = mix(vec3(0.012, 0.05, 0.09), below * vec3(0.45, 0.75, 0.8), clarity);
+			// The water's own colour in the shallows too: dark soil under a hand of water looked dry.
+			water += vec3(0.012, 0.055, 0.062) * clarity * (1.0 - exp(-under * 3.0));
 			vec3 lit = sun_transmit(p) * pc.sun_color.rgb;
 			float fres = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
 			// The sky it reflects: the atmosphere along the reflected ray (as the sky shader draws it).

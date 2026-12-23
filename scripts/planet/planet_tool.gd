@@ -70,6 +70,7 @@ func _process(delta: float) -> void:
 			use_bucket()
 		else:
 			use_spring()
+		scene.saver.changed()
 		_water_key = 0
 	_cooldown -= delta
 	if _cooldown > 0.0 or scene.world == null or not scene.camera.is_captured():

@@ -44,6 +44,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
 	ClassDB::bind_method(D_METHOD("debug_show_piece", "lo", "hi", "offset", "axis", "degrees"), &VoxelPhysics::debug_show_piece);
 	ClassDB::bind_method(D_METHOD("debug_show_none"), &VoxelPhysics::debug_show_none);
+	ClassDB::bind_method(D_METHOD("debug_fake_gpu", "state"), &VoxelPhysics::debug_fake_gpu);
 	ClassDB::bind_method(D_METHOD("get_offered_count"), &VoxelPhysics::get_offered_count);
 	ClassDB::bind_method(D_METHOD("debug_piece_cost", "lo", "hi", "axis", "degrees"), &VoxelPhysics::debug_piece_cost);
 	ClassDB::bind_method(D_METHOD("is_piece_at", "p"), &VoxelPhysics::is_piece_at);
@@ -119,9 +120,14 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 		}
 	}
 	if (rings_.is_valid() && bodies_) {
-		rings_->ring_set()->set_drawn(drawn_.load());
+		rings_->ring_set()->set_drawn(drawn_.load() || fake_gpu_ >= 0);
 		std::vector<std::shared_ptr<const vox::BodyGrid>> offered;
 		rings_->ring_set()->offered_grids(offered);
+		for (const auto &g : offered) {
+			if (fake_gpu_ >= 0) {
+				g->gpu = uint8_t(fake_gpu_);
+			}
+		}
 		{
 			std::lock_guard<std::mutex> lock(offered_mutex_);
 			offered_.swap(offered);
@@ -452,6 +458,29 @@ Dictionary VoxelPhysics::debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis
 		}
 	}
 	d["grid_wrong"] = wrong;
+	// As a save holds it: the bits as they were cut, the values in their order; and read back, the same piece.
+	std::vector<uint64_t> bits;
+	std::vector<vox::Value> flat;
+	t = Clock::now();
+	vox::body_grid_flat(*g, bits, flat);
+	d["save_write_ms"] = ms_since(t);
+	bool same = bits == is.bits && flat.size() == size_t(g->voxels);
+	t = Clock::now();
+	const std::shared_ptr<const vox::BodyGrid> back = vox::body_grid_from_flat(g->dims, std::move(bits), flat);
+	d["save_read_ms"] = ms_since(t);
+	same = same && back && back->voxels == g->voxels && std::abs(back->density - g->density) < 0.01f;
+	size_t at = 0;
+	for (int32_t z = 0; same && z < g->dims[2]; ++z) {
+		for (int32_t y = 0; y < g->dims[1]; ++y) {
+			for (int32_t x = 0; x < g->dims[0]; ++x) {
+				vox::Value v = 0, w = 0;
+				const bool in = g->get(x, y, z, v), in2 = back->get(x, y, z, w);
+				same = same && in == in2 && (!in || (v == w && at < flat.size() && flat[at] == v));
+				at += in ? 1 : 0;
+			}
+		}
+	}
+	d["save_same"] = same;
 	vox::BodySet::Carried c;
 	c.grid = g;
 	const Quaternion q(axis.normalized(), float(Math::deg_to_rad(degrees)));
@@ -480,6 +509,48 @@ Dictionary VoxelPhysics::debug_piece_cost(Vector3i lo, Vector3i hi, Vector3 axis
 	d["settle_voxels"] = n;
 	d["pool_uints"] = int64_t(g->gpu_uints());
 	return d;
+}
+
+void VoxelPhysics::copy_bodies(std::vector<vox::SavedBody> &out, std::vector<vox::PlanetEdit> &specks) const {
+	if (!bodies_ || rings_.is_null()) {
+		return;
+	}
+	const float *q = rings_->planet_chart_q();
+	std::vector<vox::BodySet::Carried> all;
+	bodies_->copy_all(all);
+	for (vox::BodySet::Carried &c : all) {
+		vox::SavedBody b;
+		std::copy(q, q + 4, b.chart);
+		b.body = std::move(c);
+		out.push_back(std::move(b));
+	}
+	for (const auto &s : specks_) {
+		std::vector<vox::EditOp> ops;
+		int32_t dropped = 0;
+		vox::BodySet::land_speck(s.first, nullptr, ops, dropped);
+		for (const vox::EditOp &op : ops) {
+			specks.push_back(vox::planet_piece_edit(op, q));
+		}
+	}
+}
+
+int VoxelPhysics::add_saved(const std::vector<vox::SavedBody> &saved) {
+	if (!bodies_ || rings_.is_null()) {
+		return 0;
+	}
+	const vox::PlanetFace to = vox::planet_chart(rings_->planet_chart_q());
+	int n = 0;
+	for (const vox::SavedBody &b : saved) {
+		vox::BodySet::Carried c = b.body;
+		if (std::equal(b.chart, b.chart + 4, rings_->planet_chart_q()) || vox::planet_remap_pose(vox::planet_chart(b.chart), to, c.pose, c.vel, c.spin)) {
+			bodies_->add(std::move(c));
+			n++;
+		} else {
+			left_lost_++;
+			left_lost_voxels_ += b.body.grid->voxels;
+		}
+	}
+	return n;
 }
 
 int VoxelPhysics::write_bodies() {

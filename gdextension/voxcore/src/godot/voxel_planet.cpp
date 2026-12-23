@@ -22,6 +22,7 @@ void VoxelPlanet::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_max_height"), &VoxelPlanet::get_max_height);
 	ClassDB::bind_method(D_METHOD("get_bake_ms"), &VoxelPlanet::get_bake_ms);
 	ClassDB::bind_method(D_METHOD("edit_sphere", "centre", "radius", "mode"), &VoxelPlanet::edit_sphere);
+	ClassDB::bind_method(D_METHOD("edit_pieces", "edits"), &VoxelPlanet::edit_pieces);
 	ClassDB::bind_method(D_METHOD("get_edited_texels"), &VoxelPlanet::get_edited_texels);
 	ClassDB::bind_method(D_METHOD("map_height", "dir"), &VoxelPlanet::map_height);
 	ClassDB::bind_method(D_METHOD("map_texel", "face", "i", "j"), &VoxelPlanet::map_texel);
@@ -133,7 +134,7 @@ int VoxelPlanet::edit_sphere(Vector3 centre, float radius, int mode) {
 	if (dist <= r) {
 		return 0;  // around the planet's centre
 	}
-	const int S = map_size_, T = S / 16;
+	const int S = map_size_;
 	// The voxels' ball is round in cells, and an area's cells are wider than they are tall (5.4 cm at the
 	// sea by 5): the same shape here, sideways by angle (cells to a radian near an area's centre).
 	const double cells_rad = vox::PLANET_FACE_HALF * std::tan(vox::PLANET_THETA) / vox::PLANET_THETA;
@@ -142,12 +143,10 @@ int VoxelPlanet::edit_sphere(Vector3 centre, float radius, int mode) {
 	const double n[3] = { c[0] / dist, c[1] / dist, c[2] / dist };
 	// Texels the ball may cover: its angle over the narrowest texel's (0.59 of a face's mean).
 	const int reach = int(std::ceil(rc / cells_rad / (0.5 * 1.5707963 / S))) + 1;
-	// A remnant thinner than this is no ground: the voxels' ball is rounded to whole cells, so a skin
-	// could be left over a hole.
-	constexpr float SKIN = 3.0f;
 	std::lock_guard<std::mutex> lock(map_mutex_);
 	version_++;
 	int changed = 0;
+	std::vector<std::pair<float, float>> stretch(1);
 	for (int f = 0; f < 6; ++f) {
 		double g[3];
 		if (!vox::planet_to_grid(f, c, g)) {
@@ -157,7 +156,7 @@ int VoxelPlanet::edit_sphere(Vector3 centre, float radius, int mode) {
 		const int cj = int(std::floor((g[2] / vox::PLANET_FACE_HALF * 0.5 + 0.5) * S));
 		const int i0 = std::max(0, ci - reach), i1 = std::min(S - 1, ci + reach);
 		const int j0 = std::max(0, cj - reach), j1 = std::min(S - 1, cj + reach);
-		int ti0 = T, ti1 = -1, tj0 = T, tj1 = -1;  // tiles with a changed texel
+		TileBox tiles;
 		for (int j = j0; j <= j1; ++j) {
 			for (int i = i0; i <= i1; ++i) {
 				double d[3];
@@ -168,74 +167,163 @@ int VoxelPlanet::edit_sphere(Vector3 centre, float radius, int mode) {
 					continue;
 				}
 				const double half = std::sqrt(half2);
-				const float lo = float(yc - half), hi = float(yc + half);
-				const size_t k = size_t(f) * S * S + size_t(j) * S + i;
-				const auto [it, fresh] = columns_.try_emplace(uint32_t(k));
-				std::vector<std::pair<float, float>> &runs = it->second;
-				if (fresh) {
-					int32_t p[3];
-					vox::planet_noise_point(d, p);
-					runs.push_back({ -1.0e9f, float(gen_.planet_height(p, 0)) });
-				}
-				std::vector<std::pair<float, float>> out;
-				if (mode == 0) {
-					for (const auto &run : runs) {
-						if (run.second <= lo || run.first >= hi) {
-							out.push_back(run);
-							continue;
-						}
-						if (lo - run.first >= SKIN) {
-							out.push_back({ run.first, lo });
-						}
-						if (run.second - hi >= SKIN) {
-							out.push_back({ hi, run.second });
-						}
-					}
-				} else {
-					std::pair<float, float> add{ lo, hi };
-					for (const auto &run : runs) {
-						if (run.second < add.first || run.first > add.second) {
-							out.push_back(run);
-						} else {
-							add.first = std::min(add.first, run.first);
-							add.second = std::max(add.second, run.second);
-						}
-					}
-					out.insert(std::lower_bound(out.begin(), out.end(), add), add);
-				}
-				runs = std::move(out);
-				const float top = runs.empty() ? -1.0e6f : runs.back().second;
-				const int16_t y = int16_t(std::clamp<long>(std::lround(top), -H_MAX, H_MAX));
-				if (y == get16(k)) {
-					continue;
-				}
-				set16(k, y);
-				changed++;
-				if (int32_t(y) > max_y_) {
-					max_y_ = y;
-				}
-				ti0 = std::min(ti0, i / 16);
-				ti1 = std::max(ti1, i / 16);
-				tj0 = std::min(tj0, j / 16);
-				tj1 = std::max(tj1, j / 16);
+				stretch[0] = { float(yc - half), float(yc + half) };
+				changed += edit_texel(f, i, j, d, stretch, mode == 1, tiles) ? 1 : 0;
 			}
 		}
-		for (int tj = tj0; tj <= tj1; ++tj) {
-			for (int ti = ti0; ti <= ti1; ++ti) {
-				int16_t m = INT16_MIN;
-				for (int j = tj * 16; j < tj * 16 + 16; ++j) {
-					for (int i = ti * 16; i < ti * 16 + 16; ++i) {
-						m = std::max(m, get16(size_t(f) * S * S + size_t(j) * S + i));
-					}
+		refresh_tiles(f, tiles);
+	}
+	return changed;
+}
+
+bool VoxelPlanet::edit_texel(int f, int i, int j, const double d[3], const std::vector<std::pair<float, float>> &stretches, bool fill, TileBox &tiles) {
+	// A remnant thinner than this is no ground: the voxels' ball is rounded to whole cells, so a skin
+	// could be left over a hole.
+	constexpr float SKIN = 3.0f;
+	const size_t k = size_t(f) * map_size_ * map_size_ + size_t(j) * map_size_ + i;
+	const auto [it, fresh] = columns_.try_emplace(uint32_t(k));
+	std::vector<std::pair<float, float>> &runs = it->second;
+	if (fresh) {
+		int32_t p[3];
+		vox::planet_noise_point(d, p);
+		runs.push_back({ -1.0e9f, float(gen_.planet_height(p, 0)) });
+	}
+	for (const auto &[lo, hi] : stretches) {
+		std::vector<std::pair<float, float>> out;
+		if (!fill) {
+			for (const auto &run : runs) {
+				if (run.second <= lo || run.first >= hi) {
+					out.push_back(run);
+					continue;
 				}
-				const size_t k = size_t(6) * S * S + size_t(f) * T * T + size_t(tj) * T + ti;
-				if (m != get16(k)) {
-					set16(k, m);
+				if (lo - run.first >= SKIN) {
+					out.push_back({ run.first, lo });
 				}
+				if (run.second - hi >= SKIN) {
+					out.push_back({ hi, run.second });
+				}
+			}
+		} else {
+			std::pair<float, float> add{ lo, hi };
+			for (const auto &run : runs) {
+				if (run.second < add.first || run.first > add.second) {
+					out.push_back(run);
+				} else {
+					add.first = std::min(add.first, run.first);
+					add.second = std::max(add.second, run.second);
+				}
+			}
+			out.insert(std::lower_bound(out.begin(), out.end(), add), add);
+		}
+		runs = std::move(out);
+	}
+	const float top = runs.empty() ? -1.0e6f : runs.back().second;
+	const int16_t y = int16_t(std::clamp<long>(std::lround(top), -H_MAX, H_MAX));
+	if (y == get16(k)) {
+		return false;
+	}
+	set16(k, y);
+	if (int32_t(y) > max_y_) {
+		max_y_ = y;
+	}
+	tiles.lo[0] = std::min(tiles.lo[0], i / 16);
+	tiles.hi[0] = std::max(tiles.hi[0], i / 16);
+	tiles.lo[1] = std::min(tiles.lo[1], j / 16);
+	tiles.hi[1] = std::max(tiles.hi[1], j / 16);
+	return true;
+}
+
+void VoxelPlanet::refresh_tiles(int f, const TileBox &tiles) {
+	const int S = map_size_, T = S / 16;
+	for (int tj = tiles.lo[1]; tj <= tiles.hi[1]; ++tj) {
+		for (int ti = tiles.lo[0]; ti <= tiles.hi[0]; ++ti) {
+			int16_t m = INT16_MIN;
+			for (int j = tj * 16; j < tj * 16 + 16; ++j) {
+				for (int i = ti * 16; i < ti * 16 + 16; ++i) {
+					m = std::max(m, get16(size_t(f) * S * S + size_t(j) * S + i));
+				}
+			}
+			const size_t k = size_t(6) * S * S + size_t(f) * T * T + size_t(tj) * T + ti;
+			if (m != get16(k)) {
+				set16(k, m);
 			}
 		}
 	}
+}
+
+int VoxelPlanet::edit_piece(const vox::EditOp &op, const float chart[4]) {
+	if (map_size_ <= 0 || !op.is_piece() || !op.delta || op.mode == vox::EditMode::Paint) {
+		return 0;
+	}
+	const int S = map_size_;
+	const vox::PlanetFace F = vox::planet_chart(chart);
+	std::lock_guard<std::mutex> lock(map_mutex_);
+	bool any = false;
+	int changed = 0;
+	std::vector<std::pair<float, float>> stretches;
+	for (int f = 0; f < 6; ++f) {
+		// Its footprint on this face, a texel of room round it.
+		int lo[2] = { S, S }, hi[2] = { -1, -1 };
+		for (int n = 0; n < 9; ++n) {
+			const double g[3] = { op.a[0] + (op.b[0] - op.a[0]) * (n % 3) * 0.5, double(op.b[1]), op.a[2] + (op.b[2] - op.a[2]) * (n / 3) * 0.5 };
+			double w[3], q[3];
+			vox::planet_to_world(F, g, w);
+			if (!vox::planet_to_grid(f, w, q)) {
+				continue;
+			}
+			for (int k = 0; k < 2; ++k) {
+				const int t = int(std::floor((q[2 * k] / vox::PLANET_FACE_HALF * 0.5 + 0.5) * S));
+				lo[k] = std::min(lo[k], t - 1);
+				hi[k] = std::max(hi[k], t + 1);
+			}
+		}
+		TileBox tiles;
+		for (int j = std::max(0, lo[1]); j <= std::min(S - 1, hi[1]); ++j) {
+			for (int i = std::max(0, lo[0]); i <= std::min(S - 1, hi[0]); ++i) {
+				double d[3], g[3];
+				vox::planet_dir(f, ((i + 0.5) / S * 2.0 - 1.0) * vox::PLANET_FACE_HALF, ((j + 0.5) / S * 2.0 - 1.0) * vox::PLANET_FACE_HALF, d);
+				if (!vox::planet_to_grid(F, d, g)) {
+					continue;
+				}
+				const int32_t x = int32_t(std::floor(g[0])), z = int32_t(std::floor(g[2]));
+				if (x < op.a[0] || x >= op.b[0] || z < op.a[2] || z >= op.b[2]) {
+					continue;
+				}
+				// Its voxels in the column under the texel's middle.
+				stretches.clear();
+				vox::Value v;
+				for (int32_t y = op.a[1]; y < op.b[1]; ++y) {
+					if (!op.delta->lookup(x, y, z, v)) {
+						continue;
+					}
+					if (stretches.empty() || stretches.back().second != float(y)) {
+						stretches.push_back({ float(y), float(y) });
+					}
+					stretches.back().second = float(y + 1);
+				}
+				if (stretches.empty()) {
+					continue;
+				}
+				if (!any) {
+					any = true;
+					version_++;
+				}
+				changed += edit_texel(f, i, j, d, stretches, op.mode == vox::EditMode::Fill, tiles) ? 1 : 0;
+			}
+		}
+		refresh_tiles(f, tiles);
+	}
 	return changed;
+}
+
+int VoxelPlanet::edit_pieces(const Ref<VoxelMaskEdits> &e) {
+	int n = 0;
+	if (e.is_valid()) {
+		for (const vox::EditOp &op : e->ops) {
+			n += edit_piece(op, e->chart);
+		}
+	}
+	return n;
 }
 
 void VoxelPlanet::take_map(uint64_t &version, bool &full, std::vector<MapUpload> &out) const {

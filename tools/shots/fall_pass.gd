@@ -20,6 +20,7 @@ const REST_TIMEOUT_S := 20.0
 var scene: RingScene
 var _checks := 0
 var _failed := 0
+var _wait_for_room := false
 
 
 func _ready() -> void:
@@ -85,15 +86,24 @@ func _run() -> void:
 	for i in 30:
 		await _frame()
 	_shot("tower")
+	# First with no room for it on the GPU: it waits in the world, and the picture does not change.
+	scene.renderer.set_object_pool_room(0)
+	_wait_for_room = true
 	# Its grid goes to the GPU 20 kB a frame: the top stays in the world, solid and seen, until all of it is there.
 	scene.renderer.set_object_bytes_per_frame(20000)
 	var seen_at := Vector2i(scene.camera.get_viewport().get_camera_3d().unproject_position(t + Vector3(0, 6.5, 0)) * float(get_viewport().get_texture().get_width()) / get_viewport().get_visible_rect().size.x)
 	w.edit_box(t + Vector3(-1.0, 3.0, -1.0), t + Vector3(1.0, 3.5, 1.0), 0, 0)
 	var gone := 0
+	var waited := 0  # frames
 	var offered := 0
 	var looked := 0
 	while looked < 400 and scene.physics.get_bodies().is_empty():
 		await _frame()
+		if _wait_for_room:
+			waited += 1 if int(w.get_island_stats().refused_pool_waiting) == 1 else 0
+			if waited >= 60:
+				scene.renderer.set_object_pool_room(1 << 30)
+				_wait_for_room = false
 		looked += 1
 		offered += 1 if scene.physics.get_offered_count() > 0 else 0
 		gone += 0 if _red(get_viewport().get_texture().get_image().get_pixelv(seen_at)) else 1
@@ -102,6 +112,7 @@ func _run() -> void:
 		gone += 0 if _red(get_viewport().get_texture().get_image().get_pixelv(seen_at)) else 1
 	_check("the top is in the picture in every frame, while its grid is sent and as it comes loose", gone == 0 and offered >= 3,
 			"%d frames to come loose, %d of them waiting for the GPU; not seen in %d" % [looked, offered, gone])
+	_check("with no room in the GPU's pool it waited, and fell when there was some", waited >= 60 and not scene.physics.get_bodies().is_empty(), "%d frames without room" % waited)
 	scene.renderer.set_object_bytes_per_frame(4 << 20)
 	var start := Vector3.INF
 	var drawn_max := 0

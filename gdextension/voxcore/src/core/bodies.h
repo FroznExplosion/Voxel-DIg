@@ -76,6 +76,8 @@ public:
 	// Every body, out of this set (its Jolt bodies removed).
 	void take_all(std::vector<Carried> &out);
 	void add(Carried &&c);
+	// The same, left as they are (a save).
+	void copy_all(std::vector<Carried> &out) const;
 	// Every body voxelized where it is now, as Fill ops, and out of this set.
 	void write_all(std::vector<EditOp> &ops);
 	// One body so, out of any set.
@@ -220,6 +222,7 @@ private:
 	void walker_drop();
 	bool touches_walker(const Entry &e) const;
 
+	Carried carried(const Entry &e) const;
 	void add_entry(Entry &&e);  // its id, bounds and shape (on a worker)
 	void remove(Entry &e);
 	void publish();

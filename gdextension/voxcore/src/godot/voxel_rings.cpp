@@ -59,6 +59,7 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("take_detached"), &VoxelRings::take_detached);
 	ClassDB::bind_method(D_METHOD("get_island_stats"), &VoxelRings::get_island_stats);
 	ClassDB::bind_method(D_METHOD("set_log_room", "uints"), &VoxelRings::set_log_room);
+	ClassDB::bind_method(D_METHOD("set_pool_room", "uints"), &VoxelRings::set_pool_room);
 	ClassDB::bind_method(D_METHOD("debug_count_solid", "lo", "hi"), &VoxelRings::debug_count_solid);
 	ClassDB::bind_static_method("VoxelRings", D_METHOD("make_value", "color", "material"), &VoxelRings::make_value);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);

@@ -5,6 +5,7 @@
 #include "core/bodies.h"
 #include "core/far_terrain.h"
 #include "core/physics_world.h"
+#include "core/planet_save.h"
 #include "godot/voxel_rings.h"
 #include "godot/voxel_water.h"
 
@@ -74,6 +75,11 @@ public:
 	// write_bodies: every body into the voxels where it is (before a jump). Return how many.
 	int take_bodies_from(const Ref<VoxelPhysics> &old);
 	int write_bodies();
+	// C++ (VoxelPlanetSave): the bodies as they are, left falling; specks still waiting for the ground under
+	// them as edits, where they were cut. And a save's bodies, falling on here (the
+	// scene starts on the grid they were on).
+	void copy_bodies(std::vector<vox::SavedBody> &out, std::vector<vox::PlanetEdit> &specks) const;
+	int add_saved(const std::vector<vox::SavedBody> &saved);
 	// PROBES: the solid voxels of [lo, hi) as a piece, turned by `degrees` about `axis` at its corner: what taking it
 	// out of the world and writing it back cost (uints of the log's room, ms here), and how many voxels are written.
 	// The world is not changed.
@@ -99,6 +105,9 @@ public:
 		std::lock_guard<std::mutex> lock(offered_mutex_);
 		out = offered_;
 	}
+	// For probes without a renderer: as if there were one, and all the grids it is offered were in this state
+	// (BodyGrid::Gpu: 0 not sent, 1 no room, 2 drawable). -1: no renderer.
+	void debug_fake_gpu(int state) { fake_gpu_ = std::min(state, 2); }
 	int get_offered_count() const {
 		std::lock_guard<std::mutex> lock(offered_mutex_);
 		return int(offered_.size());
@@ -139,6 +148,7 @@ private:
 	std::vector<std::shared_ptr<const vox::BodyGrid>> offered_;
 	std::vector<vox::ObjectView> shown_;  // debug_show_piece (under offered_mutex_)
 	std::atomic<bool> drawn_{ false };
+	int fake_gpu_ = -1;
 	void take_offered();
 	// Specks waiting for the sectors under them (B7), with frames waited.
 	std::vector<std::pair<vox::RingSet::Detached, int>> specks_;

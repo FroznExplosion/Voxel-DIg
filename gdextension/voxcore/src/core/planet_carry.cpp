@@ -227,13 +227,14 @@ WaterCarry water_lift(const WaterSim &sim, const float chart[4]) {
 		w.chart[k] = chart[k];
 	}
 	w.column_vox = sim.column_vox();
-	sim.for_each_column([&](int32_t cx, int32_t cz, const WaterSpan *s, int n) {
+	sim.for_each_column_frac([&](int32_t cx, int32_t cz, const WaterSpan *s, const uint8_t *frac, int n) {
 		WaterCarry::Column c{};
 		c.cx = cx;
 		c.cz = cz;
 		c.n = n;
 		for (int k = 0; k < n; ++k) {
 			c.s[k] = s[k];
+			c.frac[k] = frac[k];
 		}
 		w.cols.push_back(c);
 	});
@@ -264,7 +265,7 @@ int64_t water_lay(WaterCarry &carry, const float to_q[4], double reach_vox, Wate
 		const double ratio = same ? 1.0 : planet_column_area(from, a, b, C) / planet_column_area(to, a2, b2, C);
 		for (int k = 0; k < c.n; ++k) {
 			if (c.s[k].kind == WATER_FINITE) {
-				want += double(c.s[k].depth) * ratio;
+				want += (double(c.s[k].depth) + double(c.frac[k]) / 256.0) * ratio;
 			} else if (c.s[k].kind == WATER_SOURCE && c.s[k].aux != WATER_AUX_SEA) {
 				laid.push_back({ nx, nz, c.s[k] });  // a spring: one column, whatever the grids
 			}

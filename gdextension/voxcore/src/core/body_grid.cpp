@@ -109,4 +109,75 @@ bool BodyGrid::tile(int32_t x, int32_t y, int32_t z, SectorOccupancy &out) const
 	return any != 0;
 }
 
+void body_grid_flat(const BodyGrid &g, std::vector<uint64_t> &bits, std::vector<Value> &values) {
+	const size_t words = size_t((g.dims[0] + 63) / 64);
+	bits.assign(words * size_t(g.dims[1]) * size_t(g.dims[2]), 0);
+	values.clear();
+	values.reserve(g.voxels);
+	size_t row = 0;
+	for (int32_t z = 0; z < g.dims[2]; ++z) {
+		for (int32_t y = 0; y < g.dims[1]; ++y, row += words) {
+			for (int32_t x = 0; x < g.dims[0];) {
+				const int32_t cx = x + g.shift[0];
+				const EditDelta::Brick b = g.brick(cx >> 4, (y + g.shift[1]) >> 4, (z + g.shift[2]) >> 4);
+				const int32_t end = std::min(x + 16 - (cx & 15), g.dims[0]);
+				for (; b.rec && x < end; ++x) {
+					Value v = 0;
+					if (b.get(uint32_t(dense_index((x + g.shift[0]) & 15, (y + g.shift[1]) & 15, (z + g.shift[2]) & 15)), v)) {
+						bits[row + size_t(x >> 6)] |= uint64_t(1) << (x & 63);
+						values.push_back(v);
+					}
+				}
+				x = end;
+			}
+		}
+	}
+}
+
+std::shared_ptr<const BodyGrid> body_grid_from_flat(const int32_t dims[3], std::vector<uint64_t> &&bits, const std::vector<Value> &values) {
+	const size_t words = size_t((dims[0] + 63) / 64), rows = size_t(dims[1]) * size_t(dims[2]);
+	if (bits.size() != rows * words) {
+		return nullptr;
+	}
+	Island is;
+	for (int k = 0; k < 3; ++k) {
+		is.hi[k] = dims[k];
+	}
+	is.words_per_row = uint32_t(words);
+	is.bits = std::move(bits);
+	std::vector<uint32_t> before(rows);  // set bits in the rows before
+	uint32_t n = 0;
+	for (size_t r = 0; r < rows; ++r) {
+		before[r] = n;
+		for (size_t k = 0; k < words; ++k) {
+			n += uint32_t(std::popcount(is.bits[r * words + k]));
+		}
+		if ((dims[0] & 63) && (is.bits[r * words + words - 1] >> (dims[0] & 63))) {
+			return nullptr;  // past its side
+		}
+	}
+	if (n == 0 || n != values.size()) {
+		return nullptr;
+	}
+	is.voxels = n;
+	return make_body_grid(is, [&](int32_t bx, int32_t by, int32_t bz, Value *dense) {
+		for (int32_t z = bz * 16; z < std::min(bz * 16 + 16, dims[2]); ++z) {
+			for (int32_t y = by * 16; y < std::min(by * 16 + 16, dims[1]); ++y) {
+				const size_t r = size_t(z) * size_t(dims[1]) + size_t(y);
+				const uint64_t *row = is.bits.data() + r * words;
+				uint32_t at = before[r];
+				for (int32_t k = 0; k < (bx * 16) >> 6; ++k) {
+					at += uint32_t(std::popcount(row[k]));
+				}
+				const uint64_t w = row[(bx * 16) >> 6];
+				const int first = (bx * 16) & 63;
+				at += uint32_t(std::popcount(w & ((uint64_t(1) << first) - 1)));
+				for (uint32_t m = uint32_t((w >> first) & 0xFFFFu); m; m &= m - 1) {
+					dense[dense_index(std::countr_zero(m), y & 15, z & 15)] = values[at++];
+				}
+			}
+		}
+	});
+}
+
 } // namespace vox

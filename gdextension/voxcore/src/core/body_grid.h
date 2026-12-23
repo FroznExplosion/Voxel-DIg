@@ -54,4 +54,10 @@ using BrickValues = std::function<void(int32_t bx, int32_t by, int32_t bz, Value
 // The piece's grid, its voxels' values from `values`. `carve` (optional): the op that takes it out of the world.
 std::shared_ptr<const BodyGrid> make_body_grid(const Island &is, const BrickValues &values, EditOp *carve = nullptr);
 
+// As saves hold it (core/planet_save): a bit per voxel of dims, row (y, z) at (z * dims.y + y) * words of 64 bits,
+// and the set voxels' values in the order of their bits (z, then y, then x).
+void body_grid_flat(const BodyGrid &g, std::vector<uint64_t> &bits, std::vector<Value> &values);
+// Back from that; null when the three do not belong together.
+std::shared_ptr<const BodyGrid> body_grid_from_flat(const int32_t dims[3], std::vector<uint64_t> &&bits, const std::vector<Value> &values);
+
 } // namespace vox

@@ -3,6 +3,95 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Loose pieces are bricks, and never missing from the picture (big pieces, step 3)
+
+Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as they were: nothing bigger falls yet.
+
+- A piece's voxels are stored by 16^3 brick (`core/body_grid.h`), the same for physics and the GPU: a brick of one value is one
+  record, others are bits and 4-bit palette indices. The objects pass crosses empty bricks in one step
+  (`shaders/object_grid.glslinc`). MB in its 16.8 MB pool, before (the handoff's count) and now:
+
+  | Piece | Before | Now |
+  |---|---|---|
+  | 3 x 5 x 3 m | 1.4 | 0.14 |
+  | 5 m cube | 4.0 | 0.43 |
+  | 8 m cube | 17.2 | 0.84 |
+  | 10 m cube | 34.2 | 1.57 |
+  | 6 x 30 x 6 m | 34.6 | 0.98 |
+  | 6 x 45 x 6 m | 51.9 | 1.29 |
+
+- **A piece is cut out of the world only once its grid is on the GPU**, sent at most 4 MB a frame. If the world changes under
+  it meanwhile it is looked at again. With the pool full it waits in the world and falls by itself once there is room; one
+  bigger than the pool hangs; F1 says both. A renderer that never answers holds it for 120 updates, no longer. On the planet
+  the renderer of the next area is sent the pieces before the switch.
+- Drawn, a 3 m and a 10 m block of ground as loose pieces look exactly as they did in the world: 0.00% of the pixels differ in
+  normals, depth and albedo (new `--fall --pieces`).
+- Objects pass, RTX 3070 Ti, uncapped, one piece: median 0.017-0.034 ms for all sizes to 6 x 45 x 6 m, filling the view or at
+  three times the distance. No frame over 3.4 ms. A headless probe of another project was running.
+- Planet saves are unchanged on disk: a falling piece is written in the old form and read back into bricks.
+- `big_piece_probe` 63 (new part `drawn`: held, dug at while held, pool full, too big for it, no answer, leaving the world; and
+  each piece saved and read back), `--fall` 7 (the tower's top is in every frame while it waits and as it comes loose), `--fall
+  --pieces` 2, `--planet-shots` parts fall 5, bodies 6, save 3 and load 8, cross 2, map 3, keep 3. Every other probe passes;
+  `edit_probe` 3 (6.7 ms, limit 6) and `water_bench_probe` 3 (128 ms, limit 100) failed with four probes at once and passed alone.
+- Known: a piece still waiting for room in the pool when the planet is saved is saved as ground, and hangs after loading
+  until it is dug at.
+
+## 2026-12-22: Sun shadows, step 2: the flat world's terrain casts and receives
+
+Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). Setting `sun_shadows`: Off or Hard (the default), in the
+options menu of the flat world. The planet has no shadows yet (step 3).
+
+- From each pixel with a sun part `voxel_shadow.glsl` walks the rings towards the sun, from the empty cell in front of
+  the face at the hit's own ring level. No shadow map, bias or distance limit. The walk is the march's own text
+  (`rings_walk.glslinc`). Debug view "Shadow": white sun, red shadow, blue facing away, grey a loose piece.
+- New `--shadow` pass (`tools/shots/shadow_pass.gd`). At 45 and 16 degrees: 5027 of 5028 ring 0 points as the exact
+  CPU ray says; a tower's shadow where geometry says (13326 of 13326 points); a pit dark in the first frame that shows
+  it; sunlit pixels as with Off (0 of 900971 apart). While the rings move 32 of 2592 looks at known points changed
+  (1.2%; a point is met again within 12 mm, so shadow edges are the likely cause, not confirmed). `--fall` 5/5, planet
+  `--sun` 6/6.
+- GPU time, uncapped, RTX 3070 Ti, **provisional: the brickcity editor was open** (to be repeated with it closed).
+  The pass over `--fly` (two runs): mean 0.27-0.29 ms, p99 0.42-0.64, max 1.05-1.29 (gate: mean 0.35). Standing:
+  0.13-0.40 ms, a steep slope with the sun at 16 degrees 0.51. The GPU frame 1.42 ms with Hard, 1.10 with Off; no
+  frame of either over 17.5 ms (worst 10.2). March: the same with Off and Hard.
+- Limits: loose pieces neither cast nor receive (step 3); Godot meshes neither; water glints, foam and caustics keep the
+  full sun; under an overhang it is as bright as in open shade (no ambient occlusion yet).
+
+## 2026-12-22: Water touches the voxels in steep dug pits too
+
+From the user's screenshot and save: the first version (below) left slots in steep walls dry and blue panes in the
+water. The filled voxels have their own word a column now and run down to the ground or to the water under
+them; other water under the sea's surface has no sides drawn; shallow sea over dark soil has some colour.
+On that save 605 dry voxels in sight became 76 (67 of them the ocean's own edge). `water_probe` 108, planet
+water 8, flat water 24, flood 8 (4.10 ms worst frame). Also gone: two warnings from `planet_saver.gd`.
+WaterPlan section 23b.
+
+## 2026-12-22: Water touches the voxels
+- Water is drawn into every open voxel it touches along a bank and down to a rough floor: no more dry gaps
+  up to 15 cm wide beside its 20 cm columns, on the planet and in the flat world. The flow is unchanged.
+- No white surf squares along a channel dug in from the sea.
+- `--flood` 8/8 on a quiet machine, before and after: the earlier 7/8 runs were other programs' load.
+Details: [WaterPlan.md](WaterPlan.md) section 23.
+
+## 2026-12-22: Loose pieces on the planet's far map
+
+[PlanetPlan.md](PlanetPlan.md) section 21. A piece cut loose leaves the far map, one set down is on it (before, a tower that
+had been felled still stood there from afar); in loaded saves too. `planet_map_probe` 7/7, `--planet-shots --part=fall` 5/5.
+0.1 ms a piece. The map looks at one column every ~3 m: most small pieces fall between.
+
+## 2026-12-22: The planet is saved
+
+Details: [PlanetPlan.md](PlanetPlan.md) section 20.
+
+- By itself (20 s after a change at the soonest, F8, and at the end), and loaded at the start: edits, water, pieces still
+  falling, the player. The save before is kept; a damaged one falls back to it. Shift + F9 twice: a new planet.
+- New `planet_save_probe` 8/8; `--planet-shots --part=save` 3/3 then `--part=load` 8/8, and 3/3, 6/6 when killed after a save.
+- Fixed, the flat world too: after a jump, water and pieces waited for the ground of a fresh dig until the whole
+  simulation region was built (9,151 ms, now 16-23: `sim_probe` 12). Poured water stood as a tower meanwhile.
+- Fixed: a switch of area lost ~3% of a small pond. The renderer leaked a shader and a pipeline.
+- Still busy-machine checks, in main as here: `edit_probe` 3 (one of two runs in each), `sim_probe` 10 (6.0-8.0 ms side by
+  side in both, limit 6). `water_ring_probe` 2 failed once (its pour fell into a running tick), then passed 3 of 3.
+- Other programs were running: the times are for scale.
+
 ## 2026-12-22: Sun shadows, step 1: the sun's part apart
 
 Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). No shadows yet, and nothing looks different.

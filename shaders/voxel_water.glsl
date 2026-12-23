@@ -26,11 +26,12 @@
 //   far: wet tiles the table does not draw, out to 410 m, as 8 x 8 cells of 40 cm (a span each: the
 //         lowest bottom to the highest top of the columns over it), in a 256 x 256 tile table
 //         {key, slot + 1}, with their box; walked like the columns after them (flag bit 3).
-//   cols: n * n * 3 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
+//   cols: n * n * 4 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
 //         each bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none. Then at n * n * 2 + lz * n + lx
 //         the column's motion word: bits 0-3 water falls in over its +x, -x, +z, -z edge, 4-11 the fall's
 //         height over the landing span's top (voxels), 12-13 the sheet's thickness - 1 (quarters of a
 //         column), 14 the landing span, 16-19 foam, 20-25 / 26-31 surface velocity x / z (signed, 0.25 m/s).
+//         Then at n * n * 3 + lz * n + lx its bank word (gpu_layout.h): voxels beside water drawn wet.
 //
 // Waterfalls and foam (WaterPlan section 11): where water pours over a drop into a column, a sheet is
 // drawn against that edge from the landing water up to the top of the water pouring in, streaked and
@@ -114,21 +115,49 @@ float span_hit(vec3 o, vec3 inv_d, ivec2 col, int C, uint s, out int axis, out f
 	return box_hit(o, inv_d, lo, hi, axis, t_exit);
 }
 
-// Column `col`'s spans and motion word in the pool; false where no water is drawn.
+// Column `col`'s spans and motion word in the pool; false where no water is drawn. g_bank: its bank word
+// (gpu_layout.h water cols; 0: none), g_tile: its tile's flags and width words.
+uint g_bank = 0u;
+uvec2 g_tile = uvec2(0u);
 bool column_at(ivec2 col, int C, out uint base, out uint motion) {
 	int n = 64 / C;
 	ivec2 tile = ivec2(floor_div(col.x, n), floor_div(col.y, n));
 	uvec4 h = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
 	base = 0u;
 	motion = 0u;
-	if (int(h.x) != tile.x || int(h.y) != tile.y || (h.z & 1u) == 0u || int(h.w) != C) {
+	g_bank = 0u;
+	if (int(h.x) != tile.x || int(h.y) != tile.y || (h.z & 1u) == 0u || int(h.w & 255u) != C) {
 		return false;
 	}
 	ivec2 l = col - tile * n;
-	uint slot = (h.z >> 8u) * uint(n * n * 3);
-	base = slot + uint(l.y * n + l.x) * 2u;
-	motion = cols[slot + uint(n * n * 2) + uint(l.y * n + l.x)];
-	return (cols[base] | cols[base + 1u]) != 0u;
+	uint slot = (h.z >> 8u) * uint(n * n * 4);
+	uint i = uint(l.y * n + l.x);
+	base = slot + i * 2u;
+	motion = cols[slot + uint(n * n * 2) + i];
+	g_bank = cols[slot + uint(n * n * 3) + i];
+	g_tile = h.zw;
+	return (cols[base] | cols[base + 1u] | g_bank) != 0u;
+}
+
+// A bank word's top and depth, and whether it is the sea's.
+int bank_top(uint b, uvec2 tile) {
+	return (int(tile.y) >> 8) + int((b >> 16u) & 1023u);
+}
+
+int bank_depth(uint b) {
+	int d = int(b >> 26u);
+	return d <= 32 ? d : 32 + (d - 32) * (d - 32);
+}
+
+bool bank_sea(uint b, uvec2 tile) {
+	return b != 0u && (tile.x & 2u) != 0u && bank_top(b, tile) == pc.sea.x;
+}
+
+// Is there bank water at voxel v of a column (0 .. C-1 each way)?
+bool bank_in(uint b, ivec2 v, int C) {
+	int cs = max(C / 4, 1);
+	ivec2 q = clamp(v, ivec2(0), ivec2(C - 1)) / cs;
+	return ((b >> uint(q.y * (C / cs) + q.x)) & 1u) != 0u;
 }
 
 float hash12(vec2 p) {
@@ -323,7 +352,7 @@ bool sim_sea(vec3 p) {
 			return true;
 		}
 	}
-	return false;
+	return bank_sea(g_bank, g_tile) && bank_in(g_bank, pc.cam.xz + ivec2(floor(p.xz)) - col * C, C);
 }
 
 // The sea's surface along the ray (camera-relative voxels) before t_max: the waves' height field,
@@ -521,6 +550,7 @@ void main() {
 	// The sea's waves (section 18): their height (metres), from the list after the splashes.
 	float sea_amp = (pc.sea.w & 2) != 0 ? uintBitsToFloat(tiles[WAVES_AT].x) : 0.0;
 	bool sea_waves_on = sea_amp > 0.0 && (pc.sea.w & 4) == 0;
+	float t_sea_in = 1e30;  // where the ray went into the sea: other water past that has no surface to see
 	bool hit = false;
 	float t_hit = 0.0;
 	float t_out = 0.0;
@@ -537,7 +567,7 @@ void main() {
 		float t_col = max(min(tm.x, tm.y), t);
 		ivec2 tile = ivec2(floor_div(col.x, n), floor_div(col.y, n));
 		uvec4 h = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
-		bool wet = int(h.x) == tile.x && int(h.y) == tile.y && (h.z & 1u) != 0u && int(h.w) == C;
+		bool wet = int(h.x) == tile.x && int(h.y) == tile.y && (h.z & 1u) != 0u && int(h.w & 255u) == C;
 		if (!wet) {
 			// Leave the whole tile.
 			vec2 tlo = vec2(tile * (n * C) - pc.cam.xz);
@@ -547,7 +577,7 @@ void main() {
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint slot = (h.z >> 8u) * uint(n * n * 3);
+		uint slot = (h.z >> 8u) * uint(n * n * 4);
 		uint base = slot + uint(l.y * n + l.x) * 2u;
 		float best = 1e30;
 		for (uint k = 0u; k < 2u; k++) {
@@ -555,18 +585,49 @@ void main() {
 			if (s == 0u) {
 				continue;
 			}
-			if (sea_waves_on && ((s >> 30u) & 3u) == 2u && (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu) == pc.sea.x) {
-				continue;  // a sea column: the sea's waves draw it (section 18)
-			}
 			int ax;
 			float te;
 			float tn = span_hit(o, inv_d, col, C, s, ax, te);
+			if (sea_waves_on && (s >> 30u) == 2u && (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu) == pc.sea.x) {
+				t_sea_in = te > 0.0 ? min(t_sea_in, tn) : t_sea_in;
+				continue;  // a sea column: the sea's waves draw it (section 18)
+			}
 			if (te > 0.0 && tn < best) {
 				best = tn;
 				axis = ax;
 				t_out = te;
 				kind = (s >> 30u) & 3u;
 				wtop = (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu);
+			}
+		}
+		// Its bank: the nearest of its cells with water.
+		uint bank = cols[slot + uint(n * n * 3) + uint(l.y * n + l.x)];
+		if (bank != 0u) {
+			bool sb = sea_waves_on && bank_sea(bank, h.zw);
+			int cs = max(C / 4, 1), e = C / cs;
+			int btop = bank_top(bank, h.zw), bdep = bank_depth(bank);
+			// Its whole column first: most rays miss it.
+			vec3 blo = vec3(ivec3(col.x * C, btop - bdep, col.y * C) - pc.cam.xyz);
+			int bax;
+			float bte;
+			float btn = box_hit(o, inv_d, blo, blo + vec3(float(C), float(bdep), float(C)), bax, bte);
+			for (int j = 0; j < e * e && bte > 0.0 && btn < best; j++) {
+				if ((bank & (1u << uint(j))) == 0u) {
+					continue;
+				}
+				vec3 lo = vec3(ivec3(col.x * C + (j % e) * cs, btop - bdep, col.y * C + (j / e) * cs) - pc.cam.xyz);
+				int ax;
+				float te;
+				float tn = box_hit(o, inv_d, lo, lo + vec3(float(cs), float(bdep), float(cs)), ax, te);
+				if (te > 0.0 && sb) {
+					t_sea_in = min(t_sea_in, tn);
+				} else if (te > 0.0 && tn < best) {
+					best = tn;
+					axis = ax;
+					t_out = te;
+					kind = 1u;
+					wtop = btop;
+				}
 			}
 		}
 		// Water falling in over the column's edges: a sheet against each, from the landing span's top
@@ -604,6 +665,9 @@ void main() {
 				}
 			}
 		}
+		if (t_sea_in < 1e29 && t_sea_in <= best) {
+			break;
+		}
 		if (best < 1e29 && best < t_end) {
 			hit = true;
 			t_hit = max(best, 0.0);
@@ -625,14 +689,14 @@ void main() {
 		t_ground = t_terrain + (L >= 3 ? 2.0 * float(1 << L) : 0.0);
 	}
 	if ((pc.sea.w & 8) != 0) {
-		float t_lim = min(hit ? t_hit : t_ground, float((FAR_EDGE / 2 - 1) * 64));
+		float t_lim = min(hit ? t_hit : min(t_ground, t_sea_in), float((FAR_EDGE / 2 - 1) * 64));
 		if (far_walk(0u, uint(FAR_BOX), uint(FAR_POOL), FAR_CELL, FAR_CELLS, FAR_EDGE, o, rd, inv_d, t_lim, t_hit, axis, t_out, kind, wtop)) {
 			hit = true;
 			t_end = max(t_terrain, t_hit + 20.0);  // seen through to the ground behind it (a metre at least)
 		}
 	}
 	if ((pc.sea.w & 32) != 0) {
-		float t_lim = min(hit ? t_hit : t_ground, float((DIST_EDGE / 2 - 1) * DIST_TILES * 64));
+		float t_lim = min(hit ? t_hit : min(t_ground, t_sea_in), float((DIST_EDGE / 2 - 1) * DIST_TILES * 64));
 		if (far_walk(uint(DIST_BASE), uint(DIST_BOX), uint(DIST_POOL), 64, DIST_TILES, DIST_EDGE, o, rd, inv_d, t_lim, t_hit, axis, t_out, kind, wtop)) {
 			hit = true;
 			t_end = max(t_terrain, t_hit + 20.0);
@@ -654,7 +718,32 @@ void main() {
 				// under the crests' height: where the sand is higher the march's depth hides the water).
 				bool here = sea_here(sp, sea_bed);
 				bool swash = !here && sea_bed < pc.sea.x + int(ceil(sea_amp / vs));
-				if (here || swash || sim_sea(sp)) {
+				if (swash && t_terrain < 1e29) {
+					// Where the ground seen there was dug away no beach is left: no surf, and only a ledge
+					// as high as the sea is washed over, not a hole.
+					vec3 gp = o + rd * t_terrain;
+					int gh = 0;
+					sea_here(gp, gh);
+					if (gp.y + float(pc.cam.y) < float(gh) - 2.5) {
+						swash = gp.y + float(pc.cam.y) > float(pc.sea.x) - 0.5;
+						sea_bed = pc.sea.x - 100;
+					}
+				}
+				bool sim = sim_sea(sp);
+				if (!sim && !here && !swash && ts < 1200.0) {
+					// A ledge as high as the sea beside a dug channel: the channel's waves wash over it.
+					float over = o.y + rd.y * t_terrain + float(pc.cam.y - pc.sea.x);
+					float cw = float(pc.cam.w);
+					if (over > -0.5 && over < sea_amp / vs && (sim_sea(sp + vec3(cw, 0.0, 0.0)) || sim_sea(sp - vec3(cw, 0.0, 0.0)) ||
+							sim_sea(sp + vec3(0.0, 0.0, cw)) || sim_sea(sp - vec3(0.0, 0.0, cw)))) {
+						swash = true;
+						sea_bed = pc.sea.x - 100;
+					}
+				}
+				if (sim && !here) {
+					sea_bed = pc.sea.x - 100;  // dug out of the land: no surf
+				}
+				if (here || swash || sim) {
 					t_surf = ts;
 					hit = true;
 					t_hit = ts;

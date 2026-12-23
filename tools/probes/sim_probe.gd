@@ -146,3 +146,30 @@ func _run() -> void:
 	# The region's own part (the rest is the rings', all on the CPU in this probe: not B6's).
 	check("a jump does not stall the main thread (region's update under 6 ms)", worst_sim < 6.0 and bool(rings.get_sim_stats().ready), "%.2f ms" % worst_sim)
 	_check_region("after the jump", 300)
+
+	# A dig at the player's feet while the region is still being built after a jump: its ground is worked out
+	# before the rest (water and pieces there wait for it; they once waited for the whole region).
+	cam = cam + Vector3(500.0, 0.0, 300.0)
+	cam.y = rings.terrain_height(cam.x, cam.z) + 2.0
+	var at := Vector3(cam.x, cam.y - 2.0, cam.z)
+	var sec := Vector3i(floori(at.x / (vs * 64)), floori(at.y / (vs * 64)), floori(at.z / (vs * 64)))
+	var dug := 0
+	var shown := -1
+	var all := -1
+	var tk := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - tk < 180000 and (shown < 0 or all < 0):
+		rings.update(cam, 2.0, 2 << 20)
+		await process_frame
+		var held := rings.debug_sim_mismatch(sec) >= 0
+		if dug == 0:
+			# (Once the columns are all with the workers.)
+			if held and Time.get_ticks_msec() - tk > 700:
+				rings.edit_sphere(at, 1.0, 0, 0)
+				rings.update(cam, 2.0, 2 << 20)
+				dug = Time.get_ticks_msec()
+		elif shown < 0 and held:
+			shown = Time.get_ticks_msec() - dug
+		if dug > 0 and all < 0 and bool(rings.get_sim_stats().ready):
+			all = Time.get_ticks_msec() - dug
+	check("a dig while the region is being built is not kept waiting for the rest of it", shown >= 0 and shown < 300 and shown * 3 < all,
+			"its ground back after %d ms, the whole region after %d" % [shown, all])

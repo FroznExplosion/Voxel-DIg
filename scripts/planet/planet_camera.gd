@@ -39,6 +39,22 @@ func look_from(pos: Vector3, target: Vector3) -> void:
 	_apply()
 
 
+## A view kept (PlanetSaver) and put back.
+func get_heading() -> Vector3:
+	return _heading
+
+
+func get_pitch() -> float:
+	return _pitch
+
+
+func set_view(pos: Vector3, heading: Vector3, pitch: float) -> void:
+	global_position = pos
+	_heading = heading
+	_pitch = pitch
+	_apply()
+
+
 func is_captured() -> bool:
 	return _captured
 

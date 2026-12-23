@@ -240,24 +240,34 @@ void BodySet::add(Carried &&c) {
 	add_entry(std::move(e));
 }
 
-void BodySet::take_all(std::vector<Carried> &out) {
-	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
-	for (Entry &e : entries_) {
-		Carried c;
-		c.grid = e.grid;
-		c.pose = e.pose;
-		c.density = e.density;
-		std::copy(e.vel, e.vel + 3, c.vel);
-		std::copy(e.spin, e.spin + 3, c.spin);
-		if (e.state == Entry::LIVE) {
-			const JPH::Vec3 v = bi.GetLinearVelocity(JPH::BodyID(e.body)), w = bi.GetAngularVelocity(JPH::BodyID(e.body));
-			for (int k = 0; k < 3; ++k) {
-				c.vel[k] = v[k];
-				c.spin[k] = w[k];
-			}
+BodySet::Carried BodySet::carried(const Entry &e) const {
+	Carried c;
+	c.grid = e.grid;
+	c.pose = e.pose;
+	c.density = e.density;
+	std::copy(e.vel, e.vel + 3, c.vel);
+	std::copy(e.spin, e.spin + 3, c.spin);
+	if (e.state == Entry::LIVE) {
+		const JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+		const JPH::Vec3 v = bi.GetLinearVelocity(JPH::BodyID(e.body)), w = bi.GetAngularVelocity(JPH::BodyID(e.body));
+		for (int k = 0; k < 3; ++k) {
+			c.vel[k] = v[k];
+			c.spin[k] = w[k];
 		}
+	}
+	return c;
+}
+
+void BodySet::copy_all(std::vector<Carried> &out) const {
+	for (const Entry &e : entries_) {
+		out.push_back(carried(e));
+	}
+}
+
+void BodySet::take_all(std::vector<Carried> &out) {
+	for (Entry &e : entries_) {
+		out.push_back(carried(e));
 		remove(e);
-		out.push_back(std::move(c));
 	}
 	entries_.clear();
 	waiting_shapes_.clear();

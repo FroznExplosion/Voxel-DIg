@@ -12,21 +12,28 @@ int pw_floor_div(int a, int b) {
 	return a >= 0 ? a / b : -((-a + b - 1) / b);
 }
 
-// Column `col`'s spans and motion word in the pool; false where no water is drawn.
+// Column `col`'s spans and motion word in the pool; false where no water is drawn. pw_bank: its bank word
+// (gpu_layout.h water cols; 0: none), pw_tile: its tile's flags and width words.
+uint pw_bank = 0u;
+uvec2 pw_tile = uvec2(0u);
 bool pw_column(ivec2 col, int C, out uint base, out uint motion) {
 	int n = 64 / C;
 	ivec2 tile = ivec2(pw_floor_div(col.x, n), pw_floor_div(col.y, n));
 	uvec4 h = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
 	base = 0u;
 	motion = 0u;
-	if (int(h.x) != tile.x || int(h.y) != tile.y || (h.z & 1u) == 0u || int(h.w) != C) {
+	pw_bank = 0u;
+	if (int(h.x) != tile.x || int(h.y) != tile.y || (h.z & 1u) == 0u || int(h.w & 255u) != C) {
 		return false;
 	}
 	ivec2 l = col - tile * n;
-	uint slot = (h.z >> 8u) * uint(n * n * 3);
-	base = slot + uint(l.y * n + l.x) * 2u;
-	motion = cols[slot + uint(n * n * 2) + uint(l.y * n + l.x)];
-	return (cols[base] | cols[base + 1u]) != 0u;
+	uint slot = (h.z >> 8u) * uint(n * n * 4);
+	uint i = uint(l.y * n + l.x);
+	base = slot + i * 2u;
+	motion = cols[slot + uint(n * n * 2) + i];
+	pw_bank = cols[slot + uint(n * n * 3) + i];
+	pw_tile = h.zw;
+	return (cols[base] | cols[base + 1u] | pw_bank) != 0u;
 }
 
 int pw_bottom(uint s) {
@@ -35,6 +42,27 @@ int pw_bottom(uint s) {
 
 int pw_top(uint s) {
 	return pw_bottom(s) + int((s >> 20u) & 0x3FFu);
+}
+
+// A bank word's top and bottom, and whether it is the sea's (its top at the sea's level `sea`).
+int pw_bank_top(uint b, uvec2 tile) {
+	return (int(tile.y) >> 8) + int((b >> 16u) & 1023u);
+}
+
+int pw_bank_bottom(uint b, uvec2 tile) {
+	int d = int(b >> 26u);
+	return pw_bank_top(b, tile) - (d <= 32 ? d : 32 + (d - 32) * (d - 32));
+}
+
+bool pw_bank_sea(uint b, uvec2 tile, int sea) {
+	return b != 0u && (tile.x & 2u) != 0u && pw_bank_top(b, tile) == sea;
+}
+
+// Is there bank water at voxel v of a column (0 .. C-1 each way)?
+bool pw_bank_in(uint b, ivec2 v, int C) {
+	int cs = max(C / 4, 1);
+	ivec2 q = clamp(v, ivec2(0), ivec2(C - 1)) / cs;
+	return ((b >> uint(q.y * (C / cs) + q.x)) & 1u) != 0u;
 }
 
 float pw_hash(vec3 p) {
