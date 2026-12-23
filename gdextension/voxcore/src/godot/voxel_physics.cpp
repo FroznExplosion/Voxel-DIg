@@ -7,6 +7,7 @@
 
 #include <godot_cpp/core/class_db.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 
@@ -41,6 +42,9 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("step_bodies", "delta"), &VoxelPhysics::step_bodies);
 	ClassDB::bind_method(D_METHOD("set_max_bodies", "n"), &VoxelPhysics::set_max_bodies);
 	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
+	ClassDB::bind_method(D_METHOD("set_breaking", "on"), &VoxelPhysics::set_breaking);
+	ClassDB::bind_method(D_METHOD("get_breaking"), &VoxelPhysics::get_breaking);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "breaking"), "set_breaking", "get_breaking");
 	ClassDB::bind_method(D_METHOD("take_bodies_from", "old"), &VoxelPhysics::take_bodies_from);
 	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
 	ClassDB::bind_method(D_METHOD("debug_show_piece", "lo", "hi", "offset", "axis", "degrees"), &VoxelPhysics::debug_show_piece);
@@ -96,6 +100,7 @@ void VoxelPhysics::create(const Ref<VoxelRings> &rings) {
 	terrain_ = std::make_unique<vox::TerrainCollision>(*world_, 2);
 	player_ = std::make_unique<vox::PlayerCharacter>(*world_);
 	bodies_ = std::make_unique<vox::BodySet>(*world_, 1);
+	bodies_->set_breaking(breaking_);
 }
 
 void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
@@ -131,6 +136,12 @@ void VoxelPhysics::update(Vector3 feet, bool active, float budget_ms) {
 		rings_->ring_set()->set_drawn(drawn_.load() || fake_gpu_ >= 0);
 		std::vector<std::shared_ptr<const vox::BodyGrid>> offered;
 		rings_->ring_set()->offered_grids(offered);
+		// The fragments of what falls (core/bodies) after them, unless one of those has no room.
+		bodies_->set_drawn(drawn_.load() || fake_gpu_ >= 0);
+		if (std::any_of(offered.begin(), offered.end(), [](const auto &g) { return g->gpu.load() == vox::BodyGrid::NO_ROOM; })) {
+			bodies_->drop_prepared();
+		}
+		bodies_->prepared_grids(offered);
 		for (const auto &g : offered) {
 			if (fake_gpu_ >= 0) {
 				g->gpu = uint8_t(fake_gpu_);
@@ -199,6 +210,16 @@ bool VoxelPhysics::land_or_wait(vox::RingSet::Detached &d, int waited) {
 	specks_voxels_ += d.shape.voxels;
 	speck_ms_last_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return true;
+}
+
+void VoxelPhysics::set_breaking(bool on) {
+	breaking_ = on;
+	if (bodies_) {
+		bodies_->set_breaking(on);
+		if (!on) {
+			bodies_->drop_prepared();
+		}
+	}
 }
 
 void VoxelPhysics::set_body_density(float d) {
@@ -634,6 +655,12 @@ Dictionary VoxelPhysics::debug_break_check(Vector3i lo, Vector3i hi, Dictionary 
 		}
 		const auto read = vox::body_grid_from_bricks(f.grid->dims, f.grid->shift, std::vector<uint32_t>(f.grid->delta->gpu));
 		same = same && read && read->voxels == f.grid->voxels && std::abs(read->density - f.grid->density) < 0.01f;
+		vox::PlanetSave save, back;
+		std::vector<vox::PlanetEdit> none;
+		save.bodies.emplace_back();
+		save.bodies[0].body.grid = f.grid;
+		const std::vector<uint8_t> bytes = vox::planet_save_bytes(save, {}, {});
+		same = same && f.grid->breaks == 1 && vox::planet_save_read(bytes.data(), bytes.size(), back, none) && back.bodies.size() == 1 && back.bodies[0].body.grid->breaks == 1;
 		all += n;
 		least = std::min(least, n);
 		most = std::max(most, n);
@@ -989,6 +1016,15 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["boxes_last"] = s.boxes_last;
 	d["shape_ms_last"] = s.shape_ms_last;
 	d["hulls_total"] = int64_t(s.hulls_total);
+	d["broken_total"] = int64_t(s.broken_total);
+	d["fragments_total"] = int64_t(s.fragments_total);
+	d["broken_late"] = int64_t(s.broken_late);
+	d["unbroken_unready"] = int64_t(s.unbroken_unready);
+	d["unbroken_room"] = int64_t(s.unbroken_room);
+	d["unbroken_pool"] = int64_t(s.unbroken_pool);
+	d["preparing"] = s.preparing;
+	d["break_ms_last"] = s.break_ms_last;
+	d["swap_ms_last"] = s.swap_ms_last;
 	d["start_ms_last"] = s.start_ms_last;
 	d["step_ms_last"] = s.step_ms_last;
 	d["full_steps"] = int64_t(world_ ? world_->full_steps() : 0);
@@ -1021,6 +1057,11 @@ Array VoxelPhysics::get_bodies() const {
 		e["rotation"] = Quaternion(o.pose.rot[0], o.pose.rot[1], o.pose.rot[2], o.pose.rot[3]);
 		e["size"] = Vector3i(o.grid->dims[0], o.grid->dims[1], o.grid->dims[2]);
 		e["voxels"] = int64_t(o.grid->voxels);
+		if (o.grid->mid[0] > 0.f) {
+			const double mid[3] = { o.grid->mid[0], o.grid->mid[1], o.grid->mid[2] };
+			e["mass_middle"] = at_pose(o.pose, mid);  // a fragment's: a wedge is not at the middle of its box
+		}
+		e["breaks"] = int(o.grid->breaks);  // times it was broken off a bigger piece
 		e["gpu_uints"] = int64_t(o.grid->gpu_uints());  // what the objects pass's pool must hold of it
 		out.push_back(e);
 	}

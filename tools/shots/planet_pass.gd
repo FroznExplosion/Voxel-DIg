@@ -1376,7 +1376,7 @@ func _spring() -> void:
 
 
 ## A ball 12 m across on a stem (7 M voxels, Docs/Handoff-BigPieces.md), cut through as the next area's rings are
-## ready: it falls through the switch, whole, and is ground again there.
+## ready: it falls through the switch, whole or already broken (core/bodies BREAK_AT), and is ground again there.
 func _big() -> void:
 	var cam := scene.camera
 	var site := _site(true)
@@ -1406,6 +1406,7 @@ func _big() -> void:
 	var t0 := t
 	var switched_at := -1.0
 	var carried := 0
+	var carried_voxels := 0
 	var voxels := 0
 	var lost := 0
 	var seen := false
@@ -1417,11 +1418,12 @@ func _big() -> void:
 		var bodies: Array = scene.physics.get_bodies()
 		if not bodies.is_empty():
 			seen = true
-			voxels = maxi(voxels, int(bodies[0].voxels))
+			voxels = maxi(voxels, bodies.reduce(func(n, b): return n + int(b.voxels), 0))
 		if switched_at < 0.0 and scene.area != area0 and scene.pending == null:
 			switched_at = (now - t0) / 1000.0
 			scene.switch_margin_m = 500.0
 			carried = bodies.size()
+			carried_voxels = bodies.reduce(func(n, b): return n + int(b.voxels), 0)
 			await _shot_here("big_carried")
 			t = Time.get_ticks_usec()
 		lost = int(scene.physics.get_body_stats().lost_total)
@@ -1433,8 +1435,8 @@ func _big() -> void:
 	scene.switch_margin_m = 40.0
 	var worst: float = ms.max()
 	ms.sort()
-	check("a ball of 12 m falls through an area switch, whole, and is ground again", seen and home and carried == 1 and voxels > 6000000 and lost == 0 and int(scene.world.get_island_stats().refused_size) == refused0,
-			"%.2f M voxels; %d carried at %.0f ms, %d lost, home: %s; %d frames, 99%% under %.1f ms, the slowest (the switch in it) %.1f" % [voxels / 1e6, carried, switched_at, lost, home, ms.size(), ms[int(ms.size() * 0.99)], worst])
+	check("a ball of 12 m falls through an area switch, every voxel, and is ground again", seen and home and carried >= 1 and carried_voxels == voxels and voxels > 6000000 and lost == 0 and int(scene.world.get_island_stats().refused_size) == refused0,
+			"%.2f M voxels; in %d carried at %.0f ms, %d lost, home: %s; %d frames, 99%% under %.1f ms, the slowest (the switch in it) %.1f" % [voxels / 1e6, carried, switched_at, lost, home, ms.size(), ms[int(ms.size() * 0.99)], worst])
 
 
 func _facts_path() -> String:

@@ -14,7 +14,7 @@ extends Node
 signal mode_changed(walking: bool)
 
 const WALK_SPEED := 4.5        ## m/s
-const RUN_SPEED := 9.0
+const RUN_SPEED := 10.0
 const STEP := 1.0 / 60.0       ## the character is stepped at most this long at a time
 const COLLISION_BUDGET_MS := 1.0  ## main-thread occupancy snapshots per frame (D6)
 
