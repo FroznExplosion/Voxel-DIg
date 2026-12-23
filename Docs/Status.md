@@ -8,7 +8,8 @@ discovered.
 Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). `IslandLimits` are 2^24 voxels and 1,024 long (was 262,144 and 256), raised in
 three stages with the probes run at each. A piece past them still hangs, and F1 says so.
 
-- Natural ground cut out, dropped and written back (`big_piece_probe`): **not a voxel fewer**, across a compaction while it falls.
+- Natural ground cut out, dropped and written back (`big_piece_probe`): **not a voxel fewer**, across a compaction while it falls
+  (the 45 m tower turns by 0.05 degrees as it settles: at most 101 more, of 13 M).
   Worker times:
 
   | Piece | Voxels | Found | Write back at 80 degrees | Out of the world to falling |
