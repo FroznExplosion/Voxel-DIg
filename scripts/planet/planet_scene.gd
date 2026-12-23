@@ -58,7 +58,7 @@ const PENDING_SETTLED_FRAMES := 3
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
 ## The settings used here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"sun_shadows", &"debug_view", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"debug_view", &"vsync", &"max_fps"]
 const MENU_KEYS := [
 	["Esc", "this menu (opening frees the mouse)"],
 	["Left click", "capture the mouse (look with it)"],
@@ -234,6 +234,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 	for r in renderers:
 		if id == &"sun_shadows":
 			r.set_sun_shadows(int(value))
+		elif id == &"ambient_shade":
+			r.set_ambient_shade(int(value))
 		elif id == &"debug_view":
 			r.set_debug_view(int(value))
 

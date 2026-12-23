@@ -42,7 +42,7 @@ const GPU_SECTORS_LOADING := 2048
 @onready var sun: DirectionalLight3D = $Sun
 
 ## The settings _on_setting applies here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"ambient_shade", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
 
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
@@ -254,6 +254,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			renderer.set_debug_view(int(value))
 		&"sun_shadows":
 			renderer.set_sun_shadows(int(value))
+		&"ambient_shade":
+			renderer.set_ambient_shade(int(value))
 		&"terrain_gen":
 			_switch_generation(_gen_is_gpu(value))
 		&"ring1_caves":
