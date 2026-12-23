@@ -12,6 +12,27 @@ namespace {
 std::atomic<uint32_t> g_next_grid{ 1 };
 }
 
+namespace {
+// Its delta's bricks by place. False when one lies outside dims, or twice in one place.
+bool fill_dir(BodyGrid &g) {
+	g.dir.assign(size_t(g.bricks(0)) * size_t(g.bricks(1)) * size_t(g.bricks(2)), 0u);
+	const uint32_t n = g.delta->bricks();
+	for (uint32_t i = 0; i < n; ++i) {
+		int32_t b[3];
+		g.delta->brick_at(i, b);
+		if (b[0] < 0 || b[1] < 0 || b[2] < 0 || b[0] >= g.bricks(0) || b[1] >= g.bricks(1) || b[2] >= g.bricks(2)) {
+			return false;
+		}
+		uint32_t &at = g.dir[size_t(b[0]) + size_t(g.bricks(0)) * (size_t(b[1]) + size_t(g.bricks(1)) * size_t(b[2]))];
+		if (at) {
+			return false;
+		}
+		at = 8 + 2 * n + 4 * i;
+	}
+	return true;
+}
+} // namespace
+
 std::shared_ptr<const BodyGrid> make_body_grid(const Island &is, const BrickValues &values, EditOp *carve) {
 	auto g = std::make_shared<BodyGrid>();
 	g->id = g_next_grid++;
@@ -69,13 +90,7 @@ std::shared_ptr<const BodyGrid> make_body_grid(const Island &is, const BrickValu
 	g->voxels = uint32_t(grid.voxels());
 	g->density = g->voxels ? float(mass / double(g->voxels)) : 2000.f;
 	g->delta = grid.finish(EditMode::Fill).delta;
-	g->dir.assign(size_t(g->bricks(0)) * size_t(g->bricks(1)) * size_t(g->bricks(2)), 0u);
-	const uint32_t n = g->delta->bricks();
-	for (uint32_t i = 0; i < n; ++i) {
-		int32_t b[3];
-		g->delta->brick_at(i, b);
-		g->dir[size_t(b[0]) + size_t(g->bricks(0)) * (size_t(b[1]) + size_t(g->bricks(1)) * size_t(b[2]))] = 8 + 2 * n + 4 * i;
-	}
+	fill_dir(*g);
 	if (carve) {
 		*carve = out.finish(EditMode::Carve);
 	}
@@ -107,6 +122,74 @@ bool BodyGrid::tile(int32_t x, int32_t y, int32_t z, SectorOccupancy &out) const
 		}
 	}
 	return any != 0;
+}
+
+std::shared_ptr<const BodyGrid> body_grid_from_bricks(const int32_t dims[3], const int32_t shift[3], std::vector<uint32_t> &&gpu) {
+	auto g = std::make_shared<BodyGrid>();
+	for (int k = 0; k < 3; ++k) {
+		if (dims[k] < 1 || dims[k] > 4096 || shift[k] < 0 || shift[k] > 15) {
+			return nullptr;
+		}
+		g->dims[k] = dims[k];
+		g->shift[k] = shift[k];
+	}
+	const uint64_t size = gpu.size();
+	if (size < 8 || gpu[0] == 0 || 8 + 6 * uint64_t(gpu[0]) > size || size > UINT32_MAX) {
+		return nullptr;
+	}
+	auto d = std::make_shared<EditDelta>();
+	d->gpu = std::move(gpu);
+	g->delta = d;
+	if (!fill_dir(*g)) {
+		return nullptr;
+	}
+	constexpr uint32_t WORDS = BRICK_VOXELS / 32;
+	double mass = 0.0;
+	uint64_t voxels = 0;
+	uint32_t words[WORDS];
+	for (uint32_t i = 0; i < d->bricks(); ++i) {
+		const uint32_t *rec = d->gpu.data() + 8 + 2 * size_t(d->bricks()) + 4 * size_t(i);
+		if (rec[0] > 3 || (rec[0] != 0 && uint64_t(rec[2]) + WORDS > size)) {
+			return nullptr;
+		}
+		d->brick_bits(i, words);
+		int32_t b[3];
+		d->brick_at(i, b);
+		uint32_t n = 0;
+		for (uint32_t w = 0; w < WORDS; ++w) {
+			if ((rec[0] == 1 || rec[0] == 3) && (uint64_t(rec[3]) + WORDS > size || d->gpu[rec[3] + w] != n)) {
+				return nullptr;
+			}
+			n += uint32_t(std::popcount(words[w]));
+		}
+		if (n == 0 || (rec[0] == 1 && uint64_t(rec[1]) + n > size) || (rec[0] == 3 && uint64_t(rec[1]) + 17 + (n + 7) / 8 > size)) {
+			return nullptr;
+		}
+		const EditDelta::Brick br{ d->gpu.data(), rec };
+		for (uint32_t w = 0; w < WORDS; ++w) {
+			for (uint32_t m = words[w]; m; m &= m - 1) {
+				const uint32_t bit = w * 32 + uint32_t(std::countr_zero(m));
+				const int32_t p[3] = { b[0] * 16 + int32_t(bit & 15), b[1] * 16 + int32_t((bit >> 4) & 15), b[2] * 16 + int32_t(bit >> 8) };
+				for (int k = 0; k < 3; ++k) {
+					if (p[k] < shift[k] || p[k] >= shift[k] + dims[k]) {
+						return nullptr;
+					}
+				}
+				Value v = 0;
+				br.get(bit, v);
+				mass += double(material_density(value_material(v)));
+			}
+		}
+		voxels += n;
+	}
+	if (voxels > UINT32_MAX) {
+		return nullptr;
+	}
+	g->id = g_next_grid++;
+	g->voxels = uint32_t(voxels);
+	g->density = float(mass / double(voxels));
+	d->build_sectors();
+	return g;
 }
 
 void body_grid_flat(const BodyGrid &g, std::vector<uint64_t> &bits, std::vector<Value> &values) {

@@ -60,6 +60,9 @@ func _play(r: VoxelRings, list: Array) -> void:
 			r.play_mask_edits(e)
 		else:
 			r.edit_sphere(e[0], e[1], e[2], e[3])
+	while r.is_catching_up():  # big pieces of another grid are worked out on a worker
+		r.update(Vector3.UP * 2000.0, 8.0, 64 << 20)
+		OS.delay_msec(1)
 
 
 ## Rings of area `a` started from the store, their log landed.

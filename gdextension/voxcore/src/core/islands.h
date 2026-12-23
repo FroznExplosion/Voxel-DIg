@@ -23,18 +23,20 @@ namespace vox {
 struct IVec3s;  // core/rings.h
 
 struct IslandLimits {
-	uint32_t max_voxels = 1u << 18;  // 262,144 (64^3): bigger components count as anchored
-	int32_t max_extent = 256;        // voxels (12.8 m) along any axis
-	uint32_t max_islands = 16;       // per detection: later components are left for a later edit
+	uint32_t max_voxels = 1u << 24;  // 16.8 M: bigger components count as anchored
+	int32_t max_extent = 1024;       // voxels (51.2 m) along any axis
+	uint32_t max_islands = 16;       // per detection: the rest is looked for once these are out (core/rings take_offered)
+	bool shapes = true;              // false: only their boxes and counts
 };
 
 // A second look at what the limits called anchored (Docs/Handoff-BigPieces.md step 1), only to say when a
 // piece hangs because it is too big: ground passes these too, within a fraction of a ms.
 inline IslandLimits look_limits() {
 	IslandLimits l;
-	l.max_voxels = 1u << 24;
-	l.max_extent = 1024;
+	l.max_voxels = 1u << 26;
+	l.max_extent = 2048;
 	l.max_islands = 64;
+	l.shapes = false;
 	return l;
 }
 
@@ -72,8 +74,8 @@ IslandResult find_islands(const OccupancyFetch &fetch, const int32_t lo[3], cons
 
 namespace vox {
 // For probes: synthetic scenes (0 an undercut pillar, 1 the same pillar held by a beam to a second
-// one, 2 a floating box across sector edges, 3 a floating slab past the voxel budget), all on ground
-// below y = 32, inside sectors x, z in [-2, 2), y in [-1, 3).
+// one, 2 a floating box across sector edges, 3 a floating slab past the voxel budget, 4 ground only, 5 a floating
+// bar past the box limit), all on ground below y = 32, inside sectors x, z in [-2, 2) (3 and 5: [-9, 9)), y in [-1, 3).
 bool island_scene_solid(int scene, int32_t x, int32_t y, int32_t z);
 IslandResult island_scene_test(int scene, const int32_t lo[3], const int32_t hi[3]);
 } // namespace vox

@@ -9,7 +9,8 @@ extends "res://tools/probes/probe.gd"
 ##     stump below stays (anchored);
 ##   - the same pillar held at its top by a beam to a second pillar: nothing falls;
 ##   - a floating box across sector edges in x and z: one island, exactly its voxels;
-##   - a floating slab past the voxel budget: no island (big pieces count as anchored);
+##   - a floating slab past the voxel budget (30 x 2.5 x 30 m, 18 M voxels) and a floating bar past the box limit (52 m
+##     long), in a world 18 sectors wide: no island (such pieces count as anchored);
 ##   - an edit box over plain ground only: no island, and the fill stops at the budget.
 
 
@@ -38,11 +39,15 @@ func _run() -> void:
 
 	r = VoxCore.island_test(3, Vector3i(-10, 99, -10), Vector3i(10, 111, 10))
 	_report("floating slab past the budget", r)
-	check("floating slab past the budget: no island", r.islands.is_empty() and r.anchored >= 1, "%d islands" % r.islands.size())
+	check("floating slab past the budget: no island", r.islands.is_empty() and r.anchored >= 1 and r.visited > 1 << 24, "%d islands, %d visited" % [r.islands.size(), r.visited])
+
+	r = VoxCore.island_test(5, Vector3i(-10, 99, -10), Vector3i(10, 111, 10))
+	_report("floating bar past the box limit", r)
+	check("floating bar past the box limit: no island, for its length", r.islands.is_empty() and r.anchored >= 1 and r.visited < 1040 * 16, "%d islands, %d visited" % [r.islands.size(), r.visited])
 
 	r = VoxCore.island_test(4, Vector3i(-20, 10, -20), Vector3i(20, 40, 20))
 	_report("plain ground", r)
-	check("plain ground: no island, the fill stops at the budget", r.islands.is_empty() and r.visited <= (1 << 18) * r.components + 64 * 4 * r.components,
+	check("plain ground: no island, the fill stops at the budget", r.islands.is_empty() and r.visited <= (1 << 24) * r.components + 64 * 4 * r.components,
 			"%d islands, %d visited over %d fills" % [r.islands.size(), r.visited, r.components])
 
 

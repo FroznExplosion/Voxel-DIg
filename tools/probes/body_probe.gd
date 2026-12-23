@@ -153,8 +153,15 @@ func _run() -> void:
 			break
 		await process_frame
 	st = phys.get_body_stats()
-	check("the resting body is written back into the world", settled_at >= 0 and phys.get_bodies().is_empty(),
-			"settled after %d frames, %d bodies left; voxelized %d voxels in %.2f ms on a worker" % [settled_at, phys.get_bodies().size(), st.settled_voxels_last, st.settle_ms_last])
+	# It stays drawn and solid until the world has it (a second at most), and never goes before.
+	var kept := 0
+	while not phys.get_bodies().is_empty() and kept < 90:
+		_frame(cam)
+		kept += 1
+		await process_frame
+	var there := _count(lo, hi, rock) - before
+	check("the resting body is written back into the world, and goes when it is there", settled_at >= 0 and kept >= 1 and kept <= 61 and absi(there - voxels) <= voxels / 50,
+			"settled after %d frames, gone %d later with %d voxels there, %d bodies left; voxelized %d voxels in %.2f ms on a worker" % [settled_at, kept, there, phys.get_bodies().size(), st.settled_voxels_last, st.settle_ms_last])
 	# The write-back ops are applied to the rings within a per-frame budget (BackendPlan B1).
 	for f in 120:
 		_frame(cam)

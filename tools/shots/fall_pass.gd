@@ -13,7 +13,8 @@ extends Node
 ##     the same pixel is still red, now drawn by the ring march.
 ## Prints the objects pass GPU ms. Pictures in shots/fall_*.png. Settings defaults, never saved.
 ##     godot --path . res://scenes/rings.tscn -- --fall [--no-vsync] [--gen-bricks] [--no-write-back]
-## (worktree with override.cfg). `--pieces` instead: big pieces as the objects pass draws them (_pieces).
+## (worktree with override.cfg). `--pieces` instead: big pieces as the objects pass draws them (_pieces). `--big`:
+## big pieces falling, every frame timed (_big; [--only=N]).
 
 const REST_TIMEOUT_S := 20.0
 
@@ -78,6 +79,9 @@ func _run() -> void:
 		await _frame()
 	if "--pieces" in OS.get_cmdline_user_args():
 		await _pieces(t)
+		return
+	if "--big" in OS.get_cmdline_user_args():
+		await _big(t)
 		return
 	var red := VoxelRings.make_value(Color(0.85, 0.1, 0.08), 3)
 	w.edit_box(t + Vector3(-0.75, -2.0, -0.75), t + Vector3(0.75, 9.0, 0.75), 1, red)
@@ -265,3 +269,161 @@ func _pieces(t: Vector3) -> void:
 		scene.physics.debug_show_none()
 	print("[fall] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
 	get_tree().quit(0 if _failed == 0 else 1)
+
+
+## Big pieces falling, from the cut to the write-back (the gate of Docs/Handoff-BigPieces.md): a 10 m cube of natural ground
+## cut free in its pit, and towers of 6 x 30 x 6 and 6 x 45 x 6 m that topple. Each twice: timed, with nothing read back
+## (no frame over 20 ms, the 45 m tower 33 ms and 60 fps in the mean); then, the towers, looked at: red where the tower is
+## in every frame, from the cut until it is ground again.
+func _big(t: Vector3) -> void:
+	var only := -1
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--only="):
+			only = int(a.trim_prefix("--only="))
+	var n := 0
+	for what in [["10 m cube", 0, 20.0], ["6 x 30 x 6 m tower", 30, 20.0], ["6 x 45 x 6 m tower", 45, 33.0]]:
+		for look in ([false, true] if what[1] > 0 else [false]):
+			if only < 0 or only == n:
+				# Each at a place of its own: a tower built against one that lies there would be held by it.
+				var at := _flat(t, n)
+				await _one_big(what[0], at, what[1], what[2], look)
+			n += 1
+	print("[fall] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
+	get_tree().quit(0 if _failed == 0 else 1)
+
+
+## The flattest 100 m of dry ground (nothing falls behind a hill, or into the sea) in the n-th strip of 200 m along z.
+func _flat(t: Vector3, n: int) -> Vector3:
+	var best := INF
+	var at := t
+	var sea := scene.water.get_sea_level()
+	for i in 61:
+		for k in 5:
+			var c := t + Vector3(i * 40.0 - 1200.0, 0.0, n * 200.0 - 400.0 + k * 20.0 - 40.0)
+			var lo := INF
+			var hi := -INF
+			for j in 81:
+				var h := scene.world.terrain_height(c.x + (j % 9 - 4) * 12.5, c.z + (j / 9 - 4) * 12.5)
+				lo = minf(lo, h)
+				hi = maxf(hi, h)
+			if hi - lo < best and (is_nan(sea) or lo > sea + 2.0):
+				best = hi - lo
+				at = c
+	at.y = scene.world.terrain_height(at.x, at.z)
+	for j in 49:
+		at.y = maxf(at.y, scene.world.terrain_height(at.x + (j % 7 - 3) * 1.2, at.z + (j / 7 - 3) * 1.2))
+	print("[fall]    at %s, the ground differs by %.1f m over 100 m" % [at, best])
+	return at
+
+
+func _settle() -> void:
+	var t0 := Time.get_ticks_msec()
+	for i in 30:
+		await _frame()
+	while (not scene.world.is_settled() or not scene.world.are_islands_idle() or int(scene.world.get_frame_stats().edits_queued) > 0) and Time.get_ticks_msec() - t0 < 20000:
+		await _frame()
+
+
+func _one_big(what: String, at: Vector3, height: float, limit: float, look: bool) -> void:
+	var w := scene.world
+	var vs := w.get_voxel_size()
+	w.islands_enabled = false
+	var cut: Array  # the box whose removal sets it loose
+	var mid: Vector3
+	if height == 0.0:
+		mid = at + Vector3(0, -5.0, 0)
+		for side in [[Vector3(-6, -11, -6), Vector3(-5, 12, 6)], [Vector3(5, -11, -6), Vector3(6, 12, 6)], [Vector3(-5, -11, -6), Vector3(5, 12, -5)], [Vector3(-5, -11, 5), Vector3(5, 12, 6)]]:
+			w.edit_box(at + side[0], at + side[1], 0, 0)
+			await _settle()
+		cut = [at + Vector3(-5, -11, -5), at + Vector3(5, -10, 5)]
+		scene.camera.look_from(at + Vector3(-14, 14, -14), at)
+	else:
+		mid = at + Vector3(0, 3.0 + height * 0.5, 0)
+		# Reds of one metre each, so it is not one uniform block.
+		for i in int(height) + 3:
+			var red := VoxelRings.make_value(Color(0.7 + 0.02 * (i % 10), 0.06 + 0.01 * (i % 4), 0.05), 3)
+			w.edit_box(at + Vector3(-3, i - (6 if i == 0 else 0), -3), at + Vector3(3, i + 1, 3), 1, red)
+		await _settle()
+		w.edit_box(at + Vector3(-1.0, 0.5, -3.5), at + Vector3(3.5, 3.0, 3.5), 0, 0)  # a ledge 2 m wide is left: it topples
+		cut = [at + Vector3(-3.5, 2.5, -3.5), at + Vector3(3.5, 3.0, 3.5)]
+		var eye := at + Vector3(-10.0, height * 1.1, -height * 1.1 - 8.0)
+		eye.y = maxf(eye.y, w.terrain_height(eye.x, eye.z) + height * 0.6)
+		scene.camera.look_from(eye, at + Vector3(height * 0.4, height * 0.3, 0))
+	for i in 60:
+		await _frame()  # the rings follow the camera
+	await _settle()
+	w.islands_enabled = true
+	for i in 60:
+		await _frame()
+	var cam := scene.camera.get_viewport().get_camera_3d()
+	var scale := float(get_viewport().get_texture().get_width()) / get_viewport().get_visible_rect().size.x
+	var tag := "%d" % int(height)
+	if look:
+		_shot("big%s_before" % tag)
+	var bs: Dictionary = scene.physics.get_body_stats()
+	var settled0 := int(bs.settled_total)
+	var lost0 := int(bs.lost_total)
+	var ms := []
+	var slow := []
+	var missing := 0
+	var seen := 0
+	var centre := mid
+	var start := Vector3.INF
+	var loose_ms := -1.0
+	var steps := []
+	var t0 := Time.get_ticks_usec()
+	w.edit_box(cut[0], cut[1], 0, 0)
+	var last := t0
+	var shots := 0
+	var after := 0
+	while after < 30 and Time.get_ticks_usec() - t0 < 45000000:
+		await _frame()
+		var now := Time.get_ticks_usec()
+		var f := (now - last) / 1000.0
+		last = now
+		ms.append(f)
+		bs = scene.physics.get_body_stats()
+		if int(bs.awake) > 0:
+			steps.append(float(bs.step_ms_last))
+		var bodies: Array = scene.physics.get_bodies()
+		if not bodies.is_empty():
+			if start == Vector3.INF:
+				start = _body_centre(bodies[0], vs)
+				loose_ms = (now - t0) / 1000.0
+			centre = _body_centre(bodies[0], vs)
+		if f > 10.0 and not look:
+			var fs: Dictionary = w.get_frame_stats()
+			var rs: Dictionary = scene.renderer.get_stats()
+			slow.append("%.1f ms at %.0f ms (rings %.1f, edits %.1f, step %.1f, bodies' collision %.1f, drawing %.1f)" % [
+					f, (now - t0) / 1000.0, fs.last_update_ms, fs.edit_apply_ms, bs.step_ms_last, scene.physics.get_frame_stats().update_ms_last, rs.get("render_cpu_ms", 0.0)])
+		if look:
+			var img := get_viewport().get_texture().get_image()
+			var p := Vector2i(cam.unproject_position(centre) * scale)
+			if Rect2i(Vector2i.ZERO, img.get_size()).has_point(p):
+				seen += 1
+				if not _red(img.get_pixelv(p)):
+					missing += 1
+					if missing < 6:
+						print("[fall]       not seen %.0f ms after the cut: %s, %d bodies, %d settled" % [(now - t0) / 1000.0, img.get_pixelv(p), bodies.size(), int(bs.settled_total) - settled0])
+						_shot("big%s_missing%d" % [tag, missing])
+			if shots < 3 and start != Vector3.INF and (now - t0) / 1e6 > [0.5, 3.0, 5.5][shots]:
+				_shot("big%s_%d" % [tag, shots])
+				shots += 1
+			last = Time.get_ticks_usec()
+		after += 1 if int(bs.settled_total) > settled0 and bodies.is_empty() and int(w.get_frame_stats().edits_queued) == 0 else 0
+	var home := int(bs.settled_total) == settled0 + 1 and int(bs.lost_total) == lost0
+	if look:
+		_shot("big%s_after" % tag)
+		_check("%s: in the picture in every frame, from the cut until it is ground again" % what, home and missing == 0 and seen > ms.size() * 0.9, "%d frames, its middle in view in %d, not seen in %d" % [ms.size(), seen, missing])
+		return
+	var mean := 0.0
+	for f in ms:
+		mean += f / ms.size()
+	var worst: float = ms.max()
+	ms.sort()
+	steps.sort()
+	print("[fall]    %s: loose after %.0f ms, its middle moved %.1f m; %d frames: mean %.2f ms, 99%% under %.2f, worst %.2f; physics step 99%% under %.2f, worst %.2f; write-back %.0f ms on a worker" % [
+			what, loose_ms, centre.distance_to(start), ms.size(), mean, ms[int(ms.size() * 0.99)], worst, steps[int(steps.size() * 0.99)] if not steps.is_empty() else 0.0, steps[-1] if not steps.is_empty() else 0.0, bs.settle_ms_last])
+	for l in slow:
+		print("[fall]       ", l)
+	_check("%s: falls and is ground again, no frame over %.0f ms" % [what, limit], home and worst < limit and mean < 1000.0 / 60.0, "worst %.1f ms, mean %.2f" % [worst, mean])

@@ -160,6 +160,7 @@ private:
 	uint64_t specks_landed_ = 0, specks_voxels_ = 0;
 	uint64_t left_lost_ = 0, left_lost_voxels_ = 0;  // pieces of rings being left that nothing could take
 	double speck_ms_last_ = 0.0;
+	void take_pieces();
 	bool land_or_wait(vox::RingSet::Detached &d, int waited);
 	std::unique_ptr<RingSource> source_;
 	std::vector<vox::IVec3s> committed_;

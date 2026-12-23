@@ -3,18 +3,19 @@ extends "res://tools/probes/probe.gd"
 ## own world:
 ##   - `table`: pieces of 1 m to 45 m cut out of the generated ground. One within IslandLimits must come loose as
 ##     one body, fit the objects pass's pool, land and be written back, the world's voxels before = after (within 2%
-##     if it turned). One past them must be SAID to hang: counted as too big, once however often it is dug at,
+##     if it turned), across a compaction of the log while it falls. One past them must be SAID to hang: counted as too big, once however often it is dug at,
 ##     and not a voxel of the world changed;
 ##   - `room`: no room in the edit log for a cut piece: it is kept, a compaction is asked for, and it falls after
 ##     it by itself. Every voxel is still there;
 ##   - `cap`: a body put out by the cap (32; 1 here) while the log takes nothing: it stays, solid (a second piece
 ##     lands on it) and counted as waiting, is not lost, and is written once there is room;
+##   - `many`: a cut that leaves more pieces (40) than one detection takes (16) and than there may be bodies (32): all fall;
 ##   - `drawn`: with a renderer (a pretended one) a piece leaves the world only once its grid is on the GPU: held
 ##     until then; looked at again when the world changed under it meanwhile; with the pool full it waits and is
 ##     said to; one bigger than the pool hangs and is said to; a renderer that never answers does not hold it for
 ##     ever; leaving the world (write_bodies) loses none.
 ## Times are printed, not checked: worker ms, and the main thread's worst update.
-##     godot --headless --path . --script res://tools/probes/big_piece_probe.gd [-- --part=table|room|cap|drawn] [--piece=N]
+##     godot --headless --path . --script res://tools/probes/big_piece_probe.gd [-- --part=table|room|cap|many|drawn] [--piece=N (of the table)]
 
 const SEED := 1
 const RINGS := 6
@@ -30,6 +31,8 @@ const PIECES := [
 	["10 m cube", Vector3i(200, 200, 200)],
 	["6 x 30 x 6 m", Vector3i(120, 600, 120)],
 	["6 x 45 x 6 m", Vector3i(120, 900, 120)],
+	["14 m cube", Vector3i(280, 280, 280)],        # over 16 M voxels
+	["3 x 53 x 3 m", Vector3i(60, 1060, 60)],      # over 1,024 voxels long
 ]
 
 var rings: VoxelRings
@@ -37,6 +40,7 @@ var phys: VoxelPhysics
 var cam := Vector3.ZERO
 var spot := Vector2.ZERO  # x, z in metres
 var worst_update := 0.0
+var worst_of := [0.0, 0.0, 0.0]  # the rings', the collision's and the bodies' part of it, each its own worst
 
 
 func _run() -> void:
@@ -47,6 +51,7 @@ func _run() -> void:
 			part = a.trim_prefix("--part=")
 		elif a.begins_with("--piece="):
 			only = int(a.trim_prefix("--piece="))
+			part = "table"
 	if part in ["", "table"]:
 		for i in PIECES.size():
 			if only < 0 or only == i:
@@ -55,6 +60,8 @@ func _run() -> void:
 		await _room()
 	if part in ["", "cap"]:
 		await _cap()
+	if part in ["", "many"]:
+		await _many()
 	if part in ["", "drawn"]:
 		await _drawn()
 
@@ -91,11 +98,16 @@ func _world(across: float) -> bool:
 
 
 func _frame() -> void:
-	var t0 := Time.get_ticks_usec()
+	var t := [Time.get_ticks_usec(), 0, 0, 0]
 	rings.update(cam, 8.0, 64 << 20)
+	t[1] = Time.get_ticks_usec()
 	phys.update(cam, false, 4.0)
+	t[2] = Time.get_ticks_usec()
 	phys.step_bodies(DT)
-	worst_update = maxf(worst_update, (Time.get_ticks_usec() - t0) / 1000.0)
+	t[3] = Time.get_ticks_usec()
+	worst_update = maxf(worst_update, (t[3] - t[0]) / 1000.0)
+	for i in 3:
+		worst_of[i] = maxf(worst_of[i], (t[i + 1] - t[i]) / 1000.0)
 	await process_frame
 
 
@@ -121,7 +133,7 @@ func _quiet() -> bool:
 
 ## Cut a block of `size` whose top is over the ground at (x, z) loose: four trenches, then the slab under it.
 ## Returns its box, the ground over it included.
-func _cut_out(size: Vector3i, x: float, z: float) -> Array:
+func _cut_out(what: String, size: Vector3i, x: float, z: float) -> Array:
 	var vs := rings.get_voxel_size()
 	var top := -100000
 	var low := 100000
@@ -140,22 +152,32 @@ func _cut_out(size: Vector3i, x: float, z: float) -> Array:
 	_vbox(Vector3i(lo.x, lo.y - t, lo.z - t), Vector3i(hi.x, hi.y, lo.z), 0, 0)
 	_vbox(Vector3i(lo.x, lo.y - t, hi.z), Vector3i(hi.x, hi.y, hi.z + t), 0, 0)
 	await _until(_quiet, 60000)
+	var lim: Dictionary = rings.get_island_stats()
+	if _fits(lim, rings.debug_count_solid(lo, hi), hi - lo):
+		_cost(what, lo, hi, rings.debug_count_solid(lo, hi), int(lim.log_room))
+	worst_update = 0.0
+	worst_of = [0.0, 0.0, 0.0]
 	rings.islands_enabled = true
 	_vbox(Vector3i(lo.x, lo.y - t, lo.z), Vector3i(hi.x, lo.y, hi.z), 0, 0)
 	return [lo, hi]
+
+
+## Within the limits: `box` holds the piece and some air over it.
+func _fits(lim: Dictionary, voxels: int, box: Vector3i) -> bool:
+	return voxels <= int(lim.max_voxels) and maxi(box.x, maxi(box.y - 12, box.z)) <= int(lim.max_extent)
 
 
 func _table(what: String, size: Vector3i) -> void:
 	if not check("%s: the world settles" % what, await _world(maxf(size.x, size.z) * 0.05 + 1.0)):
 		return
 	var lim: Dictionary = rings.get_island_stats()
-	var box: Array = await _cut_out(size, spot.x, spot.y)
+	var box: Array = await _cut_out(what, size, spot.x, spot.y)
 	var lo: Vector3i = box[0]
 	var hi: Vector3i = box[1]
 	var around := [lo - Vector3i(60, 60, 60), hi + Vector3i(60, 20, 60)]
 	var piece := rings.debug_count_solid(lo, hi)
 	var before := rings.debug_count_solid(around[0], around[1])
-	var fits: bool = piece <= int(lim.max_voxels) and maxi(size.x, maxi(size.y, size.z)) < int(lim.max_extent)
+	var fits := _fits(lim, piece, hi - lo)
 	# The body as it comes loose: on a busy machine it can land and be written back before the look for big pieces is over.
 	var b: Array = []
 	if fits:
@@ -167,7 +189,6 @@ func _table(what: String, size: Vector3i) -> void:
 	note("%s: %.2f M voxels, box %s; fill %.1f ms + fetch %.1f ms (worker), the look for big pieces %.1f + %.1f ms, %d sectors (worker)" % [
 			what, piece / 1e6, hi - lo, st.fill_ms - st.fetch_ms, st.fetch_ms, st.look_ms_last - st.look_fetch_ms_last, st.look_fetch_ms_last, st.look_sectors_last])
 	if not fits:
-		_cost(what, lo, hi, piece, int(lim.log_room))
 		check("%s: too big, and it says so" % what, int(st.refused_size) == 1 and int(st.refused_size_voxels_max) == piece and phys.get_bodies().is_empty(),
 				"%d refused, the largest %d voxels (it has %d)" % [st.refused_size, st.refused_size_voxels_max, piece])
 		# Dug at again: the same piece, not another.
@@ -185,17 +206,23 @@ func _table(what: String, size: Vector3i) -> void:
 		return
 	check("%s: the objects pass has room for it" % what, int(b[0].gpu_uints) <= int(phys.get_body_stats().pool_uints), "%d uints of %d" % [
 			b[0].gpu_uints, phys.get_body_stats().pool_uints])
+	var start_ms: float = 0.0
+	var done0 := int(rings.get_compaction_stats().done)
+	rings.compact_now()
 	var angle := [0.0]
 	var home := await _until(func():
 		var now: Array = phys.get_bodies()
 		if not now.is_empty():
 			angle[0] = rad_to_deg((now[0].rotation as Quaternion).get_angle())
 		return now.is_empty() and _quiet(), 60000)
+	await _until(func(): return int(rings.get_compaction_stats().done) > done0 and _quiet(), 60000)
 	var bs: Dictionary = phys.get_body_stats()
+	start_ms = bs.start_ms_last
 	var after := rings.debug_count_solid(around[0], around[1])
-	note("%s: %d boxes, shape %.1f ms, write-back %.1f ms (workers), worst main-thread update %.2f ms, turned %.2f degrees" % [
-			what, bs.boxes_last, bs.shape_ms_last, bs.settle_ms_last, worst_update, angle[0]])
-	check("%s: it lands and is written back" % what, home and int(bs.settled_total) == 1, "%d settled" % bs.settled_total)
+	note("%s: %d boxes, shape %.1f ms, write-back %.1f ms (workers), %.0f ms from out of the world to falling, worst main-thread update %.2f ms (rings %.2f, collision %.2f, bodies %.2f), turned %.2f degrees" % [
+			what, bs.boxes_last, bs.shape_ms_last, bs.settle_ms_last, start_ms, worst_update, worst_of[0], worst_of[1], worst_of[2], angle[0]])
+	check("%s: it lands and is written back, the log compacted meanwhile" % what, home and int(bs.settled_total) == 1 and int(rings.get_compaction_stats().done) > done0, "%d settled, %d compactions" % [
+			bs.settled_total, int(rings.get_compaction_stats().done) - done0])
 	# It lands in its own pit, so nothing is buried: exact unless it turned.
 	var off := absi(after - before)
 	check("%s: no voxel lost" % what, off <= (0 if angle[0] < 0.01 else piece / 50), "%d before, %d after" % [before, after])
@@ -280,6 +307,35 @@ func _room() -> void:
 	st = rings.get_island_stats()
 	check("room: one that can never fit is counted and asks for nothing", int(st.refused_room_never) == 1 and int(st.refused_room_waiting) == 0 and
 			int(rings.get_compaction_stats().done) == done0, "%d never, %d waiting, %d compactions" % [st.refused_room_never, st.refused_room_waiting, int(rings.get_compaction_stats().done) - done0])
+
+
+func _many() -> void:
+	if not check("many: the world settles", await _world(16.0)):
+		return
+	# A plate on one post, 40 blocks standing apart on it; the plate goes, all in one cut.
+	var rock := VoxelRings.make_value(Color(0.55, 0.5, 0.45), 3)
+	var foot := _pillar(spot.x, spot.y, 8, 60, rock)
+	var p := foot + Vector3i(0, 60, 0)
+	_vbox(p + Vector3i(-100, 0, -64), p + Vector3i(100, 2, 64), 1, rock)
+	for i in 40:
+		var at := p + Vector3i((i % 8) * 24 - 96, 2, (i / 8) * 24 - 60)
+		_vbox(at, at + Vector3i(10, 10, 10), 1, rock)
+	await _until(_quiet, 20000)
+	var around := [foot + Vector3i(-160, -100, -130), foot + Vector3i(160, 100, 130)]
+	var before := rings.debug_count_solid(around[0], around[1]) - 200 * 2 * 128
+	_vbox(p + Vector3i(-100, 0, -64), p + Vector3i(100, 2, 64), 0, 0)
+	var most := [0]
+	var home := await _until(func():
+		most[0] = maxi(most[0], phys.get_bodies().size())
+		return int(phys.get_body_stats().added_total) >= 40 and phys.get_bodies().is_empty() and _quiet(), 50000)
+	var st: Dictionary = rings.get_island_stats()
+	var bs: Dictionary = phys.get_body_stats()
+	check("many: a cut into 40 pieces: all fall and are written back, none put out by the cap", home and int(bs.added_total) == 40 and int(bs.settled_total) == 40 and int(bs.evicted_total) == 0 and int(st.refused_count) == 0,
+			"%d fell, at most %d at once, %d settled, %d put out, %d cuts given up" % [bs.added_total, most[0], bs.settled_total, bs.evicted_total, st.refused_count])
+	var left := rings.debug_count_solid(p + Vector3i(-100, 1, -64), p + Vector3i(100, 13, 64))
+	var after := rings.debug_count_solid(around[0], around[1])
+	# They tumble: each is written into the ground, or another, by up to a layer of its voxels.
+	check("many: none left in the air, no voxel lost (within a layer of each)", left == 0 and absi(after - before) <= 40 * 100, "%d left, %d before, %d after" % [left, before, after])
 
 
 func _cap() -> void:

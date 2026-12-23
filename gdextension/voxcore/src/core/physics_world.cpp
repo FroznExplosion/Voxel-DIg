@@ -117,8 +117,12 @@ void TerrainCollision::remove_body(Entry &e) {
 	}
 	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
 	const JPH::BodyID id(e.body);
+	const JPH::RefConst<JPH::Shape> shape = bi.GetShape(id);
 	bi.RemoveBody(id);
 	bi.DestroyBody(id);
+	if (pool_) {
+		pool_->push(JobPool::PRIORITIES - 1, [shape]() {});  // its thousands of boxes are freed there
+	}
 	e.has_body = false;
 	e.body = 0;
 	stats_.boxes_live -= e.boxes;
@@ -187,6 +191,7 @@ void TerrainCollision::update(const OccupancySource &src, double budget_ms) {
 	}
 	// Drop entries far from every focus (in sectors: keep_m rounded up).
 	const int32_t keep = int32_t(std::ceil(keep_m_ / SECTOR_M));
+	const auto td = Clock::now();
 	for (auto it = entries_.begin(); it != entries_.end();) {
 		bool near = false;
 		for (const auto &[a, b] : focus_) {
@@ -199,7 +204,8 @@ void TerrainCollision::update(const OccupancySource &src, double budget_ms) {
 				break;
 			}
 		}
-		if (!near) {
+		it->second.far = !near;
+		if (!near && ms_since(td) < DROP_MS) {
 			remove_body(it->second);
 			it = entries_.erase(it);
 		} else {
@@ -240,7 +246,7 @@ void TerrainCollision::update(const OccupancySource &src, double budget_ms) {
 	const auto t1 = Clock::now();
 	int waiting = 0, snaps = 0;
 	for (auto &[k, e] : entries_) {
-		if (e.state != Entry::NEED) {
+		if (e.state != Entry::NEED || e.far) {
 			continue;
 		}
 		if (snaps > 0 && ms_since(t1) > budget_ms) {

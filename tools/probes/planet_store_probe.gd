@@ -60,6 +60,9 @@ func _play(r: VoxelRings, list: Array) -> void:
 			r.play_mask_edits(e)
 		else:
 			r.edit_sphere(e[0], e[1], e[2], e[3])
+	while r.is_catching_up():  # big pieces of another grid are worked out on a worker
+		r.update(Vector3.UP * 2000.0, 8.0, 64 << 20)
+		OS.delay_msec(1)
 
 
 ## Rings of area `a` started from the store, their log landed.
@@ -234,8 +237,8 @@ func _run() -> void:
 	var mid := dirs[12].slerp(dirs[_nearest(12)], 0.4).rotated(dirs[12], 0.35)
 	var at: Vector3 = here.world_to_grid(mid * (planet.surface_radius(mid) + 30.0))
 	var box := VoxelMaskEdits.debug_box(charts[12], Vector3i(at), Vector3i(70, 40, 50), 1, 5000, 8)
-	here.play_mask_edits(box)
-	there.play_mask_edits(box)
+	_play(here, [box])
+	_play(there, [box])
 	var c: Vector3 = there.world_to_grid(here.grid_to_world(at + Vector3(35, 20, 25)))
 	var wrong := 0
 	var seen := {}

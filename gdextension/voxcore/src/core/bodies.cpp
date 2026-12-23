@@ -35,6 +35,7 @@ constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a bo
 constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
 constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
+constexpr int SHOWN_WAIT = 60;             // a written body stays drawn this long at most
 constexpr int WRITE_RETRY_FRAMES = 30;     // the world had no room for it: offered again this much later
 // Ids are unique over every set: the renderer keeps grids by id, and the planet has a set an area.
 std::atomic<uint32_t> g_next_id{ 1 };
@@ -68,62 +69,93 @@ void voxelize(const BodyGrid &g, const BodyPose &pose, std::vector<EditOp> &ops,
 		{ 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w) },
 		{ 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y) },
 	};
-	// World bounds of the grid's box, in level-0 voxels.
-	int32_t lo[3], hi[3];
+	// The world bricks each of its bricks reaches into, in level-0 voxels: a turned brick's upright box.
+	const int32_t nb[3] = { g.bricks(0), g.bricks(1), g.bricks(2) };
+	double half[3];
 	for (int k = 0; k < 3; ++k) {
-		double mn = 1e300, mx = -1e300;
-		for (int c = 0; c < 8; ++c) {
-			const double l[3] = { (c & 1) ? g.dims[0] * vs : 0.0, (c & 2) ? g.dims[1] * vs : 0.0, (c & 4) ? g.dims[2] * vs : 0.0 };
-			const double v = pose.pos[k] + R[k][0] * l[0] + R[k][1] * l[1] + R[k][2] * l[2];
-			mn = std::min(mn, v);
-			mx = std::max(mx, v);
-		}
-		lo[k] = int32_t(std::floor(mn / vs));
-		hi[k] = int32_t(std::floor(mx / vs)) + 1;
+		half[k] = 0.5 * BRICK_VOX * (std::abs(R[k][0]) + std::abs(R[k][1]) + std::abs(R[k][2]));
 	}
-	// Each world voxel takes the grid value it lands in, brick by brick (those the turned box misses are
-	// skipped whole).
-	const double to_middle = 0.5 * BRICK_VOX, reach = to_middle * std::sqrt(3.0);
+	auto reach = [&](int32_t bx, int32_t by, int32_t bz, int32_t lo[3], int32_t hi[3]) {
+		const double c[3] = { (bx + 0.5) * BRICK_VOX - g.shift[0], (by + 0.5) * BRICK_VOX - g.shift[1], (bz + 0.5) * BRICK_VOX - g.shift[2] };
+		for (int k = 0; k < 3; ++k) {
+			const double m = pose.pos[k] / vs + R[k][0] * c[0] + R[k][1] * c[1] + R[k][2] * c[2];
+			// The voxels whose centres may be in it.
+			lo[k] = int32_t(std::ceil(m - half[k] - 0.5 - 1e-6)) >> 4;
+			hi[k] = int32_t(std::floor(m + half[k] - 0.5 + 1e-6)) >> 4;
+		}
+	};
+	int32_t lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+	for (int c = 0; c < 8; ++c) {
+		int32_t a[3], b[3];
+		reach((c & 1) ? nb[0] - 1 : 0, (c & 2) ? nb[1] - 1 : 0, (c & 4) ? nb[2] - 1 : 0, a, b);
+		for (int k = 0; k < 3; ++k) {
+			lo[k] = std::min(lo[k], a[k]);
+			hi[k] = std::max(hi[k], b[k]);
+		}
+	}
+	const size_t n[3] = { size_t(hi[0] - lo[0] + 1), size_t(hi[1] - lo[1] + 1), size_t(hi[2] - lo[2] + 1) };
+	std::vector<uint8_t> met(n[0] * n[1] * n[2], 0);
+	for (int32_t bz = 0; bz < nb[2]; ++bz) {
+		for (int32_t by = 0; by < nb[1]; ++by) {
+			for (int32_t bx = 0; bx < nb[0]; ++bx) {
+				if (!g.brick(bx, by, bz).rec) {
+					continue;
+				}
+				int32_t a[3], b[3];
+				reach(bx, by, bz, a, b);
+				for (int32_t i = a[0]; i <= b[0]; ++i) {
+					for (int32_t j = a[1]; j <= b[1]; ++j) {
+						for (int32_t k = a[2]; k <= b[2]; ++k) {
+							met[(size_t(i - lo[0]) * n[1] + size_t(j - lo[1])) * n[2] + size_t(k - lo[2])] = 1;
+						}
+					}
+				}
+			}
+		}
+	}
 	std::vector<Value> dense(BRICK_VOXELS);
 	uint32_t words[BRICK_VOXELS / 32];
 	DeltaWriter out;
 	int32_t at[3] = { -1, -1, -1 };  // the grid's brick looked in last
 	EditDelta::Brick from;
-	// A world point relative to the grid corner, into the grid frame (R^T), in voxels.
-	auto to_grid = [&](double wx, double wy, double wz, double l[3]) {
-		const double d[3] = { wx * vs - pose.pos[0], wy * vs - pose.pos[1], wz * vs - pose.pos[2] };
-		for (int k = 0; k < 3; ++k) {
-			l[k] = (R[0][k] * d[0] + R[1][k] * d[1] + R[2][k] * d[2]) / vs;
-		}
-	};
-	for (int32_t bx = lo[0] >> 4; bx <= (hi[0] - 1) >> 4; ++bx) {
-		for (int32_t by = lo[1] >> 4; by <= (hi[1] - 1) >> 4; ++by) {
-			for (int32_t bz = lo[2] >> 4; bz <= (hi[2] - 1) >> 4; ++bz) {
-				double l[3];
-				to_grid(bx * 16 + to_middle, by * 16 + to_middle, bz * 16 + to_middle, l);
-				if (l[0] < -reach || l[1] < -reach || l[2] < -reach || l[0] > g.dims[0] + reach || l[1] > g.dims[1] + reach || l[2] > g.dims[2] + reach) {
+	for (int32_t bx = lo[0]; bx <= hi[0]; ++bx) {
+		for (int32_t by = lo[1]; by <= hi[1]; ++by) {
+			for (int32_t bz = lo[2]; bz <= hi[2]; ++bz) {
+				if (!met[(size_t(bx - lo[0]) * n[1] + size_t(by - lo[1])) * n[2] + size_t(bz - lo[2])]) {
 					continue;
 				}
 				std::fill(words, words + BRICK_VOXELS / 32, 0u);
-				for (int i = 0; i < BRICK_VOXELS; ++i) {
-					to_grid(bx * 16 + (i & 15) + 0.5, by * 16 + ((i >> 4) & 15) + 0.5, bz * 16 + (i >> 8) + 0.5, l);
-					const int32_t gx = int32_t(std::floor(l[0])), gy = int32_t(std::floor(l[1])), gz = int32_t(std::floor(l[2]));
-					if (gx < 0 || gy < 0 || gz < 0 || gx >= g.dims[0] || gy >= g.dims[1] || gz >= g.dims[2]) {
-						continue;
+				uint32_t any = 0;
+				for (int row = 0; row < BRICK_VOX * BRICK_VOX; ++row) {
+					// The row's first centre relative to the grid corner, into the grid frame (R^T), in voxels of its bricks.
+					const double d[3] = { (bx * 16 + 0.5) * vs - pose.pos[0], (by * 16 + (row & 15) + 0.5) * vs - pose.pos[1], (bz * 16 + (row >> 4) + 0.5) * vs - pose.pos[2] };
+					double l[3];
+					for (int k = 0; k < 3; ++k) {
+						l[k] = (R[0][k] * d[0] + R[1][k] * d[1] + R[2][k] * d[2]) / vs;
 					}
-					const int32_t cx = gx + g.shift[0], cy = gy + g.shift[1], cz = gz + g.shift[2];
-					if ((cx >> 4) != at[0] || (cy >> 4) != at[1] || (cz >> 4) != at[2]) {
-						at[0] = cx >> 4;
-						at[1] = cy >> 4;
-						at[2] = cz >> 4;
-						from = g.brick(at[0], at[1], at[2]);
+					uint32_t bits = 0;
+					for (int i = 0; i < BRICK_VOX; ++i) {
+						const int32_t gx = int32_t(std::floor(l[0] + i * R[0][0])), gy = int32_t(std::floor(l[1] + i * R[0][1])), gz = int32_t(std::floor(l[2] + i * R[0][2]));
+						if (gx < 0 || gy < 0 || gz < 0 || gx >= g.dims[0] || gy >= g.dims[1] || gz >= g.dims[2]) {
+							continue;
+						}
+						const int32_t cx = gx + g.shift[0], cy = gy + g.shift[1], cz = gz + g.shift[2];
+						if ((cx >> 4) != at[0] || (cy >> 4) != at[1] || (cz >> 4) != at[2]) {
+							at[0] = cx >> 4;
+							at[1] = cy >> 4;
+							at[2] = cz >> 4;
+							from = g.brick(at[0], at[1], at[2]);
+						}
+						if (from.rec && from.get(uint32_t(dense_index(cx & 15, cy & 15, cz & 15)), dense[size_t(row * BRICK_VOX + i)])) {
+							bits |= 1u << i;
+						}
 					}
-					if (!from.get(uint32_t(dense_index(cx & 15, cy & 15, cz & 15)), dense[i])) {
-						continue;
-					}
-					words[i >> 5] |= 1u << (i & 31);
+					words[row >> 1] |= bits << ((row & 1) * 16);
+					any |= bits;
 				}
-				out.add(bx, by, bz, words, dense.data());
+				if (any) {
+					out.add(bx, by, bz, words, dense.data());
+				}
 			}
 		}
 	}
@@ -214,10 +246,12 @@ bool BodySet::land_speck(const RingSet::Detached &d, const OccupancySource *src,
 BodySet::BodySet(PhysicsWorld &world, int threads) :
 		world_(world) {
 	pool_ = std::make_unique<JobPool>(std::max(1, threads));
+	settle_pool_ = std::make_unique<JobPool>(1);
 }
 
 BodySet::~BodySet() {
-	pool_.reset();  // workers post into shapes_
+	pool_.reset();  // workers post into shapes_ and settles_
+	settle_pool_.reset();
 	walker_drop();
 	for (Entry &e : entries_) {
 		remove(e);
@@ -264,13 +298,17 @@ BodySet::Carried BodySet::carried(const Entry &e) const {
 
 void BodySet::copy_all(std::vector<Carried> &out) const {
 	for (const Entry &e : entries_) {
-		out.push_back(carried(e));
+		if (e.state != Entry::WRITTEN) {
+			out.push_back(carried(e));
+		}
 	}
 }
 
 void BodySet::take_all(std::vector<Carried> &out) {
 	for (Entry &e : entries_) {
-		out.push_back(carried(e));
+		if (e.state != Entry::WRITTEN) {
+			out.push_back(carried(e));
+		}
 		remove(e);
 	}
 	entries_.clear();
@@ -308,6 +346,7 @@ void BodySet::add_entry(Entry &&e) {
 	}
 	e.prev = e.pose;
 	e.spawn_y = e.pose.pos[1];
+	e.came = Clock::now();
 	entries_.push_back(e);
 	stats_.added_total++;
 
@@ -585,8 +624,12 @@ void BodySet::remove(Entry &e) {
 	if (e.in_jolt) {
 		JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
 		const JPH::BodyID id(e.body);
+		const JPH::RefConst<JPH::Shape> shape = bi.GetShape(id);
 		bi.RemoveBody(id);
 		bi.DestroyBody(id);
+		if (pool_) {
+			pool_->push(JobPool::PRIORITIES - 1, [shape]() {});  // its thousands of boxes are freed there
+		}
 		e.in_jolt = false;
 		e.state = Entry::WAITING;
 	}
@@ -689,7 +732,7 @@ void BodySet::buoyancy(float dt) {
 	stats_.water_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
-void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &write) {
+void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &write, const Shown &shown) {
 	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
 	// Shapes built since the last frame.
 	std::vector<std::unique_ptr<Shape>> done;
@@ -731,6 +774,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 			e.body = id.GetIndexAndSequenceNumber();
 			e.state = Entry::LIVE;
 			e.in_jolt = true;
+			stats_.start_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - e.came).count();
 			waiting_shapes_.erase(it);
 		}
 	}
@@ -783,6 +827,14 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 			}
 		}
 	}
+	// Written ones go once the world has them, in the picture and solid.
+	const bool all_shown = !shown || shown();
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		Entry &e = entries_[i];
+		if (e.state == Entry::WRITTEN && ++e.written > 1 && ((all_shown && tc.fresh(e.lo, e.hi)) || e.written > SHOWN_WAIT)) {
+			drop.push_back(i);
+		}
+	}
 	int waiting_for_room = 0;
 	for (size_t i = 0; i < entries_.size(); ++i) {
 		Entry &e = entries_[i];
@@ -802,7 +854,15 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 			stats_.evicted_total += frozen ? 1 : 0;
 			stats_.settled_voxels_last = e.held->voxels;
 			stats_.settle_ms_last = e.held->ms;
-			drop.push_back(i);
+			e.held.reset();
+			if (!shown) {
+				drop.push_back(i);
+				continue;
+			}
+			if (!frozen) {
+				bi.SetMotionType(JPH::BodyID(e.body), JPH::EMotionType::Static, JPH::EActivation::DontActivate);
+			}
+			e.state = Entry::WRITTEN;
 			continue;
 		} else {
 			// No room in the edit log: it stays where it is, solid and drawn, until there is.
@@ -819,7 +879,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		const uint32_t id = e.id;
 		const BodyPose pose = e.pose;
 		std::shared_ptr<const BodyGrid> grid = e.grid;
-		pool_->push(0, [this, id, pose, grid]() {
+		settle_pool_->push(0, [this, id, pose, grid]() {
 			const auto t0 = Clock::now();
 			auto s = std::make_unique<Settle>();
 			s->id = id;
@@ -865,7 +925,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	// are written back where they are (B7: no voxels are lost). Without write-back they are dropped.
 	int counted = 0;
 	for (size_t i = 0; i < entries_.size(); ++i) {
-		counted += entries_[i].state != Entry::FROZEN && std::find(drop.begin(), drop.end(), i) == drop.end() ? 1 : 0;
+		counted += entries_[i].state != Entry::FROZEN && entries_[i].state != Entry::WRITTEN && std::find(drop.begin(), drop.end(), i) == drop.end() ? 1 : 0;
 	}
 	if (counted > max_bodies_) {
 		std::vector<size_t> order;

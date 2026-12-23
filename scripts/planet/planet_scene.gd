@@ -417,13 +417,15 @@ func _check_area() -> void:
 		_other_renderer().set_water(pending_water)
 		_other_renderer().set_physics_ahead(physics)  # the pieces it will draw after the switch
 	if _pending_settled >= PENDING_SETTLED_FRAMES and _handed_over():
+		_sync_masks()
+		if pending.is_catching_up():
+			return  # a big piece cut here is not out of the next area's ground yet
 		var old := renderer
 		var r := _other_renderer()
 		old.set_hidden(true)
 		old.set_rings(null)
 		old.set_physics(null)
 		old.set_water(null)
-		_sync_masks()
 		pending_physics.take_bodies_from(physics)
 		_sync_masks()  # specks it wrote back
 		edits.keep(area, world)

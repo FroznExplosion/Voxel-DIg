@@ -248,6 +248,9 @@ public:
 			is.hi[a] = box_[3 + a];
 		}
 		is.voxels = count_;
+		if (!lim_.shapes) {
+			return is;
+		}
 		is.words_per_row = uint32_t((is.hi[0] - is.lo[0] + 63) / 64);
 		is.bits.assign(size_t(is.hi[1] - is.lo[1]) * size_t(is.hi[2] - is.lo[2]) * is.words_per_row, 0);
 		for (size_t i = log_begin; i < log_.size(); ++i) {
@@ -335,15 +338,17 @@ bool island_scene_solid(int scene, int32_t x, int32_t y, int32_t z) {
 			return pillar || pillar2 || beam;
 		}
 		case 2: return x >= 50 && x < 80 && y >= 100 && y < 110 && z >= -5 && z < 5;
-		case 3: return x >= -100 && x < 100 && y >= 100 && y < 110 && z >= -100 && z < 100;
+		case 3: return x >= -300 && x < 300 && y >= 100 && y < 150 && z >= -300 && z < 300;  // 18 M voxels
+		case 5: return x >= -520 && x < 520 && y >= 100 && y < 104 && z >= -2 && z < 2;
 		default: return false;
 	}
 }
 
 IslandResult island_scene_test(int scene, const int32_t lo[3], const int32_t hi[3]) {
-	// Sectors x, z in [-2, 2), y in [-1, 3) exist; farther ones are not available (anchors).
-	const OccupancyFetch fetch = [scene](const IVec3s &s, SectorOccupancy &out) {
-		if (s[0] < -2 || s[0] >= 2 || s[2] < -2 || s[2] >= 2 || s[1] < -1 || s[1] >= 3) {
+	// Sectors x, z in [-2, 2) ([-9, 9) in the two past the limits), y in [-1, 3) exist; farther ones are not available (anchors).
+	const int32_t side = scene == 3 || scene == 5 ? 9 : 2;
+	const OccupancyFetch fetch = [scene, side](const IVec3s &s, SectorOccupancy &out) {
+		if (s[0] < -side || s[0] >= side || s[2] < -side || s[2] >= side || s[1] < -1 || s[1] >= 3) {
 			return false;
 		}
 		for (int z = 0; z < 64; ++z) {
