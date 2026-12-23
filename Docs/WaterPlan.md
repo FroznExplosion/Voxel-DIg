@@ -885,3 +885,22 @@ worst ticks 127-1734 ms): that is what the earlier 7/8 runs were.
 
 Left: a gap farther than two columns from the water (a crack one voxel wide running on) stays dry; a pond's
 own level may still differ by a voxel from column to column.
+
+### 23b. Steep dug pits (2026-12-22, from the user's own save)
+
+The checks above only looked at calm ponds. In a pit dug by hand beside the sea, 605 open voxels in partly
+solid columns stood dry beside water with nothing but air over them, and blue panes stood in the water.
+
+- **A bank has its own word** (the 4th a column, `water_pack_bank`; the pool is 4 MB, was 3): it was kept in the
+  span words, so a column with any water lower down (a cave, a stream) could have none. Tops are over a base
+  kept in the tile's width word (bits 8-31).
+- **It runs down** to the ground under each voxel, or to the column's own water, 10 m at most. Before, only
+  voxels with ground within a column's width of the neighbour's floor were filled: slots stayed open.
+- **An open column with both spans used** is filled too (the simulation has no span left for that water).
+- **The panes** were small bodies of ordinary water under the sea's surface (pockets under ledges), their sides drawn
+  before the sea was laid over them. A ray that has gone into the sea now stops looking for other water.
+- **Shallow sea over dark soil** looked dry: the planet's sea has a little of its own colour there too.
+
+Measured on that save: 605 dry voxels -> 76, of them 67 the generated sea's edge (drawn by the planet pass) and 9 left:
+more than two columns from the water. `water_probe` 108 (slots in a pool's wall, down to ground and to water).
+The flat world's water pass, one run each, alone but for one other Godot: 0.109 ms over the pond, 0.138 grazing.

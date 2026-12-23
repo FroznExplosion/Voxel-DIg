@@ -23,6 +23,15 @@ options menu of the flat world. The planet has no shadows yet (step 3).
 - Limits: loose pieces neither cast nor receive (step 3); Godot meshes neither; water glints, foam and caustics keep the
   full sun; under an overhang it is as bright as in open shade (no ambient occlusion yet).
 
+## 2026-12-22: Water touches the voxels in steep dug pits too
+
+From the user's screenshot and save: the first version (below) left slots in steep walls dry and blue panes in the
+water. The filled voxels have their own word a column now and run down to the ground or to the water under
+them; other water under the sea's surface has no sides drawn; shallow sea over dark soil has some colour.
+On that save 605 dry voxels in sight became 76 (67 of them the ocean's own edge). `water_probe` 108, planet
+water 8, flat water 24, flood 8 (4.10 ms worst frame). Also gone: two warnings from `planet_saver.gd`.
+WaterPlan section 23b.
+
 ## 2026-12-22: Water touches the voxels
 - Water is drawn into every open voxel it touches along a bank and down to a rough floor: no more dry gaps
   up to 15 cm wide beside its 20 cm columns, on the planet and in the flat world. The flow is unchanged.

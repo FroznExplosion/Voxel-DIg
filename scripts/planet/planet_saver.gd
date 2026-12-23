@@ -8,6 +8,7 @@ extends Node
 ## Test windows, headless runs and runs with flags never read or write the player's save. `--save=PATH`
 ## gives a run a file of its own; `--save` alone turns saving on in a run with other flags.
 
+const TEST_WINDOW := preload("res://scripts/core/test_window.gd")  ## the script: its function is static
 const EVERY_S := 20.0  ## after a change, at the soonest since the last save
 const BUSY_SHARE := 20.0  ## ... and this many times what the last save took to write
 const NOTE_S := 5.0
@@ -35,10 +36,10 @@ var _new_until := 0
 ## Which file this run uses.
 func choose_path() -> void:
 	var own := ""
-	var on := OS.get_cmdline_user_args().is_empty() and DisplayServer.get_name() != "headless" and not TestWindow.is_test_window()
+	var on := OS.get_cmdline_user_args().is_empty() and DisplayServer.get_name() != "headless" and not TEST_WINDOW.is_test_window()
 	for a in OS.get_cmdline_user_args():
 		if a == "--save":
-			on = not TestWindow.is_test_window()
+			on = not TEST_WINDOW.is_test_window()
 		elif a.begins_with("--save="):
 			own = a.trim_prefix("--save=")
 	path = own if own != "" else ("user://planet_%d.save" % PlanetScene.SEED if on else "")

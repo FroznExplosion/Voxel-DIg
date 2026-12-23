@@ -65,21 +65,23 @@
 //                64 x 64 window of tiles around the camera (205 m: the simulation region). flags bit 0:
 //                it has water; bits 8-31: its slot in the column pool. An entry whose tx, tz is not the
 //                tile asked for is no water there.
-//   water cols   WATER_POOL_UINTS uints (3 MB) in slots of water_slot_uints(column_vox) = n * n * 3,
+//   water cols   WATER_POOL_UINTS uints (4 MB) in slots of water_slot_uints(column_vox) = n * n * 4,
 //                water_pool_slots(column_vox) of them (256 at 10 cm, 1024 at 20, 4096 at 40): the wet
 //                tiles' columns (n = 64 / column_vox per edge), column (lx, lz) at (lz * n + lx) * 2
 //                in its slot, its two spans lowest
 //                first, each packed as water_pack_span (core/water.h): bits 0-19 bottom (signed,
 //                level-0 voxels), 20-29 depth (voxels, at most 1023), 30-31 kind (1 finite, 2 source,
-//                3 flowing); 0 = none. A dry column whose voxels beside water are drawn wet (a bank:
-//                core/water_bank.cpp) has that water's span first, then the mask of its cells: bits
-//                0-15, cell (x, z) at z * e + x, e = min(column_vox, 4) cells along an edge (kind 0,
-//                so no span). Then, at n * n * 2 + lz * n + lx, the column's motion word
+//                3 flowing); 0 = none. Then, at n * n * 2 + lz * n + lx, the column's motion word
 //                (WaterPlan section 11, water_pack_motion): bits 0-3 water falls in over the edge
 //                toward +x, -x, +z, -z; 4-11 the fall's height over the landing span's top (voxels);
 //                12-13 the falling sheet's thickness (1-4 quarters of a column); 14 the landing span
 //                (0 or 1); 16-19 foam (0-15); 20-25 and 26-31 the top span's surface velocity in x
-//                and z (signed, 0.25 m/s). The nearest wet tiles get slots; past the pool's slots the
+//                and z (signed, 0.25 m/s). Then, at
+//                n * n * 3 + lz * n + lx, its bank word (core/water_bank.cpp, water_pack_bank): voxels
+//                beside water drawn wet, over any water of its own: bits 0-15 its cells, (x, z) at
+//                z * e + x, e = min(column_vox, 4) along an edge; 16-25 its top over the tile's bank
+//                base; 26-31 its depth. The tile's column_vox word holds the base in bits 8-31 (signed)
+//                and flags bit 1 says the banks at the sea's level are sea. The nearest wet tiles get slots; past the pool's slots the
 //                rest are not drawn.
 //                After the table, two more uvec4: the box of every drawn span (level-0 voxels: lo.xyz,
 //                then hi.xyz, as ints; lo > hi: none), so rays that miss it skip the walk.
@@ -112,11 +114,11 @@ constexpr uint32_t WATER_SPLASH_BASE = WATER_TABLE + 2;
 constexpr uint32_t WATER_WAVES = WATER_SPLASH_BASE + WATER_SPLASHES * 2;
 constexpr uint32_t WATER_EXTRA_UINTS = WATER_SPLASHES * 8 + 4;  // the splashes and the waves, uploaded together
 constexpr uint32_t WATER_TABLE_UVEC4 = WATER_WAVES + 1;  // the table, the water's box, the splashes, the waves
-constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 3u;  // 256 tiles of 10 cm columns (the finest)
-// A tile's columns x (2 spans + the motion word); a flood down a valley at 20 cm is about 450 tiles.
+constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 4u;  // 256 tiles of 10 cm columns (the finest)
+// A tile's columns x (2 spans + the motion word + the bank word); a flood down a valley at 20 cm is about 450 tiles.
 constexpr uint32_t water_slot_uints(int column_vox) {
 	const uint32_t n = 64u / uint32_t(column_vox);
-	return n * n * 3u;
+	return n * n * 4u;
 }
 constexpr uint32_t water_pool_slots(int column_vox) {
 	return WATER_POOL_UINTS / water_slot_uints(column_vox);

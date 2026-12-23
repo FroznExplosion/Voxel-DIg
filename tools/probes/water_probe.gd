@@ -533,6 +533,37 @@ func _banks(c: int) -> void:
 			"%d voxels, error %d" % [through, vol_err])
 
 
+
+## Slots one voxel wide down the wall beside a pool, far under its floor: one ends on the ground, one in the
+## water of a cave under it (its column has water of its own). Both are drawn full, down to that.
+func _slots(c: int) -> void:
+	w.ground_reset(0)
+	w.ground_box(Vector3i(0, -8, 0), Vector3i(2 * c, 0, 4 * c), false)
+	w.ground_box(Vector3i(2 * c, -25, c), Vector3i(2 * c + 1, 0, c + 1), false)
+	w.ground_box(Vector3i(2 * c, -40, 2 * c), Vector3i(5 * c, -30, 4 * c), false)
+	w.ground_box(Vector3i(2 * c, -40, 3 * c), Vector3i(2 * c + 1, 0, 3 * c + 1), false)
+	var got: Array = []
+	for on: bool in [false, true]:
+		w.set_banks(on)
+		w.create(c, 20000)
+		vol_err = 0
+		w.add_finite(Vector3i(2 * c, -40, 2 * c), Vector3i(3 * c, 4, 2 * c))
+		w.add_finite(Vector3i(0, -8, 0), Vector3i(2 * c, 6, 4 * c))
+		_settle(2000)
+		var n := [0, 0, 0]
+		for y in range(-40, 0):
+			n[0] += 1 if w.debug_drawn(Vector3i(2 * c, y, c)) else 0
+			n[1] += 1 if w.debug_drawn(Vector3i(2 * c, y, 3 * c)) else 0
+			n[2] += 1 if w.debug_drawn(Vector3i(2 * c, y, 0)) else 0  # solid, no slot
+		got.append(n)
+	var cave := 0
+	for s in _spans(2 * c, 3 * c, 2 * c + 1, 3 * c + 1):
+		cave = s.depth
+	check("%d cm: the banks: slots deep in a pool's wall are drawn full, to the ground and to the water under them" % (c * 5),
+			got[0][0] == 0 and got[0][1] == cave and got[1][0] == 23 and got[1][1] == 38 and got[1][2] == 0 and vol_err == 0,
+			"%s without, %s with; %d deep in the cave" % [got[0], got[1], cave])
+
+
 func _run() -> void:
 	w = VoxelWater.new()
 	for c in SIZES:
@@ -546,5 +577,6 @@ func _run() -> void:
 		_falls(c)
 		_worker(c)
 		_banks(c)
+		_slots(c)
 	var st: Dictionary = w.get_stats()
 	note("columns refused for want of a third span (last run): %d" % st.overflow_refused)
