@@ -75,6 +75,7 @@ func _case(c: Array) -> void:
 	var phys := VoxelPhysics.new()
 	phys.create(rings)
 	phys.write_back = false
+	phys.breaking = false  # when it is told to (--break)
 	phys.debug_record_impacts(true)
 	# From 20 m under the ground: whole.
 	var lo := Vector3i(int(spot.x * 20.0), int((top - 20.0) * 20.0) - size.y, int(spot.y * 20.0))
@@ -104,7 +105,7 @@ func _case(c: Array) -> void:
 			after.append(bs.step_ms_last)
 			awake.append(int(bs.awake))
 			# What touches what, found our way and Jolt's (core/compound_collide): now and then, and when a step was slow.
-			if after.size() % 25 == 0 or (bs.step_ms_last > 10.0 and slow.size() < 6):
+			if after.size() % 6 == 0 or (bs.step_ms_last > 10.0 and slow.size() < 6):
 				var k: Array = phys.debug_contacts()
 				ours = maxf(ours, k[0])
 				theirs = maxf(theirs, k[1])

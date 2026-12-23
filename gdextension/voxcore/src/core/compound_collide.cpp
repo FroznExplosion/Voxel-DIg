@@ -61,7 +61,9 @@ void collide_hull_compound(const JPH::Shape *s1, const JPH::Shape *s2, JPH::Vec3
 			planes.push_back(p.GetTransformed(to2));
 		}
 	}
-	const float apart = settings.mMaxSeparationDistance + 1.0e-3f;
+	// Jolt's hull is a smaller one with a rounded skin of its convex radius: at an edge it stands out of its own faces a
+	// little (3 mm were seen), never by more than the skin.
+	const float apart = settings.mMaxSeparationDistance + hull->GetConvexRadius();
 	size_t last = 0;  // the face that ruled out the box before: likely this one's too
 	for (int i = 0; i < n && !collector.ShouldEarlyOut(); ++i) {
 		const JPH::CompoundShape::SubShape &sub = c2->GetSubShape(found[size_t(i)]);

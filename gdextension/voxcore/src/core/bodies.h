@@ -16,10 +16,15 @@
 //     holes when rotated) into one Fill op with all its values; the main thread hands it to
 //     `write` and removes the body once it is applied. If it woke meanwhile, the result is dropped.
 //
+//   - A big piece breaks when it lands hard (Docs/BreakPlan.md step 2): one falling fast is split on a worker
+//     (core/body_break) and its fragments' grids go to the renderer with their shapes ready; a step that takes BREAK_AT's worth
+//     of energy from it puts them in its place in that same frame. With no room for them, or nothing ready, it lands whole.
+//
 // Units: metres, Y up. A body's pose is the transform of its grid's corner (the island's lo corner,
 // voxel (0, 0, 0)), in world space.
 #pragma once
 
+#include "core/body_break.h"
 #include "core/body_grid.h"
 #include "core/physics_world.h"
 #include "core/rings.h"
@@ -31,6 +36,10 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+
+namespace JPH {
+class Shape;
+}
 
 namespace vox {
 
@@ -173,6 +182,15 @@ public:
 		int in_water = 0;             // live bodies partly under water (last update)
 		uint64_t splashes_total = 0;  // bodies that hit the water falling
 		double water_ms_last = 0;     // buoyancy's main-thread ms
+		uint64_t broken_total = 0;    // pieces that broke
+		uint64_t fragments_total = 0; // ... into so many
+		uint64_t broken_late = 0;     // ... some frames after the hit
+		uint64_t unbroken_unready = 0; // hit hard enough, but their fragments were not ready in time
+		uint64_t unbroken_pool = 0;   // ... those of them for which the renderer had no room
+		uint64_t unbroken_room = 0;   // ... no room for them under the cap
+		int preparing = 0;            // pieces falling with fragments made or being made
+		double break_ms_last = 0;     // worker ms of making the last ones, shapes and all
+		double swap_ms_last = 0;      // main-thread ms of the last break
 	};
 	Stats stats() const;
 	// PROBES: every live body where it is now, its boxes (or hull) against the ground's: the ms of finding what touches (the best of
@@ -197,6 +215,27 @@ public:
 		float vel[3] = { 0, 0, 0 }, spin[3] = { 0, 0, 0 };  // before the step
 	};
 	static constexpr float IMPACT_MIN = 0.5f;  // m/s
+
+	// Breaking on impact. Speeds are energies per kg as the speed they are worth, sqrt(2 E / m) (Docs/BreakPlan.md has what falls
+	// were measured at): settling and rolling stay under 3 m/s.
+	static constexpr float BREAK_AT = 5.f;        // m/s: what a step must take
+	static constexpr float BREAK_READY = 4.f;     // m/s: its fragments are made from here on
+	static constexpr uint32_t BREAK_VOXELS = 200000;    // a 3 m cube; smaller ones land whole
+	static constexpr uint32_t BREAK_AGAIN = 1000000;    // a fragment this big (a 5 m cube) breaks once more
+	static constexpr float BREAK_KEEP = 0.5f;     // of the speed before the hit, in each fragment
+	// ... and this much of it outwards, square to the fall, for the outermost (less further in): on a level floor a block would
+	// only crack, and stand there.
+	static constexpr float BREAK_OUT = 0.5f;
+	static constexpr float BREAK_OUT_MOST = 6.f;  // m/s
+	static constexpr float BREAK_LATE = 0.25f;    // s after the hit in which it still breaks, if they were not ready
+	void set_breaking(bool on) { breaking_ = on; }
+	bool breaking() const { return breaking_; }
+	// A renderer draws the bodies: a piece breaks only once it has the fragments' grids (prepared_grids).
+	void set_drawn(bool on) { drawn_ = on; }
+	// The grids of fragments waiting for their piece to land.
+	void prepared_grids(std::vector<std::shared_ptr<const BodyGrid>> &out) const;
+	// None is kept (pieces still in the world need the renderer's room).
+	void drop_prepared();
 	void record_impacts(bool on);
 	void take_impacts(std::vector<Impact> &out) { out.swap(impacts_); impacts_.clear(); }
 	void set_max_bodies(int n) { max_bodies_ = n; }
@@ -205,6 +244,7 @@ public:
 private:
 	struct Shape;
 	struct Settle;
+	struct Broken;
 	struct Entry {
 		uint32_t id = 0;
 		std::shared_ptr<const BodyGrid> grid;
@@ -231,15 +271,21 @@ private:
 		float wet = 0.f;          // the share of it under water at the last update
 		float wet_slept = 0.f;    // ... when it was last seen asleep (the water moving wakes it)
 		float flow_slept[2] = { 0.f, 0.f };  // ... and the current then
+		std::shared_ptr<Broken> broken;      // its fragments, ready
+		bool breaking = false;               // some are being made
+		float broken_for = 0.f;              // m/s they are (being) made for
+		float hit_age = -1.f;                // s since it was hit hard enough with none ready (under 0: it was not)
 	};
 	PhysicsWorld &world_;
 	std::unique_ptr<JobPool> pool_;         // shapes
 	std::unique_ptr<JobPool> settle_pool_;  // write-backs: a big one holds up no new piece's shape
+	std::unique_ptr<JobPool> break_pool_;   // fragments
 	std::vector<Entry> entries_;
 	std::mutex shapes_mutex_;
 	std::vector<std::unique_ptr<Shape>> shapes_;  // finished on workers
 	std::unordered_map<uint32_t, std::shared_ptr<Shape>> waiting_shapes_;  // by body id, until added
 	std::vector<std::unique_ptr<Settle>> settles_;  // finished on workers (under shapes_mutex_)
+	std::vector<std::shared_ptr<Broken>> brokens_;  // the same
 	mutable std::mutex snap_mutex_;
 	std::vector<ObjectView> snap_;
 	uint64_t next_order_ = 0;
@@ -253,6 +299,20 @@ private:
 	std::unique_ptr<Listener> listener_;
 	std::vector<Impact> impacts_;
 	uint64_t steps_ = 0;
+	bool breaking_ = true;
+	bool drawn_ = false;
+	struct Before {  // a body before the step
+		const void *body;  // JPH::Body
+		uint32_t id;
+		double energy;     // J
+		float v[3], w[3];  // m/s, rad/s
+	};
+	static std::unique_ptr<Shape> make_shape(uint32_t id, const BodyGrid &grid, float density);
+	static bool may_break(const Entry &e);
+	void prepare_breaks(const std::vector<Before> &before);
+	void hits(const std::vector<Before> &before, float dt);
+	bool break_entry(size_t i, const Before *before);
+	bool start_body(Entry &e, const JPH::Shape *shape);
 
 	struct Walker {
 		bool on = false;

@@ -1,6 +1,6 @@
 # Plan: big pieces break when they land hard
 
-Status: **approved 2026-12-23, rough chunks. Step 1 done** (Status.md); nothing breaks in the game yet.
+Status: **approved 2026-12-23, rough chunks. Steps 1 and 2 done** (Status.md): big pieces break in the game.
 Follows [Handoff-BigPieces.md](Handoff-BigPieces.md).
 
 ## What was measured
@@ -50,20 +50,22 @@ upright bounds: under 1 ms since step 1 (`core/compound_collide`).
 3. **How many.** By the hit: about 6 at 5 m/s, 16 at 10, 24 at 15 and more; on average at least 0.1 M voxels each (a 2.3 m
    cube), and never more than there is room for under the 32 bodies. A break never pushes another piece out.
 4. **How they move.** Each keeps its place and half of the speed and spin its part of the piece had before the hit, so the top
-   comes down on the bottom instead of stopping in the air.
+   comes down on the bottom instead of stopping in the air. *(As built: and up to 6 m/s outwards, or a block landing square on a level
+   floor only cracks.)*
 5. **Again.** A fragment over 1 M voxels (a 5 m cube) may break once more by the same rule. No others: 20 to 90 later hits over
    4 m/s were counted a fall.
 6. **What they collide as.** Their convex hull, with the voxels' exact mass. One that fills under 70% of its hull (a shell, an
    arch) keeps its boxes and does not count as breakable into more than 8.
 7. **Voxels.** Each goes to exactly one fragment. Loose crumbs of a split (under 64 voxels) stay with the fragment they touch.
-   Written back when at rest, as now.
+   *(As built: anything under a 1 m cube goes with the neighbour it touches most.)* Written
+   back when at rest, as now.
 
 ## Steps, each probed, measured and merged on its own
 
 1. *(Done.)* **The split and the hulls** (`core/body_break`, hulls in `BodySet`), still off in the game: the split faster (whole bricks
    copied, several workers), fragments in one connected piece each, saves and the planet's switches keep them. Probe: no voxel
    lost, over solid, hollow and thin pieces.
-2. **Breaking on impact**, in the game: recording hits, getting ready while falling, the swap, the limits above. Probe: nothing breaks under the limit, voxels before = after across a break, caps and a full pool.
+2. *(Done.)* **Breaking on impact**, in the game: recording hits, getting ready while falling, the swap, the limits above. Probe: nothing breaks under the limit, voxels before = after across a break, caps and a full pool.
 3. **Seen and timed**: `--fall --big` with breaking (no frame over 20 ms, 33 for the 45 m tower, on a quiet machine; in the
    picture in every frame), the planet's parts, the numbers above tuned, Status.md and PerfAndVisuals.md.
 

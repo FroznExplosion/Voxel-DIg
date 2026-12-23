@@ -69,6 +69,9 @@ public:
 	// kg/m^3 of bodies made from now on (under 1,000 floats); 0, the default: each by its voxels'
 	// materials (core/bodies.h material_density: rock 2,600, snow 450 floats).
 	void set_body_density(float d);
+	// Big pieces break when they land hard (core/bodies BREAK_AT; Docs/BreakPlan.md). On.
+	void set_breaking(bool on);
+	bool get_breaking() const { return breaking_; }
 	// The planet's area switches (Docs/PlanetPlan.md section 17). The world here is always the rings'
 	// grid laid flat (metres, y up): on the planet, down is toward its centre everywhere.
 	// take_bodies_from: the other physics' bodies go on falling here, turned to this grid's heading.
@@ -163,6 +166,7 @@ private:
 	std::vector<vox::ObjectView> shown_;  // debug_show_piece (under offered_mutex_)
 	std::atomic<bool> drawn_{ false };
 	int fake_gpu_ = -1;
+	bool breaking_ = true;
 	void take_offered();
 	// Specks waiting for the sectors under them (B7), with frames waited.
 	std::vector<std::pair<vox::RingSet::Detached, int>> specks_;

@@ -515,6 +515,9 @@ void break_grid(const BodyGrid &g, const BreakPattern &p, std::vector<Fragment> 
 			shift[k] = lo[k] & 15;
 		}
 		const std::shared_ptr<BodyGrid> grid = body_grid_of(dims, shift, w, mass);
+		for (int k = 0; k < 3; ++k) {
+			grid->mid[k] = float(fr.mid[k] - fr.lo[k]);
+		}
 		grid->breaks = uint8_t(std::min(255, g.breaks + 1));
 		fr.grid = grid;
 		out.push_back(std::move(fr));

@@ -128,7 +128,7 @@ probes at each. On the way:
 
 ## Not in this handoff
 
-- **Breaking on impact.** A 10 m cube will land whole and look odd. It is the natural next step: it needs
+- **Breaking on impact.** *(Done since: [BreakPlan.md](BreakPlan.md).)* A 10 m cube will land whole and look odd. It is the natural next step: it needs
   bodies that can be cut while they move, and step 3's bricks make that cheap.
 - **Stress (P3b).** A tower on a one-voxel neck still stands.
 - Tile lists or a tree for the objects pass, unless step 3's timing asks for one.

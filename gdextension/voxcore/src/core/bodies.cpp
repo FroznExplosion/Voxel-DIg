@@ -37,6 +37,7 @@ constexpr double FOCUS_MARGIN = 0.5;       // m of terrain collision around a bo
 constexpr double FOCUS_BELOW = 3.0;        // and this much more below it (it falls into it; far sectors take a few frames)
 constexpr double DROP_BELOW = 200.0;       // m under where it was cut: fell out of the world
 constexpr float HULL_FILL = 0.7f;          // a fragment filling less of its hull (a shell, an arch) keeps its boxes
+constexpr int BREAK_BOXES = 4000;           // boxes of fragments that keep them: more, and it breaks into 8 at most
 constexpr int SETTLE_FRAMES = 30;          // asleep this long: written back into the world
 constexpr int SHOWN_WAIT = 60;             // a written body stays drawn this long at most
 constexpr int WRITE_RETRY_FRAMES = 30;     // the world had no room for it: offered again this much later
@@ -50,6 +51,14 @@ struct BodySet::Shape {
 	JPH::RefConst<JPH::Shape> shape;
 	int boxes = 0;
 	float fill = 0.f;
+	double ms = 0;
+};
+
+struct BodySet::Broken {
+	uint32_t id = 0;
+	float speed = 0.f;  // m/s they were made for
+	std::vector<Fragment> parts;
+	std::vector<std::unique_ptr<Shape>> shapes;
 	double ms = 0;
 };
 
@@ -297,15 +306,286 @@ double kinetic(const JPH::Body &b) {
 }
 } // namespace
 
+// Never over the voxels or the breaks that are left to it (Docs/BreakPlan.md).
+bool BodySet::may_break(const Entry &e) {
+	return e.grid && e.grid->voxels >= BREAK_VOXELS && (e.grid->breaks == 0 || (e.grid->breaks == 1 && e.grid->voxels >= BREAK_AGAIN));
+}
+
+void BodySet::prepared_grids(std::vector<std::shared_ptr<const BodyGrid>> &out) const {
+	for (const Entry &e : entries_) {
+		for (size_t i = 0; e.broken && i < e.broken->parts.size(); ++i) {
+			out.push_back(e.broken->parts[i].grid);
+		}
+	}
+}
+
+void BodySet::drop_prepared() {
+	for (Entry &e : entries_) {
+		e.broken.reset();
+	}
+}
+
+// Fragments for what falls fast, on a worker: made for a hit half as fast again, and once more when it is faster than that.
+void BodySet::prepare_breaks(const std::vector<Before> &before) {
+	std::vector<std::shared_ptr<Broken>> done;
+	{
+		std::lock_guard<std::mutex> lock(shapes_mutex_);
+		done.swap(brokens_);
+	}
+	for (std::shared_ptr<Broken> &b : done) {
+		stats_.break_ms_last = b->ms;
+		for (Entry &e : entries_) {
+			if (e.id == b->id) {
+				e.breaking = false;
+				if (b->parts.size() > 1) {
+					e.broken = std::move(b);  // (the ones before are drawn no more than these yet: they go)
+				}
+				break;
+			}
+		}
+	}
+	int falling = 0;
+	for (const Entry &e : entries_) {
+		falling += e.breaking || e.broken ? 1 : 0;
+	}
+	stats_.preparing = falling;
+	const JPH::PhysicsSystem &sys = world_.impl().system;
+	for (const Before &x : before) {
+		const auto it = std::find_if(entries_.begin(), entries_.end(), [&x](const Entry &e) { return e.id == x.id; });
+		if (it == entries_.end() || it->state != Entry::LIVE || !may_break(*it)) {
+			continue;
+		}
+		Entry &e = *it;
+		const JPH::Body *b = sys.GetBodyLockInterfaceNoLock().TryGetBody(JPH::BodyID(e.body));
+		const double mass = 1.0 / double(b->GetMotionProperties()->GetInverseMass());
+		const float speed = float(std::sqrt(2.0 * kinetic(*b) / mass));
+		if (speed < 0.5f * BREAK_READY && e.hit_age < 0.f && !e.breaking && e.broken_for > 0.f) {
+			e.broken.reset();  // it came to rest whole, or nearly: their room is for others
+			e.broken_for = 0.f;
+			continue;
+		}
+		// 6 for a hit worth 5 m/s, 16 for 10, 24 from 14 on.
+		const auto chunks = [](float v) { return std::clamp(int(std::lround(6.f + 2.f * (v - 5.f))), 6, 24); };
+		if (e.breaking || speed < BREAK_READY || speed <= e.broken_for || (e.broken && chunks(e.broken_for) == 24)) {
+			continue;
+		}
+		const int others = std::max(1, falling + (e.broken ? 0 : 1));
+		BreakPattern p;
+		p.most = room() / others + 1;
+		p.chunks = std::min({ chunks(1.5f * speed), p.most, int(e.grid->voxels / 100000u) });
+		if (p.chunks < 2) {
+			continue;
+		}
+		p.salt = e.id;
+		// Where it will hit: the corner of its box that comes down first, were the ground a metre under the lowest.
+		const JPH::RVec3 com = b->GetCenterOfMassPosition();
+		const JPH::Quat q = b->GetRotation();
+		double soonest = 1e30;
+		for (int c = 0; c < 8; ++c) {
+			float at[3];
+			for (int k = 0; k < 3; ++k) {
+				at[k] = ((c >> k) & 1) ? float(e.grid->dims[k]) : 0.f;
+			}
+			const JPH::RVec3 w = JPH::RVec3(JPH::Real(e.pose.pos[0]), JPH::Real(e.pose.pos[1]), JPH::Real(e.pose.pos[2])) + q * (JPH::Vec3(at[0], at[1], at[2]) * VOXEL_SIZE_M);
+			const float down = -(b->GetLinearVelocity() + b->GetAngularVelocity().Cross(JPH::Vec3(w - com))).GetY();
+			const double t = (double(w.GetY()) - e.lo[1] + 1.0) / double(std::max(down, 0.1f));
+			if (t < soonest) {
+				soonest = t;
+				for (int k = 0; k < 3; ++k) {
+					p.at[k] = 0.1f * float(e.grid->dims[k]) + 0.8f * at[k];
+				}
+			}
+		}
+		falling += e.broken ? 0 : 1;
+		e.breaking = true;
+		e.broken_for = 1.5f * speed;
+		const uint32_t id = e.id;
+		const float to = e.broken_for;
+		const std::shared_ptr<const BodyGrid> grid = e.grid;
+		const float scale = e.density / std::max(1.f, grid->density);  // a density set by hand (set_density)
+		break_pool_->push(0, [this, id, to, grid, p, scale]() {
+			const auto t0 = Clock::now();
+			auto b = std::make_shared<Broken>();
+			b->id = id;
+			b->speed = to;
+			auto make = [&](const BreakPattern &with) {
+				b->parts.clear();
+				b->shapes.clear();
+				break_grid(*grid, with, b->parts);
+				int boxes = 0;
+				for (const Fragment &f : b->parts) {
+					b->shapes.push_back(make_shape(0, *f.grid, f.grid->density * scale));
+					boxes += b->shapes.back()->fill > 0.f ? 0 : b->shapes.back()->boxes;
+				}
+				return boxes;
+			};
+			// Those that are not nearly convex collide by their boxes: many of them lying on one another are slow.
+			if (make(p) > BREAK_BOXES && p.chunks > 8) {
+				BreakPattern few = p;
+				few.chunks = few.most = 8;
+				make(few);
+			}
+			b->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+			std::lock_guard<std::mutex> lock(shapes_mutex_);
+			brokens_.push_back(std::move(b));
+		});
+	}
+}
+
+// What this step stopped hard enough breaks.
+void BodySet::hits(const std::vector<Before> &before, float dt) {
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		Entry &e = entries_[i];
+		if (e.hit_age < 0.f) {
+			continue;
+		}
+		e.hit_age += dt;
+		const uint64_t no_room = stats_.unbroken_room;
+		if (e.state == Entry::LIVE && break_entry(i, nullptr)) {
+			stats_.broken_late++;
+			--i;
+		} else if (stats_.unbroken_room > no_room) {
+			e.hit_age = -1.f;
+		} else if (e.hit_age > BREAK_LATE || (!e.breaking && !e.broken)) {
+			stats_.unbroken_unready++;
+			stats_.unbroken_pool += e.broken && drawn_ && std::any_of(e.broken->parts.begin(), e.broken->parts.end(), [](const Fragment &f) { return f.grid->gpu.load() == BodyGrid::NO_ROOM; }) ? 1 : 0;
+			e.hit_age = -1.f;
+		}
+	}
+	for (const Before &x : before) {
+		const auto it = std::find_if(entries_.begin(), entries_.end(), [&x](const Entry &e) { return e.id == x.id; });
+		if (it == entries_.end() || it->state != Entry::LIVE || !may_break(*it) || it->hit_age >= 0.f) {
+			continue;
+		}
+		const JPH::Body *b = static_cast<const JPH::Body *>(x.body);
+		const double lost = 2.0 * (x.energy - kinetic(*b)) * double(b->GetMotionProperties()->GetInverseMass());
+		if (lost < double(BREAK_AT) * double(BREAK_AT)) {
+			continue;
+		}
+		const uint64_t no_room = stats_.unbroken_room;
+		if (!break_entry(size_t(it - entries_.begin()), &x) && stats_.unbroken_room == no_room) {
+			if (it->breaking || it->broken) {
+				it->hit_age = 0.f;  // a few frames more
+			} else {
+				stats_.unbroken_unready++;
+			}
+		}
+	}
+}
+
+// Its fragments in its place: where they are in it, with BREAK_KEEP of the speed they had in it before the hit (`before`
+// null: some frames later, with the speed it has). False: not ready, or no room.
+bool BodySet::break_entry(size_t i, const Before *before) {
+	const std::shared_ptr<Broken> broken = entries_[i].broken;
+	if (!broken) {
+		return false;
+	}
+	for (size_t k = 0; k < broken->parts.size(); ++k) {
+		if (!broken->shapes[k]->shape || (drawn_ && broken->parts[k].grid->gpu.load() != BodyGrid::DRAWABLE)) {
+			return false;
+		}
+	}
+	if (int(broken->parts.size()) - 1 > max_bodies_ - int(entries_.size())) {
+		stats_.unbroken_room++;
+		entries_[i].broken.reset();
+		return false;
+	}
+	const auto t0 = Clock::now();
+	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+	Entry old = entries_[i];
+	const JPH::BodyID was(old.body);
+	const JPH::RVec3 com = bi.GetCenterOfMassPosition(was);
+	const JPH::Vec3 v = before ? JPH::Vec3(before->v[0], before->v[1], before->v[2]) * BREAK_KEEP : bi.GetLinearVelocity(was);
+	const JPH::Vec3 w = before ? JPH::Vec3(before->w[0], before->w[1], before->w[2]) * BREAK_KEEP : bi.GetAngularVelocity(was);
+	const JPH::Vec3 fall = before ? JPH::Vec3(before->v[0], before->v[1], before->v[2]) : JPH::Vec3::sZero();
+	const JPH::Vec3 along = fall.NormalizedOr(JPH::Vec3::sZero());
+	remove(entries_[i]);
+	entries_.erase(entries_.begin() + std::ptrdiff_t(i));
+	const auto place = [](const BodyPose &p, const double at[3], double out[3]) {
+		const JPH::Vec3 r = JPH::Quat(p.rot[0], p.rot[1], p.rot[2], p.rot[3]) * (JPH::Vec3(float(at[0]), float(at[1]), float(at[2])) * VOXEL_SIZE_M);
+		for (int k = 0; k < 3; ++k) {
+			out[k] = p.pos[k] + double(r[k]);
+		}
+	};
+	const auto arm_of = [&](const Fragment &f) {
+		double mid[3];
+		place(old.pose, f.mid, mid);
+		return JPH::Vec3(JPH::RVec3(JPH::Real(mid[0]), JPH::Real(mid[1]), JPH::Real(mid[2])) - com);
+	};
+	float widest = 0.01f;  // m
+	for (const Fragment &f : broken->parts) {
+		const JPH::Vec3 arm = arm_of(f);
+		widest = std::max(widest, (arm - along * arm.Dot(along)).Length());
+	}
+	for (size_t k = 0; k < broken->parts.size(); ++k) {
+		const Fragment &f = broken->parts[k];
+		const Shape &s = *broken->shapes[k];
+		Entry e;
+		e.id = g_next_id++;
+		e.order = next_order_++;
+		e.grid = f.grid;
+		e.density = f.grid->density * old.density / std::max(1.f, old.grid->density);
+		e.pose = old.pose;
+		e.prev = old.prev;
+		const double lo[3] = { double(f.lo[0]), double(f.lo[1]), double(f.lo[2]) };
+		place(old.pose, lo, e.pose.pos);
+		place(old.prev, lo, e.prev.pos);
+		const JPH::Vec3 arm = arm_of(f);
+		const JPH::Vec3 fv = v + w.Cross(arm) + (arm - along * arm.Dot(along)) * (std::min(BREAK_OUT * fall.Length(), BREAK_OUT_MOST) / widest);
+		for (int a = 0; a < 3; ++a) {
+			e.vel[a] = fv[a];
+			e.spin[a] = w[a];
+		}
+		e.spawn_y = old.spawn_y;
+		e.came = old.came;
+		e.wet = old.wet;
+		e.state = Entry::WAITING;
+		start_body(e, s.shape.GetPtr());
+		stats_.boxes_last = s.boxes;
+		stats_.hulls_total += s.fill > 0.f ? 1 : 0;
+		stats_.fragments_total++;
+		entries_.push_back(std::move(e));
+	}
+	stats_.broken_total++;
+	stats_.swap_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+	return true;
+}
+
+// Into the Jolt world where it is, with its speed. False when that has no room.
+bool BodySet::start_body(Entry &e, const JPH::Shape *shape) {
+	JPH::BodyInterface &bi = world_.impl().system.GetBodyInterfaceNoLock();
+	JPH::BodyCreationSettings bcs(shape, JPH::RVec3(JPH::Real(e.pose.pos[0]), JPH::Real(e.pose.pos[1]), JPH::Real(e.pose.pos[2])),
+			JPH::Quat(e.pose.rot[0], e.pose.rot[1], e.pose.rot[2], e.pose.rot[3]).Normalized(), JPH::EMotionType::Dynamic, Layers::MOVING);
+	bcs.mLinearVelocity = JPH::Vec3(e.vel[0], e.vel[1], e.vel[2]);
+	bcs.mAngularVelocity = JPH::Vec3(e.spin[0], e.spin[1], e.spin[2]);
+	bcs.mFriction = 0.8f;
+	bcs.mRestitution = 0.05f;
+	const JPH::BodyID id = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);
+	if (id.IsInvalid()) {
+		return false;
+	}
+	e.body = id.GetIndexAndSequenceNumber();
+	e.state = Entry::LIVE;
+	e.in_jolt = true;
+	const JPH::AABox box = bi.GetTransformedShape(id).GetWorldSpaceBounds();
+	for (int k = 0; k < 3; ++k) {
+		e.lo[k] = double(box.mMin[k]);
+		e.hi[k] = double(box.mMax[k]);
+	}
+	return true;
+}
+
 BodySet::BodySet(PhysicsWorld &world, int threads) :
 		world_(world) {
 	pool_ = std::make_unique<JobPool>(std::max(1, threads));
 	settle_pool_ = std::make_unique<JobPool>(1);
+	break_pool_ = std::make_unique<JobPool>(1);
 }
 
 BodySet::~BodySet() {
 	pool_.reset();  // workers post into shapes_ and settles_
 	settle_pool_.reset();
+	break_pool_.reset();
 	record_impacts(false);
 	walker_drop();
 	for (Entry &e : entries_) {
@@ -403,6 +683,87 @@ void BodySet::write_carried(const Carried &c, std::vector<EditOp> &ops) {
 	voxelize(*c.grid, c.pose, ops, voxels);
 }
 
+// The collision shape, on a worker: greedy boxes per 64^3 tile of the grid, or a fragment's hull.
+std::unique_ptr<BodySet::Shape> BodySet::make_shape(uint32_t id, const BodyGrid &grid, float density) {
+	const auto t0 = Clock::now();
+	const float vs = VOXEL_SIZE_M;
+	std::vector<VoxBox> boxes;
+	std::vector<JPH::Vec3> centres, halves;
+	auto occ = std::make_unique<SectorOccupancy>();
+	const int32_t *dm = grid.dims;
+	for (int32_t tz = 0; tz < dm[2]; tz += 64) {
+		for (int32_t ty = 0; ty < dm[1]; ty += 64) {
+			for (int32_t tx = 0; tx < dm[0]; tx += 64) {
+				if (!grid.tile(tx, ty, tz, *occ)) {
+					continue;
+				}
+				boxes.clear();
+				decompose_boxes(*occ, boxes);
+				for (const VoxBox &b : boxes) {
+					halves.push_back(JPH::Vec3(float(b.hi[0] - b.lo[0]), float(b.hi[1] - b.lo[1]), float(b.hi[2] - b.lo[2])) * (0.5f * vs));
+					centres.push_back(JPH::Vec3(float(tx * 2 + b.lo[0] + b.hi[0]), float(ty * 2 + b.lo[1] + b.hi[1]), float(tz * 2 + b.lo[2] + b.hi[2])) * (0.5f * vs));
+				}
+			}
+		}
+	}
+	auto s = std::make_unique<Shape>();
+	s->id = id;
+	s->boxes = int(halves.size());
+	auto box = [&](size_t i) {
+		JPH::BoxShape *b = new JPH::BoxShape(halves[i], BODY_CONVEX_RADIUS);
+		b->SetDensity(density);
+		return b;
+	};
+	if (grid.breaks > 0 && halves.size() > 1) {
+		// Its hull (boxes on a slanted break are stairs of thousands: two such faces took 50 to 1,000 ms a step, hulls
+		// 6 to 20, Docs/BreakPlan.md), from its farthest corners along 160 directions spread over the sphere.
+		JPH::Array<JPH::Vec3> pts;
+		for (int i = 0; i < 160; ++i) {
+			const float y = 1.f - 2.f * (float(i) + 0.5f) / 160.f, r = std::sqrt(1.f - y * y), a = 2.39996323f * float(i);
+			const JPH::Vec3 d(r * std::cos(a), y, r * std::sin(a)), ad = d.Abs();
+			float most = -1e30f;
+			size_t at = 0;
+			for (size_t k = 0; k < halves.size(); ++k) {
+				const float v = centres[k].Dot(d) + halves[k].Dot(ad);
+				if (v > most) {
+					most = v;
+					at = k;
+				}
+			}
+			pts.push_back(centres[at] + halves[at] * d.GetSign());
+		}
+		JPH::ConvexHullShapeSettings hs(pts, BODY_CONVEX_RADIUS);
+		JPH::ShapeSettings::ShapeResult res = hs.Create();
+		const float volume = float(grid.voxels) * vs * vs * vs;
+		if (res.IsValid() && volume >= HULL_FILL * res.Get()->GetVolume()) {
+			s->fill = volume / res.Get()->GetVolume();
+			static_cast<JPH::ConvexShape *>(res.Get().GetPtr())->SetDensity(density * s->fill);
+			s->shape = res.Get();
+		}
+	}
+	if (s->shape) {
+		// (the hull)
+	} else if (halves.size() == 1) {
+		JPH::RotatedTranslatedShapeSettings rts(centres[0], JPH::Quat::sIdentity(), box(0));
+		JPH::ShapeSettings::ShapeResult res = rts.Create();
+		if (res.IsValid()) {
+			s->shape = res.Get();
+		}
+	} else if (halves.size() > 1) {
+		JPH::StaticCompoundShapeSettings settings;
+		settings.mSubShapes.reserve(halves.size());
+		for (size_t i = 0; i < halves.size(); ++i) {
+			settings.AddShape(centres[i], JPH::Quat::sIdentity(), box(i));
+		}
+		JPH::ShapeSettings::ShapeResult res = settings.Create();
+		if (res.IsValid()) {
+			s->shape = res.Get();
+		}
+	}
+	s->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+	return s;
+}
+
 void BodySet::add_entry(Entry &&e) {
 	e.id = g_next_id++;
 	e.order = next_order_++;
@@ -423,87 +784,11 @@ void BodySet::add_entry(Entry &&e) {
 	entries_.push_back(e);
 	stats_.added_total++;
 
-	// The collision shape on a worker: greedy boxes per 64^3 tile of the grid.
 	const uint32_t id = e.id;
 	std::shared_ptr<const BodyGrid> grid = e.grid;
 	const float density = e.density;
 	pool_->push(0, [this, id, grid, density]() {
-		const auto t0 = Clock::now();
-		const float vs = VOXEL_SIZE_M;
-		std::vector<VoxBox> boxes;
-		std::vector<JPH::Vec3> centres, halves;
-		auto occ = std::make_unique<SectorOccupancy>();
-		const int32_t *dm = grid->dims;
-		for (int32_t tz = 0; tz < dm[2]; tz += 64) {
-			for (int32_t ty = 0; ty < dm[1]; ty += 64) {
-				for (int32_t tx = 0; tx < dm[0]; tx += 64) {
-					if (!grid->tile(tx, ty, tz, *occ)) {
-						continue;
-					}
-					boxes.clear();
-					decompose_boxes(*occ, boxes);
-					for (const VoxBox &b : boxes) {
-						halves.push_back(JPH::Vec3(float(b.hi[0] - b.lo[0]), float(b.hi[1] - b.lo[1]), float(b.hi[2] - b.lo[2])) * (0.5f * vs));
-						centres.push_back(JPH::Vec3(float(tx * 2 + b.lo[0] + b.hi[0]), float(ty * 2 + b.lo[1] + b.hi[1]), float(tz * 2 + b.lo[2] + b.hi[2])) * (0.5f * vs));
-					}
-				}
-			}
-		}
-		auto s = std::make_unique<Shape>();
-		s->id = id;
-		s->boxes = int(halves.size());
-		auto box = [&](size_t i) {
-			JPH::BoxShape *b = new JPH::BoxShape(halves[i], BODY_CONVEX_RADIUS);
-			b->SetDensity(density);
-			return b;
-		};
-		if (grid->breaks > 0 && halves.size() > 1) {
-			// Its hull (boxes on a slanted break are stairs of thousands: two such faces took 50 to 1,000 ms a step, hulls
-			// 6 to 20, Docs/BreakPlan.md), from its farthest corners along 160 directions spread over the sphere.
-			JPH::Array<JPH::Vec3> pts;
-			for (int i = 0; i < 160; ++i) {
-				const float y = 1.f - 2.f * (float(i) + 0.5f) / 160.f, r = std::sqrt(1.f - y * y), a = 2.39996323f * float(i);
-				const JPH::Vec3 d(r * std::cos(a), y, r * std::sin(a)), ad = d.Abs();
-				float most = -1e30f;
-				size_t at = 0;
-				for (size_t k = 0; k < halves.size(); ++k) {
-					const float v = centres[k].Dot(d) + halves[k].Dot(ad);
-					if (v > most) {
-						most = v;
-						at = k;
-					}
-				}
-				pts.push_back(centres[at] + halves[at] * d.GetSign());
-			}
-			JPH::ConvexHullShapeSettings hs(pts, BODY_CONVEX_RADIUS);
-			JPH::ShapeSettings::ShapeResult res = hs.Create();
-			const float volume = float(grid->voxels) * vs * vs * vs;
-			if (res.IsValid() && volume >= HULL_FILL * res.Get()->GetVolume()) {
-				s->fill = volume / res.Get()->GetVolume();
-				static_cast<JPH::ConvexShape *>(res.Get().GetPtr())->SetDensity(density * s->fill);
-				s->shape = res.Get();
-			}
-		}
-		if (s->shape) {
-			// (the hull)
-		} else if (halves.size() == 1) {
-			JPH::RotatedTranslatedShapeSettings rts(centres[0], JPH::Quat::sIdentity(), box(0));
-			JPH::ShapeSettings::ShapeResult res = rts.Create();
-			if (res.IsValid()) {
-				s->shape = res.Get();
-			}
-		} else if (halves.size() > 1) {
-			JPH::StaticCompoundShapeSettings settings;
-			settings.mSubShapes.reserve(halves.size());
-			for (size_t i = 0; i < halves.size(); ++i) {
-				settings.AddShape(centres[i], JPH::Quat::sIdentity(), box(i));
-			}
-			JPH::ShapeSettings::ShapeResult res = settings.Create();
-			if (res.IsValid()) {
-				s->shape = res.Get();
-			}
-		}
-		s->ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+		std::unique_ptr<Shape> s = make_shape(id, *grid, density);
 		std::lock_guard<std::mutex> lock(shapes_mutex_);
 		shapes_.push_back(std::move(s));
 	});
@@ -872,17 +1157,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		if ((!all_shown && e.ready++ < SHOWN_WAIT) || !tc.fresh(lo, hi)) {
 			continue;
 		}
-		JPH::BodyCreationSettings bcs(it->second->shape, JPH::RVec3(JPH::Real(e.pose.pos[0]), JPH::Real(e.pose.pos[1]), JPH::Real(e.pose.pos[2])),
-				JPH::Quat(e.pose.rot[0], e.pose.rot[1], e.pose.rot[2], e.pose.rot[3]).Normalized(), JPH::EMotionType::Dynamic, Layers::MOVING);
-		bcs.mLinearVelocity = JPH::Vec3(e.vel[0], e.vel[1], e.vel[2]);
-		bcs.mAngularVelocity = JPH::Vec3(e.spin[0], e.spin[1], e.spin[2]);
-		bcs.mFriction = 0.8f;
-		bcs.mRestitution = 0.05f;
-		const JPH::BodyID id = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);
-		if (!id.IsInvalid()) {
-			e.body = id.GetIndexAndSequenceNumber();
-			e.state = Entry::LIVE;
-			e.in_jolt = true;
+		if (start_body(e, it->second->shape.GetPtr())) {
 			stats_.start_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - e.came).count();
 			waiting_shapes_.erase(it);
 		}
@@ -890,19 +1165,21 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	buoyancy(dt);
 	walker_step(std::clamp(dt, 0.0f, 1.0f / 30.0f));
 	// Step.
-	struct Before {
-		const JPH::Body *b;
-		uint32_t id;
-		double e;
-		JPH::Vec3 v, w;
-	};
 	std::vector<Before> before;
 	steps_++;
-	if (listener_) {
+	if (listener_ || breaking_) {
 		for (const Entry &e : entries_) {
-			const JPH::Body *b = e.state == Entry::LIVE ? world_.impl().system.GetBodyLockInterfaceNoLock().TryGetBody(JPH::BodyID(e.body)) : nullptr;
+			if (e.state != Entry::LIVE || !(listener_ || may_break(e))) {
+				continue;
+			}
+			const JPH::Body *b = world_.impl().system.GetBodyLockInterfaceNoLock().TryGetBody(JPH::BodyID(e.body));
 			if (b && b->IsActive()) {
-				before.push_back({ b, e.id, kinetic(*b), b->GetLinearVelocity(), b->GetAngularVelocity() });
+				Before x{ b, e.id, kinetic(*b), {}, {} };
+				for (int k = 0; k < 3; ++k) {
+					x.v[k] = b->GetLinearVelocity()[k];
+					x.w[k] = b->GetAngularVelocity()[k];
+				}
+				before.push_back(x);
 			}
 		}
 	}
@@ -910,21 +1187,23 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	world_.step(std::clamp(dt, 0.0f, 1.0f / 30.0f));
 	stats_.step_ms_last = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 	for (const Before &x : before) {
+		if (!listener_) {
+			break;
+		}
+		const JPH::Body &body = *static_cast<const JPH::Body *>(x.body);
 		Impact m;
 		m.id = x.id;
 		m.step = steps_;
-		m.mass = 1.0 / double(x.b->GetMotionProperties()->GetInverseMass());
-		m.had = x.e;
-		m.lost = x.e - kinetic(*x.b);
-		m.dv = (x.b->GetLinearVelocity() - x.v).Length();
-		m.dspin = (x.b->GetAngularVelocity() - x.w).Length();
-		for (int k = 0; k < 3; ++k) {
-			m.vel[k] = x.v[k];
-			m.spin[k] = x.w[k];
-		}
+		m.mass = 1.0 / double(body.GetMotionProperties()->GetInverseMass());
+		m.had = x.energy;
+		m.lost = x.energy - kinetic(body);
+		m.dv = (body.GetLinearVelocity() - JPH::Vec3(x.v[0], x.v[1], x.v[2])).Length();
+		m.dspin = (body.GetAngularVelocity() - JPH::Vec3(x.w[0], x.w[1], x.w[2])).Length();
+		std::copy(x.v, x.v + 3, m.vel);
+		std::copy(x.w, x.w + 3, m.spin);
 		double sum = 0.0;
 		for (const Listener::Hit &h : listener_->hits) {
-			if (h.body != x.b->GetID().GetIndexAndSequenceNumber()) {
+			if (h.body != body.GetID().GetIndexAndSequenceNumber()) {
 				continue;
 			}
 			for (int k = 0; k < 3; ++k) {
@@ -972,6 +1251,10 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		}
 		live++;
 		awake += bi.IsActive(id) ? 1 : 0;
+	}
+	if (breaking_) {
+		hits(before, std::clamp(dt, 0.0f, 1.0f / 30.0f));
+		prepare_breaks(before);
 	}
 	// Write-back (IslandPlan step 5): bodies asleep for SETTLE_FRAMES are voxelized on a worker; a
 	// finished one still asleep at the same pose becomes a Fill op and leaves.

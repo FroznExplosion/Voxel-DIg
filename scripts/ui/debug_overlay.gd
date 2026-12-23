@@ -68,7 +68,8 @@ func _process(delta: float) -> void:
 
 ## What went wrong with loose pieces since the world was made ("" when nothing did): each is counted once.
 ## Too big or cut past the count: they hang in the air. No room in the edit log: they wait for a
-## compaction. Unseen: solid, but the objects pass has no room for them. Lost: their voxels are gone.
+## compaction. Unseen: solid, but the objects pass has no room for them. Landed whole: no room for their fragments
+## (Docs/BreakPlan.md). Lost: their voxels are gone.
 static func piece_trouble(world: VoxelRings, physics: VoxelPhysics, renderer: VoxelRenderer) -> String:
 	var i: Dictionary = world.get_island_stats()
 	var b: Dictionary = physics.get_body_stats()
@@ -88,6 +89,9 @@ static func piece_trouble(world: VoxelRings, physics: VoxelPhysics, renderer: Vo
 		out.append("%d not drawn (%d now)" % [r.objects_unseen_total, r.objects_unseen])
 	if int(b.get("full_steps", 0)) > 0:
 		out.append("%d physics steps with no room for all contacts" % b.full_steps)
+	var unbroken := int(b.get("unbroken_room", 0)) + int(b.get("unbroken_pool", 0))
+	if unbroken > 0:
+		out.append("%d landed hard but whole (%d past the bodies there may be, %d with no room to be drawn)" % [unbroken, b.unbroken_room, b.unbroken_pool])
 	if int(b.get("lost_total", 0)) > 0:
 		out.append("%d LOST (%d voxels)" % [b.lost_total, b.lost_voxels])
 	return "" if out.is_empty() else "PIECES REFUSED: " + ", ".join(out)

@@ -51,6 +51,15 @@ func _red(col: Color) -> bool:
 	return col.r > 2.0 * col.g and col.r > 2.0 * col.b and col.r > 0.15
 
 
+## Red there or within 2 pixels: a thin piece's edge is mixed with what is behind it.
+func _red_near(img: Image, p: Vector2i) -> bool:
+	for y in range(maxi(p.y - 2, 0), mini(p.y + 3, img.get_height())):
+		for x in range(maxi(p.x - 2, 0), mini(p.x + 3, img.get_width())):
+			if _red(img.get_pixel(x, y)):
+				return true
+	return false
+
+
 func _body_centre(b: Dictionary, vs: float) -> Vector3:
 	var q: Quaternion = b.rotation
 	return b.position + q * (Vector3(b.size) * vs * 0.5)
@@ -274,65 +283,60 @@ func _pieces(t: Vector3) -> void:
 	get_tree().quit(0 if _failed == 0 else 1)
 
 
-## Pictures only (Docs/BreakPlan.md): a 10 m cube of natural ground broken into rough chunks, its fragments a little apart
-## in the air; then dropped 5 m, broken as it hits, and at rest.
+## Pictures (Docs/BreakPlan.md): a 10 m cube of natural ground dropped from 2, 5 and 15 m, tilted and square, breaking by the game's
+## own rule; 0.15 s, 0.7 s and 2 s after the hit, and at rest. [--only=N]
 func _break_looks(t: Vector3) -> void:
 	var w := scene.world
 	w.islands_enabled = false
-	scene.physics.write_back = false
-	var at := _flat(t, 2)
 	var s := Vector3i(200, 200, 200)
-	var lo := Vector3i((at / 0.05).floor()) - Vector3i(100, 320, 100)
-	var ways := {"6": 6, "16": 16, "24": 24}
-	scene.camera.look_from(at + Vector3(-15, 14, -15), at + Vector3(0, 5, 0))
-	for i in 90:
-		await _frame()
-	await _settle()
-	for name in ways:
-		var p := {"chunks": ways[name], "at": Vector3(60, 0, 60)}
-		var up := Vector3(0, 26.0, 0)
-		var r: Array = scene.physics.debug_show_broken(lo, lo + s, up, Vector3(0.2, 0, 1), 12.0, p, 1.18)
-		scene.camera.look_from(at + Vector3(-17, 24, -17), at + Vector3(0, 14.5, 0))
-		for i in 40:
+	var n := 0
+	for c in [[2.0, 12.0], [5.0, 12.0], [15.0, 25.0], [5.0, 0.0], [15.0, 0.0]]:
+		n += 1
+		if "--only=%d" % (n - 1) not in OS.get_cmdline_user_args() and "--only=" in " ".join(OS.get_cmdline_user_args()):
+			continue
+		var at := _flat(t, n)
+		var lo := Vector3i((at / 0.05).floor()) - Vector3i(100, 320, 100)
+		if c[1] == 0.0:
+			# Square on a level floor: what would only crack and stand there.
+			w.edit_box(at + Vector3(-15, -3, -15), at + Vector3(15, 0, 15), 1, VoxelRings.make_value(Color(0.45, 0.45, 0.47), 3))
+			w.edit_box(at + Vector3(-15, 0, -15), at + Vector3(15, 12, 15), 0, 0)
+		scene.camera.look_from(at + Vector3(-19, 15, -19), at + Vector3(0, 3, 0))
+		for i in 60:
 			await _frame()
-		_shot("break_%s_air" % name)
-		scene.physics.debug_show_none()
-		print("[fall]    %s: split in %.1f ms (the best of 3); %s voxels" % [name, r[0], r.slice(1)])
-		# Falling.
-		scene.physics.debug_record_impacts(true)
-		scene.physics.debug_take_impacts()
-		scene.physics.debug_drop_piece(lo, lo + s, Vector3(0, 24.0, 0), Vector3(0.2, 0, 1), 12.0)
-		scene.camera.look_from(at + Vector3(-19, 17, -19), at + Vector3(0, 3, 0))
+		await _settle()
+		var name := "%d_%s" % [int(c[0]), "square" if c[1] == 0.0 else "tilted"]
+		var bs0: Dictionary = scene.physics.get_body_stats()
+		var low := 5.0 * (cos(deg_to_rad(c[1])) + 1.2 * sin(deg_to_rad(c[1])))
+		scene.physics.debug_drop_piece(lo, lo + s, at + Vector3(0, c[0] + low, 0) - (Vector3(lo) + Vector3(s) * 0.5) * 0.05, Vector3(0.2, 0, 1), c[1])
 		var broke := -1
+		var shots := 0
+		var most := 0
 		var t0 := Time.get_ticks_msec()
-		var n := 0
-		while Time.get_ticks_msec() - t0 < 9000:
+		while Time.get_ticks_msec() - t0 < 16000:
 			await _frame()
-			n += 1
-			if broke < 0:
-				for m in scene.physics.debug_take_impacts():
-					if broke < 0 and m.mass > 1e6 and m.lost > 0.0 and sqrt(2.0 * m.lost / m.mass) > 4.0:
-						scene.physics.debug_break_body(m.id, p, (m.vel as Vector3) * 0.5, (m.spin as Vector3) * 0.5)
-						broke = Time.get_ticks_msec()
-			elif n > 0 and Time.get_ticks_msec() - broke > 700:
-				_shot("break_%s_hit" % name)
-				n = -100000
-			if broke > 0 and Time.get_ticks_msec() - broke > 2000 and int(scene.physics.get_body_stats().awake) == 0:
+			var bs: Dictionary = scene.physics.get_body_stats()
+			most = maxi(most, int(bs.bodies))
+			if broke < 0 and int(bs.broken_total) > int(bs0.broken_total):
+				broke = Time.get_ticks_msec()
+			if broke > 0 and shots < 3 and Time.get_ticks_msec() - broke > [150, 700, 2000][shots]:
+				_shot("break_%s_%d" % [name, shots])
+				shots += 1
+			if shots == 3 and int(bs.bodies) == 0:
 				break
-		_shot("break_%s_rest" % name)
-		scene.physics.set_max_bodies(0)
-		for i in 5:
+		for i in 20:
 			await _frame()
-		scene.physics.set_max_bodies(32)
-		for i in 5:
-			await _frame()
+		_shot("break_%s_3" % name)
+		var bs: Dictionary = scene.physics.get_body_stats()
+		print("[fall]    %s: %d bodies at most, %d broken (%d late, %d not ready), made in %.0f ms, swapped in %.2f ms" % [name, most,
+				int(bs.broken_total) - int(bs0.broken_total), int(bs.broken_late) - int(bs0.broken_late), int(bs.unbroken_unready) - int(bs0.unbroken_unready), bs.break_ms_last, bs.swap_ms_last])
 	get_tree().quit(0)
 
 
 ## Big pieces falling, from the cut to the write-back (the gate of Docs/Handoff-BigPieces.md): a 10 m cube of natural ground
-## cut free in its pit, and towers of 6 x 30 x 6 and 6 x 45 x 6 m that topple. Each twice: timed, with nothing read back
-## (no frame over 20 ms, the 45 m tower 33 ms and 60 fps in the mean); then, the towers, looked at: red where the tower is
-## in every frame, from the cut until it is ground again.
+## cut free in its pit (it lands at 4.4 m/s: whole), and towers of 6 x 30 x 6 and 6 x 45 x 6 m that topple and break
+## (core/bodies BREAK_AT). Each twice: timed, with nothing read back
+## (no frame over 20 ms, the 45 m tower 33 ms and 60 fps in the mean); then, the towers, looked at: red where the tower, then
+## each of its fragments, is in every frame, from the cut until all are ground again.
 func _big(t: Vector3) -> void:
 	var only := -1
 	for a in OS.get_cmdline_user_args():
@@ -425,7 +429,14 @@ func _one_big(what: String, at: Vector3, height: float, limit: float, look: bool
 	var slow := []
 	var missing := 0
 	var seen := 0
+	var looked := 0
 	var centre := mid
+	var spots := {}  # by body, its middle; one that is ground again stays where it was
+	var broken0 := int(bs.broken_total)
+	var fragments0 := int(bs.fragments_total)
+	var broken := broken0
+	var most := 0
+	var swap := 0.0
 	var start := Vector3.INF
 	var loose_ms := -1.0
 	var steps := []
@@ -449,6 +460,21 @@ func _one_big(what: String, at: Vector3, height: float, limit: float, look: bool
 				start = _body_centre(bodies[0], vs)
 				loose_ms = (now - t0) / 1000.0
 			centre = _body_centre(bodies[0], vs)
+		most = maxi(most, bodies.size())
+		var there := {}
+		for b in bodies:
+			there[b.id] = b.get("mass_middle", _body_centre(b, vs))
+		if int(bs.broken_total) > broken:
+			broken = int(bs.broken_total)
+			swap = maxf(swap, bs.swap_ms_last)
+			for id in spots.keys():
+				if not there.has(id) and not bool(spots[id][1]):
+					spots.erase(id)  # it broke: its fragments are looked for now
+		for id in spots:
+			if not there.has(id):
+				spots[id][1] = true
+		for id in there:
+			spots[id] = [there[id], false]
 		if f > 10.0 and not look:
 			var fs: Dictionary = w.get_frame_stats()
 			var rs: Dictionary = scene.renderer.get_stats()
@@ -456,23 +482,28 @@ func _one_big(what: String, at: Vector3, height: float, limit: float, look: bool
 					f, (now - t0) / 1000.0, fs.last_update_ms, fs.edit_apply_ms, bs.step_ms_last, scene.physics.get_frame_stats().update_ms_last, rs.get("render_cpu_ms", 0.0)])
 		if look:
 			var img := get_viewport().get_texture().get_image()
-			var p := Vector2i(cam.unproject_position(centre) * scale)
-			if Rect2i(Vector2i.ZERO, img.get_size()).has_point(p):
-				seen += 1
-				if not _red(img.get_pixelv(p)):
-					missing += 1
-					if missing < 6:
-						print("[fall]       not seen %.0f ms after the cut: %s, %d bodies, %d settled" % [(now - t0) / 1000.0, img.get_pixelv(p), bodies.size(), int(bs.settled_total) - settled0])
-						_shot("big%s_missing%d" % [tag, missing])
+			for q in ([mid] if spots.is_empty() else spots.values().map(func(x): return x[0])):
+				var p := Vector2i(cam.unproject_position(q) * scale)
+				looked += 1
+				if not cam.is_position_behind(q) and Rect2i(Vector2i.ZERO, img.get_size()).has_point(p):
+					seen += 1
+					if not _red_near(img, p):
+						missing += 1
+						if missing < 6:
+							print("[fall]       not seen %.0f ms after the cut: %s at %s, %d bodies, %d settled" % [(now - t0) / 1000.0, img.get_pixelv(p), p, bodies.size(), int(bs.settled_total) - settled0])
+							_shot("big%s_missing%d" % [tag, missing])
 			if shots < 3 and start != Vector3.INF and (now - t0) / 1e6 > [0.5, 3.0, 5.5][shots]:
 				_shot("big%s_%d" % [tag, shots])
 				shots += 1
 			last = Time.get_ticks_usec()
 		after += 1 if int(bs.settled_total) > settled0 and bodies.is_empty() and int(w.get_frame_stats().edits_queued) == 0 else 0
-	var home := int(bs.settled_total) == settled0 + 1 and int(bs.lost_total) == lost0
+	# One piece, and those it broke into (a big one of them may break again).
+	var n_broken := int(bs.broken_total) - broken0
+	var home: bool = scene.physics.get_bodies().is_empty() and int(bs.lost_total) == lost0 and int(bs.settled_total) - settled0 == 1 + int(bs.fragments_total) - fragments0 - n_broken
+	home = home and (n_broken >= 1 if height > 0.0 else n_broken == 0)
 	if look:
 		_shot("big%s_after" % tag)
-		_check("%s: in the picture in every frame, from the cut until it is ground again" % what, home and missing == 0 and seen > ms.size() * 0.9, "%d frames, its middle in view in %d, not seen in %d" % [ms.size(), seen, missing])
+		_check("%s: in the picture in every frame, from the cut until it is ground again" % what, home and missing == 0 and seen > looked * 0.8, "%d broken, %d bodies at most; %d frames, %d looks at their middles, %d in view, not seen %d" % [n_broken, most, ms.size(), looked, seen, missing])
 		return
 	var mean := 0.0
 	for f in ms:
@@ -482,6 +513,7 @@ func _one_big(what: String, at: Vector3, height: float, limit: float, look: bool
 	steps.sort()
 	print("[fall]    %s: loose after %.0f ms, its middle moved %.1f m; %d frames: mean %.2f ms, 99%% under %.2f, worst %.2f; physics step 99%% under %.2f, worst %.2f; write-back %.0f ms on a worker" % [
 			what, loose_ms, centre.distance_to(start), ms.size(), mean, ms[int(ms.size() * 0.99)], worst, steps[int(steps.size() * 0.99)] if not steps.is_empty() else 0.0, steps[-1] if not steps.is_empty() else 0.0, bs.settle_ms_last])
+	print("[fall]       %d broken into %d (%d late, %d not ready, %d of them without room on the GPU), %d bodies at most, fragments made in %.0f ms on a worker, put in place in %.2f ms at most" % [n_broken, int(bs.fragments_total) - fragments0, bs.broken_late, bs.unbroken_unready, bs.unbroken_pool, most, bs.break_ms_last, swap])
 	for l in slow:
 		print("[fall]       ", l)
 	_check("%s: falls and is ground again, no frame over %.0f ms" % [what, limit], home and worst < limit and mean < 1000.0 / 60.0, "worst %.1f ms, mean %.2f" % [worst, mean])

@@ -237,8 +237,9 @@ constexpr uint32_t GEN_PIECE_UINTS = 1u << 22;  // 16 MB
 //   then two halves of GEN_DELTA_UINTS each for the log's compacted head (B4). A new one is uploaded into the
 //   half not in use, then the ops switch to it. Its op's head is 1 + GEN_PIECE_UINTS + half * GEN_DELTA_UINTS.
 constexpr uint32_t GEN_DELTA_UINTS = 1u << 23;  // 32 MB a half
-// The objects pass's pool of loose pieces' grids (core/body_grid.h, gpu_uints each).
-constexpr uint32_t OBJECT_POOL_UINTS = 4u << 20;  // 16 MB
+// The objects pass's pool of loose pieces' grids (core/body_grid.h, gpu_uints each). A big piece and the fragments it will break
+// into are in it together (Docs/BreakPlan.md): a painted 45 m tower takes 11 MB, and as much again.
+constexpr uint32_t OBJECT_POOL_UINTS = 12u << 20;  // 48 MB
 
 struct GenLayout {
 	uint32_t first_ring = 0;   // 0: no GPU generation
