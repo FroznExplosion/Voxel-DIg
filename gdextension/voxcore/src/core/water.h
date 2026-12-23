@@ -438,6 +438,8 @@ private:
 		const uint64_t *fine_last = nullptr;
 		std::vector<Bank> bank;         // n*n, empty until it has a bank
 		std::vector<Low> low;           // n*n*WATER_SPANS: how far under a span's bottom its floor goes down
+		std::vector<uint64_t> reach;    // n*n: a column's voxels the sea's waves come to (sea_reach; empty: none)
+		uint64_t reach_key = 0;
 		int32_t banks = 0;              // columns with bank water
 		int16_t bank_box[4] = { 0, 0, 0, 0 };  // the columns changed since the banks were last worked out
 		bool bank_dirty = false;
@@ -479,6 +481,8 @@ private:
 	std::vector<BankWork> bank_work_;
 	std::unordered_map<Tile *, size_t> bank_at_;
 	std::vector<Bank> bank_first_;
+	std::unordered_set<uint64_t> bank_seen_;
+	std::unordered_set<uint64_t> bank_wait_;  // tiles whose ground was not known: asked for again later
 	uint32_t bank_tiles_last_ = 0;
 	std::vector<Col> next_, cur_;
 	uint32_t wake_stamp_ = 1;
@@ -573,6 +577,8 @@ private:
 	void bank_touch(const Col &c) { bank_touch(*c.t, c.i % n_, c.i / n_, c.i % n_, c.i / n_); }
 	void update_banks();
 	void bank_tile(const BankWork &b);
+	uint64_t sea_key(const Tile &t) const;  // 0: no simulated sea in the tile or beside it; else what its reach depends on
+	bool sea_reach(Tile &t);                // did it change?
 	uint64_t bank_fill(const Col &c, int32_t top, int32_t bottom, uint64_t seeds, int32_t &low);
 	uint32_t bank_cells(uint64_t open) const;
 	// Ground queries for a column. A missing sector reads as blocked (water waits for it).

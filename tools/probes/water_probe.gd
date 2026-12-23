@@ -564,6 +564,33 @@ func _slots(c: int) -> void:
 			"%s without, %s with; %d deep in the cave" % [got[0], got[1], cave])
 
 
+## Where the sea's waves come (0.4 m over and under the level) from a dug channel: up a slope, under a ledge
+## lower than the level, over a wall lower than the crests, but not into the dry hole behind it.
+func _wave_reach(c: int) -> void:
+	var e := 2 * c  # the channel's side
+	w.ground_reset(40)
+	w.ground_box(Vector3i(-256, 0, -128), Vector3i(0, 40, 128), false)
+	w.ground_sea(30, 0, Vector2i(-256, -128), Vector2i(0, 128))
+	w.set_banks(true)
+	w.create(c, 20000)
+	w.ground_box(Vector3i(0, 10, 0), Vector3i(64, 40, e), false)
+	for i in 12:
+		w.ground_box(Vector3i(8, 30 + i / 2, e + i), Vector3i(16, 40, e + i + 1), false)
+	w.ground_box(Vector3i(24, 10, e), Vector3i(28, 26, e + 6), false)
+	w.ground_box(Vector3i(40, 33, e), Vector3i(48, 40, e + 2), false)
+	w.ground_box(Vector3i(40, 10, e + 2), Vector3i(48, 40, e + 8), false)
+	var t := _settle(3000)
+	var n := [0, 0, 0, 0]
+	for i in 12:
+		n[0] += 1 if w.debug_drawn(Vector3i(10, 29, e + i)) else 0
+		n[1] += 1 if i < 6 and w.debug_drawn(Vector3i(25, 29, e + i)) else 0
+		n[2] += 1 if i < 2 and w.debug_drawn(Vector3i(43, 29, e + i)) else 0
+		n[3] += 1 if i >= 2 and w.debug_drawn(Vector3i(43, 29, e + i)) else 0
+	check("%d cm: sea: its waves come up a slope, under a ledge and over a low wall, not into the dry hole behind" % (c * 5),
+			t > 0 and n == [12, 6, 2, 0], "%s of [12, 6, 2, 0]" % [n])
+	w.ground_sea(0, 0, Vector2i.ZERO, Vector2i.ZERO)
+
+
 func _run() -> void:
 	w = VoxelWater.new()
 	for c in SIZES:
@@ -578,5 +605,6 @@ func _run() -> void:
 		_worker(c)
 		_banks(c)
 		_slots(c)
+		_wave_reach(c)
 	var st: Dictionary = w.get_stats()
 	note("columns refused for want of a third span (last run): %d" % st.overflow_refused)
