@@ -30,6 +30,8 @@ void main() {
 		discard;
 	}
 	gl_FragDepth = d;
-	frag_color = imageLoad(in_color, px);
+	// Alpha 0: Godot hands the colour's alpha to FSR2 as its reactive mask, and 1 there means "do not use the
+	// frames before": with it FSR2 averaged nothing and every edge shimmered.
+	frag_color = vec4(imageLoad(in_color, px).rgb, 0.0);
 	frag_velocity = imageLoad(in_velocity, px).xy;
 }
