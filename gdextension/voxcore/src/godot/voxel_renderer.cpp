@@ -307,6 +307,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_corner_dark"), &VoxelRenderer::get_corner_dark);
 	ClassDB::bind_method(D_METHOD("set_ambient_share", "share"), &VoxelRenderer::set_ambient_share);
 	ClassDB::bind_method(D_METHOD("get_ambient_share"), &VoxelRenderer::get_ambient_share);
+	ClassDB::bind_method(D_METHOD("set_new_reactive", "amount"), &VoxelRenderer::set_new_reactive);
+	ClassDB::bind_method(D_METHOD("get_new_reactive"), &VoxelRenderer::get_new_reactive);
 	ClassDB::bind_method(D_METHOD("set_lod_distance", "metres"), &VoxelRenderer::set_lod_distance);
 	ClassDB::bind_method(D_METHOD("get_lod_distance"), &VoxelRenderer::get_lod_distance);
 	ClassDB::bind_method(D_METHOD("set_gather_stats", "on"), &VoxelRenderer::set_gather_stats);
@@ -334,7 +336,7 @@ void VoxelRenderer::_notification(int p_what) {
 		return;
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, img_sun_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, stats_buf_,
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_prev_depth_, img_normal_, img_velocity_, img_sun_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
 				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_, planet_water_pipeline_, planet_water_shader_ }) {
@@ -708,7 +710,8 @@ bool VoxelRenderer::ensure_init() {
 }
 
 void VoxelRenderer::free_images() {
-	for (RID *r : { &img_color_, &img_depth_, &img_normal_, &img_velocity_, &img_sun_ }) {
+	prev_depth_ok_ = false;
+	for (RID *r : { &img_color_, &img_depth_, &img_prev_depth_, &img_normal_, &img_velocity_, &img_sun_ }) {
 		if (r->is_valid()) {
 			rd_->free_rid(*r);
 			*r = RID();
@@ -735,6 +738,7 @@ void VoxelRenderer::ensure_images(Vector2i size) {
 	};
 	img_color_ = make(RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT);
 	img_depth_ = make(RenderingDevice::DATA_FORMAT_R32_SFLOAT);
+	img_prev_depth_ = make(RenderingDevice::DATA_FORMAT_R32_SFLOAT);
 	img_normal_ = make(RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM);
 	img_velocity_ = make(RenderingDevice::DATA_FORMAT_R16G16_SFLOAT);
 	img_sun_ = make(RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT);
@@ -1216,6 +1220,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	sync_world();
 	send_grids();
 	if (hidden_) {
+		prev_depth_ok_ = false;
 		std::lock_guard<std::mutex> lock(stats_mutex_);
 		callback_cpu_ms_ = ms_since(t0);
 		status_ = "ok (hidden)";
@@ -1238,7 +1243,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		if (planet_only) {
 			ensure_images(size);
 			run_planet(sd, size, false, sun_dir, sun_color, sky_color, ground_color);
-			const bool vel = run_composite(rb);
+			const bool vel = run_composite(rb, sd, size);
 			std::lock_guard<std::mutex> lock(stats_mutex_);
 			callback_cpu_ms_ = ms_since(t0);
 			internal_size_ = size;
@@ -1441,7 +1446,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		run_planet(sd, size, true, pc.sun_dir, pc.sun_color, pc.sky_color, pc.ground_color, chart);
 	}
 
-	const bool velocity_ok = run_composite(rb);
+	const bool velocity_ok = run_composite(rb, sd, size);
 
 	std::lock_guard<std::mutex> lock(stats_mutex_);
 	callback_cpu_ms_ = ms_since(t0);
@@ -1449,7 +1454,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	status_ = velocity_ok ? "ok" : "ok (no velocity buffer)";
 }
 
-bool VoxelRenderer::run_composite(const Ref<RenderSceneBuffersRD> &rb) {
+bool VoxelRenderer::run_composite(const Ref<RenderSceneBuffersRD> &rb, RenderSceneDataRD *sd, Vector2i size) {
 	// Composite into Godot's own framebuffer: colour, velocity, depth.
 	const RID color = rb->get_color_texture();
 	const RID depth = rb->get_depth_texture();
@@ -1490,13 +1495,28 @@ bool VoxelRenderer::run_composite(const Ref<RenderSceneBuffersRD> &rb) {
 		comp_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 0, img_color_));
 		comp_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_depth_));
 		comp_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 2, img_velocity_));
+		comp_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 3, sd->get_uniform_buffer()));
+		comp_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_prev_depth_));
+		comp_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 5, img_normal_));
 		const RID cset = UniformSetCacheRD::get_cache(comp_shader_, 0, comp_uniforms);
+		struct CompositePush {
+			int32_t size[2];
+			float reactive;
+			uint32_t pad;
+		} cp{ { size.x, size.y }, prev_depth_ok_ && rb->get_scaling_3d_mode() == RenderingServer::VIEWPORT_SCALING_3D_MODE_FSR2 ? new_reactive_.load() : 0.0f, 0 };
+		static_assert(sizeof(CompositePush) == 16, "push constant layout");
+		PackedByteArray push;
+		push.resize(sizeof(CompositePush));
+		std::memcpy(push.ptrw(), &cp, sizeof(CompositePush));
 		const int64_t dl = rd_->draw_list_begin(fb, RenderingDevice::DRAW_DEFAULT_ALL);
 		rd_->draw_list_bind_render_pipeline(dl, comp_pipeline_);
 		rd_->draw_list_bind_uniform_set(dl, cset, 0);
+		rd_->draw_list_set_push_constant(dl, push, uint32_t(push.size()));
 		rd_->draw_list_draw(dl, false, 1, 3);
 		rd_->draw_list_end();
 		rd_->capture_timestamp("VoxelComposite end");
+		std::swap(img_depth_, img_prev_depth_);  // for the next frame's composite
+		prev_depth_ok_ = true;
 	}
 
 	return velocity.is_valid();

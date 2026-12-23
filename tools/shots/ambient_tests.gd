@@ -11,6 +11,7 @@ extends RefCounted
 ##     From a place with no voxel near, the picture is the one without it, to the byte.
 ##   --part=ambient-steady: as the game draws (FSR2), with corner shade and without: how much a still picture moves, how far
 ##     the picture seen walking is from the one it settles to there, and what still shows of the ground in a new hole's first frame.
+##   --part=ambient-ghost: what FSR2 still shows of ground dug away, and what telling it of new surfaces costs elsewhere.
 ##   --part=ambient-hole: the last of these alone.
 ##   --part=ambient-shots: open ground, a dug pit, an overhang and a cave as the game draws them: shots/ambient_<world>_<what>_
 ##     <corner_dark>.png (0: off).
@@ -36,6 +37,8 @@ func run(part: String) -> void:
 			await _steady()
 		"ambient-shots":
 			await _shots()
+		"ambient-ghost":
+			await _ghosts()
 		"ambient-hole":
 			await _holes()
 		"ambient-time":
@@ -510,3 +513,98 @@ func _shots() -> void:
 	_shade(0)
 	p.scene.world.islands_enabled = true
 	VoxelWater.hold_clock(-1.0)
+
+
+## Newly seen surfaces told to FSR2 (VoxelRenderer.new_reactive, voxel_composite.glsl), without and with: what still shows
+## of a ball dug away; how much a still picture moves, and moving water; walking; the composite's GPU time.
+func _ghosts() -> void:
+	p.scene.world.islands_enabled = false
+	var w: VoxelRings = p.scene.world
+	for place: String in _places():
+		if place in ["over", "far", "mountain", "corner"]:
+			continue
+		await p._look(p._places[place])
+		p._sun(45.0)
+		var eye: Vector3 = p._places[place][0]
+		var to: Vector3 = p._places[place][1]
+		var up: Vector3 = p._up if "_up" in p else Vector3.UP
+		var side := (to - eye).cross(up).normalized()
+		var still := [0.0, 0.0]
+		var flows := [0.0, 0.0]
+		var walks := [0.0, 0.0]
+		var ms := [[], []]
+		for k in 4:
+			var on := k % 2
+			_new_surfaces(on == 1)
+			p.scene.camera.look_from(eye, to)
+			for clock: float in [100.0, -1.0]:
+				VoxelWater.hold_clock(clock)
+				await p._frames(90)
+				var a: PackedByteArray = p._image().get_data()
+				for i in 4:
+					await p._frames(1)
+					var b: PackedByteArray = p._image().get_data()
+					(still if clock > 0.0 else flows)[on] += _far_apart(a, b) / 8.0
+					a = b
+			VoxelWater.hold_clock(100.0)
+			for i in 60:
+				p.scene.camera.look_from(eye + side * 0.015 * (i + 1), to + side * 0.015 * (i + 1))
+				await p._frames(1)
+				ms[on].append(p.scene.renderer.get_stats().composite_gpu_ms)
+			var seen: PackedByteArray = p._image().get_data()
+			await p._frames(60)
+			walks[on] += _far_apart(seen, p._image().get_data()) / 2.0
+		var d := (to - eye).normalized()
+		var hit: Dictionary = w.raycast(eye, d, 40.0)
+		var old := [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+		var changed := 0
+		if not hit.is_empty():
+			var g := Vector3(hit.hit) + Vector3.ONE * 0.5
+			var c: Vector3 = g * 0.05 if p.scene is RingScene else w.grid_to_world(g)
+			p.scene.camera.look_from(c - d * minf(4.0, 0.9 * eye.distance_to(c)), c)
+			for k in 4:
+				var on := k % 2
+				_new_surfaces(on == 1)
+				_edit(c, 1)
+				await p._settle()
+				await p._frames(90)
+				var before: PackedByteArray = p._image().get_data()
+				_edit(c, 0)
+				var seen := []
+				for i in 120:
+					await p._frames(1)
+					var now: Image = p._image()
+					if _pixels_apart(before, now.get_data(), 24) > 500:
+						seen.append(now)
+						break
+				for more in [4, 5, 10]:
+					await p._frames(more)
+					seen.append(p._image())
+				await p._frames(90)
+				var last: Image = p._image()
+				for t in 4:
+					old[on][t] += _ghost(before, seen[t].get_data(), last.get_data()) * 50.0
+				changed = _pixels_apart(before, last.get_data(), 24)
+				if k < 2:
+					var name := "res://shots/ghost_%s_%s_%s_" % [p._tag, place, ["without", "with"][on]]
+					for t in 4:
+						seen[t].save_png(name + "%d.png" % [1, 5, 10, 20][t])
+					last.save_png(name + "last.png")
+			if changed < 2000:
+				print("[ambient] %s: the hole changes too little of the picture to judge (%d pixels)" % [place, changed])
+			else:
+				p._check("%s: a hole is soon rid of what was there" % place, old[1][1] <= maxf(5.0, 0.5 * old[0][1]) and old[1][0] < old[0][0],
+						"of the old picture after 1, 5, 10, 20 frames: without %s, with %s; %d pixels changed" % [_pct(old[0]), _pct(old[1]), changed])
+		p._check("%s: nothing else moves more" % place, still[1] <= still[0] + 0.02 and flows[1] <= flows[0] * 1.05 + 0.02 and walks[1] <= walks[0] * 1.05,
+				"without and with, of 255: still %.3f %.3f; with the water running %.3f %.3f; walking against standing %.3f %.3f; composite %.4f %.4f ms" % (still + flows + walks + [p._median(ms[0]), p._median(ms[1])]))
+	_new_surfaces(true)
+	p.scene.world.islands_enabled = true
+	VoxelWater.hold_clock(-1.0)
+
+
+func _new_surfaces(on: bool) -> void:
+	_each(func(r: VoxelRenderer) -> void: r.set_new_reactive(0.9 if on else 0.0))
+
+
+func _pct(a: Array) -> String:
+	return "%.0f %.0f %.0f %.0f%%" % a
