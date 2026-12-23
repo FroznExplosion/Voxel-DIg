@@ -1,6 +1,6 @@
 # Plan: big pieces break when they land hard
 
-Status: **approved 2026-12-23, rough chunks. Steps 1 and 2 done** (Status.md): big pieces break in the game.
+Status: **approved 2026-12-23, rough chunks. All three steps done** (Status.md): big pieces break in the game.
 Follows [Handoff-BigPieces.md](Handoff-BigPieces.md).
 
 ## What was measured
@@ -66,7 +66,7 @@ upright bounds: under 1 ms since step 1 (`core/compound_collide`).
    copied, several workers), fragments in one connected piece each, saves and the planet's switches keep them. Probe: no voxel
    lost, over solid, hollow and thin pieces.
 2. *(Done.)* **Breaking on impact**, in the game: recording hits, getting ready while falling, the swap, the limits above. Probe: nothing breaks under the limit, voxels before = after across a break, caps and a full pool.
-3. **Seen and timed**: `--fall --big` with breaking (no frame over 20 ms, 33 for the 45 m tower, on a quiet machine; in the
+3. *(Done; timed with other programs running, see Status.md.)* **Seen and timed**: `--fall --big` with breaking (no frame over 20 ms, 33 for the 45 m tower, on a quiet machine; in the
    picture in every frame), the planet's parts, the numbers above tuned, Status.md and PerfAndVisuals.md.
 
 ## Not in this plan
@@ -75,7 +75,7 @@ Dust and chips (V8), craters where it lands, breaking what it lands on, and stre
 
 ## The look: rough chunks (the user's choice, 2026-12-23)
 
-`shots/break_looks.png` (made by `--fall --break-looks`): a 10 m cube of natural ground, dropped 5 m. Left to right: its
+`shots/break_looks.png` (from the prototype; `--fall --break-looks` makes pictures of the game's own breaks since): a 10 m cube of natural ground, dropped 5 m. Left to right: its
 fragments held apart, 0.7 s after the hit, at rest.
 
 - **Rough chunks**, more of them the harder it hits (`8_rough`, `16_rough`, `30_rough`): chosen.
