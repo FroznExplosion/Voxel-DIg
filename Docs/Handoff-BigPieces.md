@@ -80,7 +80,11 @@ the pool when the planet is saved is saved as ground: loaded, it hangs until it 
 through the box. Split uploads over frames (one 34 MB `buffer_update` is a long frame), and **carve the
 piece out of the world only once its grid is on the GPU**, so it is never missing from the picture.
 
-**4. Collision boxes.** Measure first: step time for bodies of 583, 2,282 and 15,211 boxes resting on
+**4. Collision boxes.** *(Done 2026-12-22, see Status.md: **no coarser cells**. The boxes a piece has make no difference:
+174 (20 cm cells) or 30,139, the 45 m tower's contacts took the same 16 ms to find. Jolt looked at every ground box
+inside the piece's upright bounds; `core/compound_collide` looks only at those that meet its turned box, for the same
+contacts. Pieces keep their exact 5 cm boxes, so nothing sinks in or floats, and mass is exact. `piece_boxes_probe` measures it.
+What follows is the plan as it was.)* Measure first: step time for bodies of 583, 2,282 and 15,211 boxes resting on
 natural ground and toppling. If it hurts, use coarser cells for big pieces. Boxes for cells at least
 half full:
 
@@ -126,6 +130,8 @@ probes at each. On the way:
 - Tile lists or a tree for the objects pass, unless step 3's timing asks for one.
 
 ## Decide with the user
+
+*(Not needed: step 4 kept the 5 cm boxes.)*
 
 Step 4, if coarse collision is needed: how far a big piece may visibly sink into or float over the
 ground (10 cm and 20 cm cells are the likely choices). Show pictures of both.

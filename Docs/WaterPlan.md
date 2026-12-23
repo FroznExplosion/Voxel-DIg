@@ -904,3 +904,21 @@ solid columns stood dry beside water with nothing but air over them, and blue pa
 Measured on that save: 605 dry voxels -> 76, of them 67 the generated sea's edge (drawn by the planet pass) and 9 left:
 more than two columns from the water. `water_probe` 108 (slots in a pool's wall, down to ground and to water).
 The flat world's water pass, one run each, alone but for one other Godot: 0.109 ms over the pond, 0.138 grazing.
+
+### 23c. Dug ground and the waves (2026-12-22)
+
+The banks were worked out at the flat sea level, but the sea is drawn 0.4 m up and down from it: at a trough water
+was missing under ledges, at a crest low ledges and slopes stayed dry, and a dug mouth foamed like a beach.
+
+- **`sea_reach`**: near the simulated sea, a voxel fill over the waves' height (8 voxels either way, 24 from the sea).
+  Under the level it takes all that is open and joined to the sea. Over it, only what is washed over from beside with
+  ground or water right under it: up slopes, over low walls, never down into a dry hole behind one. It becomes the
+  columns' sea bank; the shaders' "ledge beside" guess is gone. Drawing only, as before.
+- **Dug mouths**: where the ground seen is well under the generated ground, its real depth is used: no surf.
+- Kept per tile until its ground or sea changes. Tiles whose ground is not there (water left far away) are asked for
+  again every 16 ticks, not every tick: that cost 20 ms a tick on the user's save, now 0.1.
+
+Limits: the height is fixed at 0.4 m (higher `sea_waves` are cut off in dug ground), and 1.2 m from the simulated sea.
+Measured on a copy of the user's save, sampled rays that should show sea and do not, wave high / middle / low: from
+above 58 / 13 / 58 -> 6 / 6 / 7 (of about 4700 / 3500 / 2700); from the side 25 / 31 / 21 (of 3600 / 2300 / 1350; the
+count before was not comparable). `water_probe` 111 (slope, ledge, low wall, dry hole).

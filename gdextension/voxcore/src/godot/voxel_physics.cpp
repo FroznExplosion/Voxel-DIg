@@ -43,6 +43,8 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("take_bodies_from", "old"), &VoxelPhysics::take_bodies_from);
 	ClassDB::bind_method(D_METHOD("write_bodies"), &VoxelPhysics::write_bodies);
 	ClassDB::bind_method(D_METHOD("debug_show_piece", "lo", "hi", "offset", "axis", "degrees"), &VoxelPhysics::debug_show_piece);
+	ClassDB::bind_method(D_METHOD("debug_drop_piece", "lo", "hi", "offset", "axis", "degrees"), &VoxelPhysics::debug_drop_piece);
+	ClassDB::bind_method(D_METHOD("debug_contacts"), &VoxelPhysics::debug_contacts);
 	ClassDB::bind_method(D_METHOD("debug_show_none"), &VoxelPhysics::debug_show_none);
 	ClassDB::bind_method(D_METHOD("debug_fake_gpu", "state"), &VoxelPhysics::debug_fake_gpu);
 	ClassDB::bind_method(D_METHOD("get_offered_count"), &VoxelPhysics::get_offered_count);
@@ -379,16 +381,15 @@ vox::Island box_island(const int32_t a[3], const int32_t b[3], const vox::BrickV
 }
 } // namespace
 
-int64_t VoxelPhysics::debug_show_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees) {
+bool VoxelPhysics::debug_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees, vox::ObjectView &o) const {
 	if (rings_.is_null()) {
-		return 0;
+		return false;
 	}
 	const std::shared_ptr<const vox::EditList> ops = rings_->ring_set()->edits().snapshot();
 	const int32_t a[3] = { lo.x, lo.y, lo.z }, b[3] = { hi.x, hi.y, hi.z };
 	const vox::BrickValues values = [&](int32_t bx, int32_t by, int32_t bz, vox::Value *dense) {
 		vox::generate_brick_values(rings_->ring_set()->generator(), ops.get(), bx, by, bz, dense);
 	};
-	vox::ObjectView o;
 	o.grid = vox::make_body_grid(box_island(a, b, values), values);
 	o.id = 0x80000000u + o.grid->id;
 	const Quaternion q(axis.normalized(), float(Math::deg_to_rad(degrees)));
@@ -403,10 +404,39 @@ int64_t VoxelPhysics::debug_show_piece(Vector3i lo, Vector3i hi, Vector3 offset,
 		o.pose.pos[k] = degrees == 0.0 && offset == Vector3() ? double(a[k]) * double(vox::VOXEL_SIZE_M) : double(pos[k]);
 	}
 	o.prev = o.pose;
+	return true;
+}
+
+int64_t VoxelPhysics::debug_show_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees) {
+	vox::ObjectView o;
+	if (!debug_piece(lo, hi, offset, axis, degrees, o)) {
+		return 0;
+	}
 	const int64_t uints = int64_t(o.grid->gpu_uints());
 	std::lock_guard<std::mutex> lock(offered_mutex_);
 	shown_.push_back(std::move(o));
 	return uints;
+}
+
+int64_t VoxelPhysics::debug_drop_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees) {
+	vox::ObjectView o;
+	if (!bodies_ || !debug_piece(lo, hi, offset, axis, degrees, o)) {
+		return 0;
+	}
+	vox::BodySet::Carried c;
+	c.grid = o.grid;
+	c.pose = o.pose;
+	c.density = o.grid->density;
+	bodies_->add(std::move(c));
+	return int64_t(o.grid->voxels);
+}
+
+Array VoxelPhysics::debug_contacts() {
+	if (!bodies_) {
+		return Array();
+	}
+	const vox::BodySet::Contacts a = bodies_->debug_contacts(false), b = bodies_->debug_contacts(true);
+	return Array::make(a.ms, b.ms, a.hits, a.hits == b.hits && a.deepest == b.deepest && a.which == b.which);
 }
 
 void VoxelPhysics::debug_show_none() {
@@ -683,6 +713,7 @@ Dictionary VoxelPhysics::get_body_stats() const {
 	d["boxes_last"] = s.boxes_last;
 	d["shape_ms_last"] = s.shape_ms_last;
 	d["step_ms_last"] = s.step_ms_last;
+	d["full_steps"] = int64_t(world_ ? world_->full_steps() : 0);
 	d["settled_total"] = int64_t(s.settled_total);
 	d["settled_voxels_last"] = int64_t(s.settled_voxels_last);
 	d["settle_ms_last"] = s.settle_ms_last;

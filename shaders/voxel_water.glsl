@@ -717,7 +717,7 @@ void main() {
 				// Generated sea, a sea column the water simulates, or a beach the waves run up (ground
 				// under the crests' height: where the sand is higher the march's depth hides the water).
 				bool here = sea_here(sp, sea_bed);
-				bool swash = !here && sea_bed < pc.sea.x + int(ceil(sea_amp / vs));
+				bool swash = sea_bed < pc.sea.x + int(ceil(sea_amp / vs));
 				if (swash && t_terrain < 1e29) {
 					// Where the ground seen there was dug away no beach is left: no surf, and only a ledge
 					// as high as the sea is washed over, not a hole.
@@ -725,22 +725,12 @@ void main() {
 					int gh = 0;
 					sea_here(gp, gh);
 					if (gp.y + float(pc.cam.y) < float(gh) - 2.5) {
-						swash = gp.y + float(pc.cam.y) > float(pc.sea.x) - 0.5;
-						sea_bed = pc.sea.x - 100;
+						swash = here || gp.y + float(pc.cam.y) > float(pc.sea.x) - 0.5;
+						sea_bed = here ? min(sea_bed, int(floor(gp.y)) + pc.cam.y) : pc.sea.x - 100;
 					}
 				}
 				bool sim = sim_sea(sp);
-				if (!sim && !here && !swash && ts < 1200.0) {
-					// A ledge as high as the sea beside a dug channel: the channel's waves wash over it.
-					float over = o.y + rd.y * t_terrain + float(pc.cam.y - pc.sea.x);
-					float cw = float(pc.cam.w);
-					if (over > -0.5 && over < sea_amp / vs && (sim_sea(sp + vec3(cw, 0.0, 0.0)) || sim_sea(sp - vec3(cw, 0.0, 0.0)) ||
-							sim_sea(sp + vec3(0.0, 0.0, cw)) || sim_sea(sp - vec3(0.0, 0.0, cw)))) {
-						swash = true;
-						sea_bed = pc.sea.x - 100;
-					}
-				}
-				if (sim && !here) {
+				if (sim && !here && !swash) {
 					sea_bed = pc.sea.x - 100;  // dug out of the land: no surf
 				}
 				if (here || swash || sim) {

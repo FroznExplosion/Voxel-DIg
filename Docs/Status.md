@@ -3,6 +3,35 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Big pieces fall at a small cost, on their exact boxes (big pieces, step 4)
+
+Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as they were: nothing bigger falls yet.
+
+- Measured before changing anything, with pieces of the generated ground dropped standing, on their heads and tilted, on gentle
+  ground and on a cliff (new `piece_boxes_probe`). On gentle, level spots all was cheap. The 45 m tower, falling over, took 7-15 ms
+  in a usual step, and a 10 m cube rolling down the cliff 5-12 ms.
+- **Not because of the pieces' boxes.** At the same poses the tower's contacts took 16 ms to find with 3,797 boxes, with 174 (20 cm
+  cells) and with 30,139. Jolt takes every ground box inside a piece's upright bounds: for a slanted tower, the hillside.
+- `core/compound_collide` takes the ground boxes that meet the piece's turned box. The contacts are exactly Jolt's own (the same
+  pairs, as deep, at every pose compared). So there are **no coarser collision cells**: pieces keep their 5 cm boxes.
+
+  | Piece | Boxes | Finding contacts, before | Now | A usual step now | 99 of 100 steps under |
+  |---|---|---|---|---|---|
+  | 3 x 5 x 3 m | 790-2,394 | 0.1-0.3 ms | 0.01 | 0.02 ms | 1.1 ms |
+  | 5 m cube | 2,479-6,293 | 0.1-0.9 | 0.00-0.23 | 0.01-0.13 | 2.1 |
+  | 8 m cube | 6,990-15,166 | 0.1-5.2 | 0.01-0.60 | 0.01-0.24 | 1.8 |
+  | 10 m cube | 11,118-25,348 | 0.4-9.6 | 0.01-2.4 | 0.02-0.62 | 2.6 |
+  | 6 x 30 x 6 m | 3,777-10,717 | 1.7-3.5 | 0.01-0.03 | 0.03-0.05 | 3.0 |
+  | 6 x 45 x 6 m | 3,797-10,756 | 3.6-17 | 0.02-0.08 | 0.03-0.10 | 1.2 (one run 10.6) |
+
+  Medians over a fall, the range over the six ways. Other programs were running (most during the tower's): single steps of 25 to 240 ms
+  in its runs come and go with the load and are to be looked at again on a quiet machine in step 5.
+- All of them come to rest, none in the ground by a layer of voxels (at most 520 voxels of 9 million), and no step was without room for
+  a contact; F1 says so if one ever is. A 5 m and a 10 m cube falling in a slot 5 cm wider than they are, and a pile of 16: the same.
+- `body_probe` 11, `debris_probe` 4, `island_probe` 6, `player_probe` 8, `jolt_probe` 3, `big_piece_probe` 63, `water_ring_probe` 18 and
+  `sim_probe` 12; `--fall` 7, `--planet-shots` parts fall 5, bodies 6. With the CPU over 90% busy `water_ring_probe` fails now and then
+  (2, 4, 5, 14, 15 or 17), in main as here, and passes otherwise.
+
 ## 2026-12-22: Loose pieces are bricks, and never missing from the picture (big pieces, step 3)
 
 Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as they were: nothing bigger falls yet.
@@ -68,6 +97,8 @@ WaterPlan section 23b.
 ## 2026-12-22: Water touches the voxels
 - Water is drawn into every open voxel it touches along a bank and down to a rough floor: no more dry gaps
   up to 15 cm wide beside its 20 cm columns, on the planet and in the flat world. The flow is unchanged.
+- In dug ground by the sea the water also follows the waves: under ledges at a trough, up slopes and over low
+  walls at a crest, no surf at a dug mouth (`Docs/WaterPlan.md` 23c).
 - No white surf squares along a channel dug in from the sea.
 - `--flood` 8/8 on a quiet machine, before and after: the earlier 7/8 runs were other programs' load.
 Details: [WaterPlan.md](WaterPlan.md) section 23.

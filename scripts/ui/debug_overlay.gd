@@ -86,6 +86,8 @@ static func piece_trouble(world: VoxelRings, physics: VoxelPhysics, renderer: Vo
 		out.append("%d could not settle at once (%d waiting)" % [b.refused_write, b.refused_write_waiting])
 	if int(r.get("objects_unseen_total", 0)) > 0:
 		out.append("%d not drawn (%d now)" % [r.objects_unseen_total, r.objects_unseen])
+	if int(b.get("full_steps", 0)) > 0:
+		out.append("%d physics steps with no room for all contacts" % b.full_steps)
 	if int(b.get("lost_total", 0)) > 0:
 		out.append("%d LOST (%d voxels)" % [b.lost_total, b.lost_voxels])
 	return "" if out.is_empty() else "PIECES REFUSED: " + ", ".join(out)
