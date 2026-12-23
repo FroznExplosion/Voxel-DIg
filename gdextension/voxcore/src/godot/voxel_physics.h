@@ -99,6 +99,10 @@ public:
 	// For probes: what is solid in the box [lo, hi) (voxels) drawn as a loose piece, moved by `offset` (m) and
 	// turned about its middle; no body, and the world keeps it. Returns the uints it takes on the GPU.
 	int64_t debug_show_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees);
+	// The same, but as a body that falls.
+	int64_t debug_drop_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees);
+	// The first body against the ground, its contacts found our way and Jolt's: [our ms, Jolt's ms, pairs touching, the same?].
+	Array debug_contacts();
 	void debug_show_none();
 	// Pieces found but still in the world until their grids are on the GPU (RingSet::set_drawn). Any thread.
 	void offered_snapshot(std::vector<std::shared_ptr<const vox::BodyGrid>> &out) const {
@@ -146,6 +150,7 @@ private:
 	std::vector<vox::RingSet::Detached> detached_;
 	mutable std::mutex offered_mutex_;
 	std::vector<std::shared_ptr<const vox::BodyGrid>> offered_;
+	bool debug_piece(Vector3i lo, Vector3i hi, Vector3 offset, Vector3 axis, double degrees, vox::ObjectView &o) const;
 	std::vector<vox::ObjectView> shown_;  // debug_show_piece (under offered_mutex_)
 	std::atomic<bool> drawn_{ false };
 	int fake_gpu_ = -1;

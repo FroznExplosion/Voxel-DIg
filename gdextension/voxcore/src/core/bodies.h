@@ -166,6 +166,15 @@ public:
 		double water_ms_last = 0;     // buoyancy's main-thread ms
 	};
 	Stats stats() const;
+	// PROBES: the first body where it is now, its boxes against the ground's: the ms of finding what touches (the best of
+	// three), how many pairs, how deep (m), and a sum over which. `jolt`: found Jolt's own way (compound_collide.h).
+	struct Contacts {
+		double ms = 0;
+		int hits = 0;
+		float deepest = 0.f;
+		uint64_t which = 0;
+	};
+	Contacts debug_contacts(bool jolt);
 	void set_max_bodies(int n) { max_bodies_ = n; }
 
 private:

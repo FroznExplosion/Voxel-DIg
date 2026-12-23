@@ -4,10 +4,14 @@
 #include <Jolt/Jolt.h>
 
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 
+#include "core/compound_collide.h"
 #include "core/occupancy.h"
 #include "core/physics_impl.h"
 
@@ -362,6 +366,42 @@ void BodySet::add_entry(Entry &&e) {
 		std::lock_guard<std::mutex> lock(shapes_mutex_);
 		shapes_.push_back(std::move(s));
 	});
+}
+
+namespace {
+// What a shape meets, in no order.
+struct SumHits final : JPH::CollideShapeCollector {
+	BodySet::Contacts c;
+	void AddHit(const JPH::CollideShapeResult &r) override {
+		c.hits++;
+		c.deepest = std::max(c.deepest, r.mPenetrationDepth);
+		c.which += (uint64_t(r.mSubShapeID1.GetValue()) * 0x9E3779B97F4A7C15ull) ^ (uint64_t(r.mSubShapeID2.GetValue()) * 0xC2B2AE3D27D4EB4Full) ^ r.mBodyID2.GetIndexAndSequenceNumber();
+	}
+};
+} // namespace
+
+BodySet::Contacts BodySet::debug_contacts(bool jolt) {
+	Contacts best;
+	if (entries_.empty() || entries_[0].state != Entry::LIVE) {
+		return best;
+	}
+	JPH::PhysicsSystem &sys = world_.impl().system;
+	const JPH::BodyID self(entries_[0].body);
+	const JPH::TransformedShape ts = sys.GetBodyInterfaceNoLock().GetTransformedShape(self);
+	JPH::CollideShapeSettings cs;
+	cs.mMaxSeparationDistance = sys.GetPhysicsSettings().mSpeculativeContactDistance;
+	set_compound_turned(!jolt);
+	for (int k = 0; k < 3; ++k) {
+		SumHits hits;
+		const auto t0 = Clock::now();
+		sys.GetNarrowPhaseQueryNoLock().CollideShape(ts.mShape, ts.GetShapeScale(), ts.GetCenterOfMassTransform(), cs, JPH::RVec3::sZero(), hits, {}, {}, JPH::IgnoreSingleBodyFilter(self));
+		hits.c.ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+		if (k == 0 || hits.c.ms < best.ms) {
+			best = hits.c;
+		}
+	}
+	set_compound_turned(true);
+	return best;
 }
 
 void BodySet::add_focus(TerrainCollision &tc) const {

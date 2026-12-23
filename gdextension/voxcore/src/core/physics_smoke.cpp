@@ -1,4 +1,5 @@
 // Engine-agnostic. NO Godot headers here.
+#include "core/compound_collide.h"
 #include "core/physics_smoke.h"
 
 #include <Jolt/Jolt.h>
@@ -33,6 +34,7 @@ void jolt_acquire() {
 		JPH::RegisterDefaultAllocator();
 		JPH::Factory::sInstance = new JPH::Factory();
 		JPH::RegisterTypes();
+		register_compound_collision();
 	}
 }
 
