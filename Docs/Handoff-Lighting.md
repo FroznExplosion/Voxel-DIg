@@ -59,7 +59,7 @@ Low and Medium, and the game must look right without it.
 | Corners | As the voxels around say at 99% of a few hundred points; gone before voxels are a pixel wide |
 | Sky seen | Within 0.05 on average of many exact rays, at a few hundred points |
 | Extremes | A sealed room sees under 2% sky; open flat ground keeps at least 97% of its light |
-| Digging | A hole in a roof shows within 5 frames; a dug hole has no more of the old picture in it than without occlusion (`ambient-hole`; the 97% first agreed on could not be measured again: Status.md) |
+| Digging | A hole in a roof shows within 5 frames; a dug hole is 97% final in its first frame (FSR2's own limit, not met: 72-89% in the first frame, 93-98% after five; Status.md, dug holes) |
 | Cost | Corners 0.1 ms in both worlds; everything 0.4 ms flat, 0.7 ms on the planet |
 | Smoothness | No `--fly` frame over 17.5 ms; under 0.5 of 255 a frame standing still; nothing crawls while walking |
 
