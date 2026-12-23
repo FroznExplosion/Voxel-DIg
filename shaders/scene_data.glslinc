@@ -1,7 +1,9 @@
-// Godot 4.6.2's scene data uniform buffer (servers/rendering/renderer_rd/shaders/scene_data_inc.glsl,
+// Godot 4.8's scene data uniform buffer (servers/rendering/renderer_rd/shaders/scene_data_inc.glsl,
 // MIT licence, Godot Engine contributors), copied so a compositor effect can read the same
 // matrices and TAA jitter Godot's own meshes use. RenderSceneDataRD.get_uniform_buffer() binds it.
-// It must match the engine version exactly: re-copy when the godot-cpp pin moves.
+// It must match the engine that RUNS exactly, whatever godot-cpp is pinned to: every field after a difference
+// is misread, and all of prev_data (4.6.2's copy under 4.8 gave FSR2 false motion and the fog's colour for
+// the jitter). tools/probes/scene_data_probe.gd holds it against the engine's own.
 #define MAX_VIEWS 2
 
 struct SceneData {
@@ -44,6 +46,9 @@ struct SceneData {
 	mat3 radiance_inverse_xform;
 
 	vec4 ambient_light_color_energy;
+
+	vec3 reflection_color;  // new in 4.8
+	uint pad;
 
 	float ambient_color_sky_mix;
 	float fog_density;

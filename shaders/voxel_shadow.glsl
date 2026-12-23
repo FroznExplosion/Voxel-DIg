@@ -16,6 +16,10 @@
 // Where the point lies on the edge between two cells (the inner corner of a step), rounding may name the
 // wrong one: the cell is the one the ray is on its way into (start_slack). The ray itself is not moved.
 //
+// SOFT (pc.soft): each pixel aims its one ray at another point of the sun's disc every frame, and FSR2 (or TAA)
+// averages them: a shadow's edge is as wide as the disc makes it, 1 cm a metre from what casts it. With neither
+// running (no jitter this frame) nothing averages, and the shadows are hard.
+//
 // PLANET: the rings are curved (planet_walk.glslinc) and alpha also holds the face's grid axis and side;
 // the ray is straight in the world, its grid position worked out from the point it leaves.
 
@@ -65,12 +69,16 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	uint view;       // 1: the debug view (DEBUG_SHADOW)
 	uint objects;    // loose pieces in objects[]
+	uint soft;       // 1: soft shadows
+	uint frame;
+	uvec2 pad;
 } pc;
 
 #define SLOTS_PER_RING 4096u
 #define HEIGHTS_PER_RING 4369u
 #define WALK_SUN
 #include "object_grid.glslinc"
+#include "blue_noise.glslinc"
 #ifdef PLANET
 #define TOP_MARGIN_M 8.0  // as voxel_planet_march.glsl
 ivec3 g_cam;  // the grid position rays start from (planet_ray.glslinc): cell and fraction
@@ -198,6 +206,22 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 }
 #endif
 
+// The sun as this pixel sees it this frame: its middle, or with soft shadows a point of its disc. Blue noise
+// over the screen (neighbours far apart), each pixel's own going on by the R2 sequence (even over the disc in
+// any few frames).
+vec3 sun_seen(ivec2 px, vec3 sun) {
+	if (pc.soft == 0u || scene.data.taa_jitter == vec2(0.0)) {
+		return sun;
+	}
+	const float SUN_RADIUS = 0.004712;  // 0.27 degrees, as a tangent
+	const float n = float(pc.frame & 1023u);
+	const float u = fract(blue_noise(px) + n * 0.7548776662);
+	const float v = fract(blue_noise(px + ivec2(29, 37)) + n * 0.5698402910);
+	const vec3 side = normalize(cross(sun, abs(sun.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+	const float r = SUN_RADIUS * sqrt(u), a = 6.28318531 * v;
+	return normalize(sun + r * (cos(a) * side + sin(a) * cross(sun, side)));
+}
+
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	if (px.x >= pc.size.x || px.y >= pc.size.y) {
@@ -216,7 +240,7 @@ void main() {
 	if (lit) {
 		vec4 normal = imageLoad(in_normal, px);
 		vec3 n = normalize(normal.xyz * 2.0 - 1.0);
-		vec3 sun = normalize(pc.sun_dir.xyz);
+		vec3 sun = sun_seen(px, normalize(pc.sun_dir.xyz));
 		vec2 ndc = (vec2(px) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
 		vec4 v = scene.data.inv_projection_matrix * vec4(ndc, depth, 1.0);
 		vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);  // metres from the camera

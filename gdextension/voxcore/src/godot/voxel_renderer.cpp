@@ -91,7 +91,7 @@ static_assert(sizeof(RingsPush) == 112, "push constant layout");
 constexpr uint32_t RINGS_FLAG_SUN_SPLIT = 2u;  // FLAG_SUN_SPLIT in the march and objects shaders
 constexpr int DEBUG_VIEW_SHADOW = 7;           // setting debug_view "Shadow": the sun pass draws it
 
-// Push constants of voxel_shadow.glsl (std430, 80 bytes): RingsPush's camera and sun, the planet's chart.
+// Push constants of voxel_shadow.glsl (std430, 96 bytes): RingsPush's camera and sun, the planet's chart.
 struct ShadowPush {
 	int32_t cam[4];
 	float cam_frac[4];
@@ -99,8 +99,10 @@ struct ShadowPush {
 	float chart[4];
 	int32_t size[2];
 	uint32_t view, objects;
+	uint32_t soft, frame;
+	uint32_t pad[2];
 };
-static_assert(sizeof(ShadowPush) == 80, "push constant layout");
+static_assert(sizeof(ShadowPush) == 96, "push constant layout");
 
 // The planet's march (shaders/voxel_planet_march.glsl): RingsPush and the rings' chart (core/planet.h:
 // a rotation quaternion x, y, z, w).
@@ -1672,6 +1674,8 @@ void VoxelRenderer::run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rin
 	sp.size[1] = size.y;
 	sp.view = int(rp.sky_color[3]) == DEBUG_VIEW_SHADOW ? 1u : 0u;
 	sp.objects = objects;
+	sp.soft = sun_shadows_ == 2 ? 1u : 0u;
+	sp.frame = rp.frame;
 	if (chart) {
 		std::memcpy(sp.chart, chart, sizeof(sp.chart));
 	}

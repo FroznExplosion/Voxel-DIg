@@ -370,7 +370,9 @@ func _run() -> void:
 			"%d far tiles, %s" % [int(r.get("water_far_tiles", 0)), far2])
 	_check("far water costs under 0.5 ms", gpu_far2.y < 0.5, "%.3f ms" % gpu_far2.y)
 	# Section 19: from ~700 m, past the far table (410 m): its tiles' distant spans. A close crop of
-	# the middle is saved too (the pond is a few pixels across).
+	# the middle is saved too (the pond is a few pixels across). Without haze: from there it takes some of
+	# the difference.
+	Settings.set_value(&"fog", 0)
 	scene.camera.look_from(t + Vector3(-420.0, 330.0, -420.0), t)
 	t_far = Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t_far < 4000:
@@ -384,9 +386,10 @@ func _run() -> void:
 	r = scene.renderer.get_stats()
 	# The same view without the water pass: the ground the pond lies in.
 	scene.renderer.set_water(null)
-	for i in 10:
+	for i in 60:  # (FSR2 keeps what was there for some 20 frames)
 		await _frame()
 	var dry3 := _centre(_shot("pond_700m_dry"))
+	Settings.set_value(&"fog", 2)
 	scene.renderer.set_water(water)
 	for i in 5:
 		await _frame()
