@@ -81,10 +81,9 @@ time does not change. A pixel with no sun part (facing away, sky, night) does no
    blue noise and let FSR2 average it. The user found dithered ring edges fuzzy, so Hard stays the default
    and Soft is judged by eye. With FSR2 off there is nothing to average it: fall back to Hard.
 
-**Step 2, where it stands (2026-12-22):** written and checked on branch `sun-shadows`, not timed, not in main.
-`--shadow --part=check` 13/13 (exact rays: 5027 of 5028 ring 0 points the same) and `--part=still` 2/2. Left: the
-sun pass's GPU time (`--shadow --part=time`) and `--fly` with and without `--no-shadows`, both `--no-vsync` with no
-editor and no other window open; then Status.md and PerfAndVisuals, merge, push, rebuild in the main folder.
+**Step 2: done (2026-12-22), numbers in Status.md.** To repeat: the GPU times (`--shadow --part=time`, `--fly` with and
+without `--no-shadows`, all `--no-vsync`), which were taken with an editor open. The user chose Hard as the default,
+with the kind of shadow a setting in the game.
 
 ## Gate
 

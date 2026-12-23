@@ -292,7 +292,22 @@ func _still_part() -> void:
 		_exact(false)
 
 
+## Something built, near enough to see its shadows well: a wall with a doorway, a pillar, a gate.
+func _build_yard() -> void:
+	scene.world.islands_enabled = false
+	var c: Vector3 = _build_tower()[0]
+	var w := scene.world
+	var stone := VoxelRings.make_value(Color(0.62, 0.6, 0.55), 3)
+	w.edit_box(c + Vector3(-6, 0, -4), c + Vector3(-2, 3, -3.6), 1, stone)
+	w.edit_box(c + Vector3(-4.6, 0, -4), c + Vector3(-3.6, 2.1, -3.6), 0, 0)
+	w.edit_box(c + Vector3(3, 0, -3), c + Vector3(3.5, 4, -2.5), 1, stone)
+	w.edit_box(c + Vector3(3, 0, 1), c + Vector3(3.5, 4, 1.5), 1, stone)
+	w.edit_box(c + Vector3(3, 3.6, -3), c + Vector3(3.5, 4, 1.5), 1, stone)
+	_places["built"] = [c + Vector3(-1.0, 6.0, 10.0), c + Vector3(-0.5, 0.5, -1.0)]
+
+
 func _shots_part() -> void:
+	_build_yard()
 	for p: String in _places:
 		await _look(_places[p])
 		for deg: float in SUNS:
