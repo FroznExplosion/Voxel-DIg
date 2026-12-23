@@ -3,6 +3,26 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-22: Sun shadows, step 2: the flat world's terrain casts and receives
+
+Plan: [Handoff-SunShadows.md](Handoff-SunShadows.md). Setting `sun_shadows`: Off or Hard (the default), in the
+options menu of the flat world. The planet has no shadows yet (step 3).
+
+- From each pixel with a sun part `voxel_shadow.glsl` walks the rings towards the sun, from the empty cell in front of
+  the face at the hit's own ring level. No shadow map, bias or distance limit. The walk is the march's own text
+  (`rings_walk.glslinc`). Debug view "Shadow": white sun, red shadow, blue facing away, grey a loose piece.
+- New `--shadow` pass (`tools/shots/shadow_pass.gd`). At 45 and 16 degrees: 5027 of 5028 ring 0 points as the exact
+  CPU ray says; a tower's shadow where geometry says (13326 of 13326 points); a pit dark in the first frame that shows
+  it; sunlit pixels as with Off (0 of 900971 apart). While the rings move 32 of 2592 looks at known points changed
+  (1.2%; a point is met again within 12 mm, so shadow edges are the likely cause, not confirmed). `--fall` 5/5, planet
+  `--sun` 6/6.
+- GPU time, uncapped, RTX 3070 Ti, **provisional: the brickcity editor was open** (to be repeated with it closed).
+  The pass over `--fly` (two runs): mean 0.27-0.29 ms, p99 0.42-0.64, max 1.05-1.29 (gate: mean 0.35). Standing:
+  0.13-0.40 ms, a steep slope with the sun at 16 degrees 0.51. The GPU frame 1.42 ms with Hard, 1.10 with Off; no
+  frame of either over 17.5 ms (worst 10.2). March: the same with Off and Hard.
+- Limits: loose pieces neither cast nor receive (step 3); Godot meshes neither; water glints, foam and caustics keep the
+  full sun; under an overhang it is as bright as in open shade (no ambient occlusion yet).
+
 ## 2026-12-22: Water touches the voxels
 - Water is drawn into every open voxel it touches along a bank and down to a rough floor: no more dry gaps
   up to 15 cm wide beside its 20 cm columns, on the planet and in the flat world. The flow is unchanged.

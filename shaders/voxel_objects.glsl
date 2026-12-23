@@ -287,6 +287,6 @@ void main() {
 		imageStore(out_sun, px, vec4(sun_part, 0.0));
 	}
 	imageStore(out_depth, px, vec4(depth));
-	imageStore(out_normal, px, vec4(n * 0.5 + 0.5, 1.0));
+	imageStore(out_normal, px, vec4(n * 0.5 + 0.5, 1.0));  // a: 255, no ring level (voxel_shadow.glsl)
 	imageStore(out_velocity, px, vec4(motion, 0.0, 0.0));
 }

@@ -81,6 +81,10 @@ time does not change. A pixel with no sun part (facing away, sky, night) does no
    blue noise and let FSR2 average it. The user found dithered ring edges fuzzy, so Hard stays the default
    and Soft is judged by eye. With FSR2 off there is nothing to average it: fall back to Hard.
 
+**Step 2: done (2026-12-22), numbers in Status.md.** To repeat: the GPU times (`--shadow --part=time`, `--fly` with and
+without `--no-shadows`, all `--no-vsync`), which were taken with an editor open. The user chose Hard as the default,
+with the kind of shadow a setting in the game.
+
 ## Gate
 
 - **Right:** a new probe or pass compares the shadow at a few hundred ring 0 points with `far_raycast` towards
