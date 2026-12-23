@@ -38,7 +38,7 @@ metres, so it should be cheaper than a sun ray. That is a guess until measured.
 
 ## Steps (each measured and merged alone)
 
-1. **Keep the ambient part apart**, as the sun's is, and add it back unchanged. The picture must not change, with shadows Off
+1. **Done (Status.md, 2026-12-23): nothing had to be stored.** **Keep the ambient part apart**, as the sun's is, and add it back unchanged. The picture must not change, with shadows Off
    and Hard, flat and planet, and neither may the march's time beyond noise. Extra code in the march has slowed it before
    (MarchExperiments.md, rounds 1-2). One idea to try: the sun image's alpha is unused.
 2. **Corner shade (V5):** from the voxels around the face that was hit. Near only, fading out before voxels are a pixel wide.

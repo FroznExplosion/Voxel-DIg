@@ -130,6 +130,8 @@ func _run() -> void:
 	_still_places = ["ground", "border"]
 	await _settle()
 	_find_places()
+	if part.begins_with("ambient"):
+		await load("res://tools/shots/ambient_tests.gd").new(self).run(part)
 	if part in ["", "check"]:
 		await _check_part()
 	if part in ["", "still"]:
