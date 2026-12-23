@@ -121,6 +121,9 @@ public:
 	// Pour `units` finite units centred on `at` (metres), over a square of columns about a metre
 	// across, landing where they can. Returns the units poured (the rest found no room).
 	int64_t pour_units(Vector3 at, int64_t units);
+	// A ball of water `radius` metres (at most 8) standing on open voxel `at`, clipped by the ground around.
+	// Returns the units poured (-1 while a tick runs).
+	int64_t pour_ball(Vector3i at, double radius);
 	// The units in one bucket (1 m^3).
 	int64_t get_bucket_units() const;
 	// Swimming: the water surface (metres) over a body standing at `feet` (metres) `height` tall: the

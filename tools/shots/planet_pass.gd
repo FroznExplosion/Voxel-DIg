@@ -1346,6 +1346,30 @@ func _spring() -> void:
 				reach = 0.5 * k
 	await _shot_here("spring")
 	check("a spring runs down the hill", placed and reach > 3.0, "water %.1f m down the slope after 12 s" % reach)
+	# F: a ball of water of the dig size, in a pit on flat ground.
+	var site := _site(true)
+	var d: Vector3 = site[0]
+	var east: Vector3 = site[1]
+	var g := scene.planet.surface_radius(d)
+	cam.look_from(d * (g + 4.0) - east * 5.0, d * g)
+	await _wait_settled()
+	scene.edit_sphere(d * g, 2.5, 0, 0)
+	await get_tree().create_timer(1.5).timeout
+	cam.look_from(d * (g + 4.0) - east * 1.0, d * (g - 2.4))
+	await _frames(5)
+	await _wait(scene.tool.water_ready, 3000)
+	var before := _finite_m3()
+	scene.tool.size_index = PlanetTool.SIZES.find(1.2)
+	scene.tool._water_key = KEY_F
+	await _wait(func(): return scene.tool._water_key == 0, 3000)
+	await get_tree().create_timer(6.0).timeout
+	await _wait(scene.tool.water_ready, 3000)
+	var made := _finite_m3() - before
+	var depth: float = await _mean_depth(d * (g - 2.3))
+	await _shot_here("water_ball")
+	var want := 4.0 / 3.0 * PI * pow(1.2, 3.0)
+	check("F puts a ball of water of the dig size in a pit", absf(made - want) < 0.2 * want and depth > 0.5,
+			"%.2f m3 of %.2f, %.2f m deep; %s" % [made, want, depth, scene.tool.last_action])
 
 
 func _facts_path() -> String:

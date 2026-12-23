@@ -40,6 +40,7 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelWater::raycast);
 	ClassDB::bind_method(D_METHOD("scoop", "column", "bottom", "units"), &VoxelWater::scoop);
 	ClassDB::bind_method(D_METHOD("pour_units", "at", "units"), &VoxelWater::pour_units);
+	ClassDB::bind_method(D_METHOD("pour_ball", "at", "radius"), &VoxelWater::pour_ball);
 	ClassDB::bind_method(D_METHOD("get_bucket_units"), &VoxelWater::get_bucket_units);
 	ClassDB::bind_method(D_METHOD("surface_at", "feet", "height"), &VoxelWater::surface_at);
 	ClassDB::bind_method(D_METHOD("splash", "at", "radius", "speed", "volume"), &VoxelWater::splash);
@@ -1017,6 +1018,13 @@ int64_t VoxelWater::pour_units(Vector3 at, int64_t units) {
 		poured += sim_->add_finite(x, z, x + 1, z + 1, y, depth);
 	}
 	return poured;
+}
+
+int64_t VoxelWater::pour_ball(Vector3i at, double radius) {
+	if (busy_.load()) {
+		return -1;
+	}
+	return sim_->add_ball(at.x, at.y, at.z, std::clamp(radius, 0.0, 8.0) / vox::VOXEL_SIZE_M);
 }
 
 int64_t VoxelWater::get_bucket_units() const {

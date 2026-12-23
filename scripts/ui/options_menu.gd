@@ -21,6 +21,7 @@ const KEYS := [
 	["1 - 4", "material: dirt, rock, sand, snow"],
 	["B", "bucket: scoop 1 m^3 of the water you aim at; press again to pour it where you aim"],
 	["N", "put (or take away) a spring where you aim"],
+	["F", "place a ball of water where you aim, as big as the edit radius (up to 8 m)"],
 	["Space in water", "swim up (you float chest deep)"],
 	["T", "go to the nearest sea shore (within 4 km); your position is at the bottom left"],
 	["F8, F9", "save, load the edits"],

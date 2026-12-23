@@ -3,6 +3,15 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-23: Water placed by hand (F)
+
+- F makes a ball of water as big as the dig size, standing on the ground aimed at (planet: within 60 m; flat world too). It is
+  finite water: it falls, spreads and ponds. Walls and roofs clip it: only columns joined to the aimed point get any.
+- 8 m at most (2,080 m^3). That one, on the planet with other programs running: 10 ms at the press, frames 16.7 ms median, 21.4 p99,
+  32.4 max; water ticks up to 348 ms on the worker, so so much water moves slowly.
+- Limits: poured on open flat ground it spreads to a film and dries up, as all finite water; none is made inside the sea.
+- `water_probe` 120, `--planet-shots --part=spring` 3 (the key press itself is not driven by a test).
+
 ## 2026-12-22: Big pieces fall at a small cost, on their exact boxes (big pieces, step 4)
 
 Details: [Handoff-BigPieces.md](Handoff-BigPieces.md). The limits are still as they were: nothing bigger falls yet.
