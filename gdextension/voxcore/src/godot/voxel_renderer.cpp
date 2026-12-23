@@ -104,15 +104,20 @@ struct ShadowPush {
 };
 static_assert(sizeof(ShadowPush) == 96, "push constant layout");
 
-// Push constants of voxel_ambient.glsl (std430, 48 bytes).
+// Push constants of voxel_ambient.glsl (std430, 96 bytes).
 struct AmbientPush {
-	float sun_dir[4];    // w: the share left
-	float sun_color[4];  // w: 1 to add the sun's part
+	int32_t cam[4];
+	float cam_frac[4];
+	float sun_dir[4];    // w: the share left (tests)
+	float sun_color[4];  // w: how much darker the darkest corner is
+	float chart[4];
 	int32_t size[2];
-	uint32_t fogged;     // 1: the flat world
-	uint32_t pad;
+	uint32_t flags;      // AMBIENT_*
+	uint32_t objects;
 };
-static_assert(sizeof(AmbientPush) == 48, "push constant layout");
+static_assert(sizeof(AmbientPush) == 96, "push constant layout");
+constexpr uint32_t AMBIENT_ADD_SUN = 1u, AMBIENT_FOGGED = 2u, AMBIENT_VIEW = 4u;  // FLAG_* there
+constexpr int DEBUG_VIEW_AMBIENT = 8;  // setting debug_view "Ambient": the ambient pass draws the share it leaves
 
 // The planet's march (shaders/voxel_planet_march.glsl): RingsPush and the rings' chart (core/planet.h:
 // a rotation quaternion x, y, z, w).
@@ -296,6 +301,10 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_march_flags"), &VoxelRenderer::get_march_flags);
 	ClassDB::bind_method(D_METHOD("set_sun_shadows", "mode"), &VoxelRenderer::set_sun_shadows);
 	ClassDB::bind_method(D_METHOD("get_sun_shadows"), &VoxelRenderer::get_sun_shadows);
+	ClassDB::bind_method(D_METHOD("set_ambient_shade", "mode"), &VoxelRenderer::set_ambient_shade);
+	ClassDB::bind_method(D_METHOD("get_ambient_shade"), &VoxelRenderer::get_ambient_shade);
+	ClassDB::bind_method(D_METHOD("set_corner_dark", "amount"), &VoxelRenderer::set_corner_dark);
+	ClassDB::bind_method(D_METHOD("get_corner_dark"), &VoxelRenderer::get_corner_dark);
 	ClassDB::bind_method(D_METHOD("set_ambient_share", "share"), &VoxelRenderer::set_ambient_share);
 	ClassDB::bind_method(D_METHOD("get_ambient_share"), &VoxelRenderer::get_ambient_share);
 	ClassDB::bind_method(D_METHOD("set_lod_distance", "metres"), &VoxelRenderer::set_lod_distance);
@@ -325,7 +334,7 @@ void VoxelRenderer::_notification(int p_what) {
 		return;
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, img_sun_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, stats_buf_,
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_normal_, img_velocity_, img_sun_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
 				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_, planet_water_pipeline_, planet_water_shader_ }) {
@@ -658,9 +667,15 @@ bool VoxelRenderer::ensure_init() {
 	if (planet_shadow_shader_.is_valid()) {
 		planet_shadow_pipeline_ = rd_->compute_pipeline_create(planet_shadow_shader_);
 	}
-	ambient_shader_ = compile("res://shaders/voxel_ambient.glsl", "VoxelAmbient");
+	if (pool_buf_.is_valid()) {
+		ambient_shader_ = compile("res://shaders/voxel_ambient.glsl", "VoxelAmbient");
+		planet_ambient_shader_ = compile("res://shaders/voxel_ambient.glsl", "VoxelAmbientPlanet", "#define PLANET\n");
+	}
 	if (ambient_shader_.is_valid()) {
 		ambient_pipeline_ = rd_->compute_pipeline_create(ambient_shader_);
+	}
+	if (planet_ambient_shader_.is_valid()) {
+		planet_ambient_pipeline_ = rd_->compute_pipeline_create(planet_ambient_shader_);
 	}
 	water_shader_ = compile("res://shaders/voxel_water.glsl", "VoxelWater");
 	if (water_shader_.is_valid()) {
@@ -1274,7 +1289,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	}
 	bool sun_split = false;  // the march and the objects keep the sun's part apart, run_shadow or run_ambient adds it
 	bool shadows = false;    // run_shadow runs
-	float ambient = -1.0f;   // 0 and up: run_ambient runs
+	bool ambient = false;    // run_ambient runs
 	PackedByteArray push;
 	PackedByteArray march_push;  // what the march gets (the planet's: push and the chart)
 	RID shader, pipeline;
@@ -1307,8 +1322,8 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		// The other debug views draw what they show whole: nothing is kept apart for them.
 		const int view = int(rp.sky_color[3]);
 		shadows = sun_shadows_ != 0 && (view == 0 || view == DEBUG_VIEW_SHADOW) && (planet ? planet_shadow_pipeline_ : shadow_pipeline_).is_valid();
-		ambient = view == 0 && ambient_pipeline_.is_valid() ? ambient_share_.load() : -1.0f;
-		sun_split = shadows || ambient >= 0.0f;
+		ambient = (ambient_shade_ != 0 || ambient_share_ >= 0.0f) && (view == 0 || view == DEBUG_VIEW_AMBIENT) && (planet ? planet_ambient_pipeline_ : ambient_pipeline_).is_valid();
+		sun_split = shadows || ambient;
 		rp.flags = (uint32_t(int(march_flags_)) & ~RINGS_FLAG_SUN_SPLIT) | (sun_split ? RINGS_FLAG_SUN_SPLIT : 0u);
 		push.resize(sizeof(RingsPush));
 		shader = rings_shader_;
@@ -1411,8 +1426,8 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		if (drawn > 0) {
 			rd_->capture_timestamp("VoxelObjects end");
 		}
-		if (ambient >= 0.0f) {
-			run_ambient(sd, push, size, ambient, !shadows, chart == nullptr);
+		if (ambient) {
+			run_ambient(sd, push, world_uniforms, size, drawn, !shadows, chart);
 			rd_->capture_timestamp("VoxelAmbient end");
 		}
 		if (shadows) {
@@ -1731,29 +1746,43 @@ void VoxelRenderer::run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rin
 }
 
 // The ambient pass (Docs/Handoff-Lighting.md): what is hidden of the ambient light, out of the colour.
-void VoxelRenderer::run_ambient(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, float share, bool add_sun, bool fogged) {
+void VoxelRenderer::run_ambient(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, bool add_sun, const float *chart) {
 	RingsPush rp;
 	std::memcpy(&rp, rings_push.ptr(), sizeof(RingsPush));
+	const bool view = int(rp.sky_color[3]) == DEBUG_VIEW_AMBIENT;
+	const float share = ambient_share_;
 	AmbientPush ap{};
+	std::memcpy(ap.cam, rp.cam, sizeof(ap.cam));
+	std::memcpy(ap.cam_frac, rp.cam_frac, sizeof(ap.cam_frac));
 	std::memcpy(ap.sun_dir, rp.sun_dir, sizeof(ap.sun_dir));
 	std::memcpy(ap.sun_color, rp.sun_color, sizeof(ap.sun_color));
-	ap.sun_dir[3] = share;
-	ap.sun_color[3] = add_sun ? 1.0f : 0.0f;
+	ap.sun_dir[3] = share >= 0.0f ? share : 1.0f;
+	ap.sun_color[3] = ambient_shade_ != 0 ? corner_dark_.load() : 0.0f;
 	ap.size[0] = size.x;
 	ap.size[1] = size.y;
-	ap.fogged = fogged ? 1u : 0u;
+	ap.flags = (add_sun ? AMBIENT_ADD_SUN : 0u) | (chart ? 0u : AMBIENT_FOGGED) | (view ? AMBIENT_VIEW : 0u);
+	ap.objects = objects;
+	if (chart) {
+		std::memcpy(ap.chart, chart, sizeof(ap.chart));
+	}
 	PackedByteArray push;
 	push.resize(sizeof(AmbientPush));
 	std::memcpy(push.ptrw(), &ap, sizeof(AmbientPush));
+	const RID shader = chart ? planet_ambient_shader_ : ambient_shader_;
 	TypedArray<Ref<RDUniform>> u;
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 2, img_sun_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 3, img_depth_));
-	const RID set0 = UniformSetCacheRD::get_cache(ambient_shader_, 0, u);
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_normal_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, objects_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
+	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
+	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	const int64_t cl = rd_->compute_list_begin();
-	rd_->compute_list_bind_compute_pipeline(cl, ambient_pipeline_);
+	rd_->compute_list_bind_compute_pipeline(cl, chart ? planet_ambient_pipeline_ : ambient_pipeline_);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
+	rd_->compute_list_bind_uniform_set(cl, set1, 1);
 	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
 	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
 	rd_->compute_list_end();

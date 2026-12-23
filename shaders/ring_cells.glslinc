@@ -1,0 +1,47 @@
+// Is a cell of the LOD rings solid? For passes that look at the voxels around a point (voxel_ambient.glsl). The
+// includer has the rings buffer, in_window (rings_walk.glslinc or planet_walk.glslinc), voxel_layout.glslinc and
+// SLOTS_PER_RING. The last leaf (4^3 cells) looked at is kept: cells side by side cost one look.
+
+ivec4 rc_at = ivec4(0x7FFFFFFF);  // the leaf kept: its coordinates and ring level
+uvec2 rc_mask = uvec2(0u);
+
+uvec2 rc_leaf(int L, ivec3 leaf) {
+	const ivec3 sc = leaf >> 4;
+	if (!in_window(L, sc << 6, 0)) {
+		return uvec2(0u);  // not in this ring: nothing there
+	}
+	const uvec4 s = sectors[uint(L) * SLOTS_PER_RING + uint(sc.x & 15) + 16u * (uint(sc.y & 15) + 16u * uint(sc.z & 15))];
+	if (s.w == 0u) {
+		return uvec2(0u);
+	}
+	if ((s.w & UNIFORM_FLAG) != 0u) {
+		return uvec2((s.w & VALUE_MASK) != 0u ? 0xFFFFFFFFu : 0u);
+	}
+	const uint bi = child_index(uvec3((leaf >> 2) & 3));
+	if (!mask_bit(s.xy, bi)) {
+		return uvec2(0u);
+	}
+	const uint r = refs[s.z + popc_below(s.xy, bi)];
+	if ((r & UNIFORM_FLAG) != 0u) {
+		return uvec2((r & VALUE_MASK) != 0u ? 0xFFFFFFFFu : 0u);
+	}
+	const uvec4 b = bricks[2u * r];
+	const uint li = child_index(uvec3(leaf & 3));
+	if (!mask_bit(b.xy, li)) {
+		return uvec2(0u);
+	}
+	const uvec4 f = bricks[2u * r + 1u];
+	if (mask_bit(f.xy, li)) {
+		return uvec2(f.z != 0u ? 0xFFFFFFFFu : 0u);
+	}
+	return leaf_masks[b.z + popc_below(b.xy & ~f.xy, li)];
+}
+
+bool ring_solid(int L, ivec3 cell) {
+	const ivec4 at = ivec4(cell >> 2, L);
+	if (at != rc_at) {
+		rc_at = at;
+		rc_mask = rc_leaf(L, at.xyz);
+	}
+	return mask_bit(rc_mask, child_index(uvec3(cell & 3)));
+}

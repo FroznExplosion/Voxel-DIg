@@ -41,7 +41,7 @@ metres, so it should be cheaper than a sun ray. That is a guess until measured.
 1. **Done (Status.md, 2026-12-23): nothing had to be stored.** **Keep the ambient part apart**, as the sun's is, and add it back unchanged. The picture must not change, with shadows Off
    and Hard, flat and planet, and neither may the march's time beyond noise. Extra code in the march has slowed it before
    (MarchExperiments.md, rounds 1-2). One idea to try: the sun image's alpha is unused.
-2. **Corner shade (V5):** from the voxels around the face that was hit. Near only, fading out before voxels are a pixel wide.
+2. **Done (Status.md, 2026-12-23), off until its look is chosen.** **Corner shade (V5):** from the voxels around the face that was hit. Near only, fading out before voxels are a pixel wide.
    This gives edges and contacts, **not** dark caves.
 3. **Sky seen (V10):** a ray a pixel a frame over the face's hemisphere by blue noise, up to a length to be found, averaged by
    FSR2. Loose pieces block and receive. This is the step that darkens caves.
@@ -52,7 +52,18 @@ metres, so it should be cheaper than a sun ray. That is a guess until measured.
 Every lighting feature is an option in the game with an Off or cheap choice, in both worlds. Ray-traced lighting is opt-in on
 Low and Medium, and the game must look right without it.
 
-## Gate (proposed: agree on it with the user before step 2)
+## Gate (agreed with the user, 2026-12-23)
+
+| | Target |
+|---|---|
+| Corners | As the voxels around say at 99% of a few hundred points; gone before voxels are a pixel wide |
+| Sky seen | Within 0.05 on average of many exact rays, at a few hundred points |
+| Extremes | A sealed room sees under 2% sky; open flat ground keeps at least 97% of its light |
+| Digging | A hole in a roof shows within 5 frames; a dug hole is 97% final in its first frame (not so today without any of this: Status.md, step 2) |
+| Cost | Corners 0.1 ms in both worlds; everything 0.4 ms flat, 0.7 ms on the planet |
+| Smoothness | No `--fly` frame over 17.5 ms; under 0.5 of 255 a frame standing still; nothing crawls while walking |
+
+As first proposed:
 
 - **Right:** the share of open sky at a few hundred points against many exact CPU rays from each (`VoxelRings.raycast`). A sealed
   room goes dark, open flat ground keeps its light. A hole dug in the roof shows within a few frames.
