@@ -3,6 +3,32 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-24: The lighting handoff closed: rays only where they run, magenta ground, dug holes, what flickered
+
+- **Ray-traced lighting is on by default where the graphics card can run it, off elsewhere** (the user's rule). A dedicated card: sun shadows
+  Hard, ambient shade Corners and sky. Graphics built into the processor: shadows Off, Corners. A dedicated card on which the voxel passes
+  take over 13 ms a frame for some 8 s of play has them turned off, and that is remembered for the card (`RayWatch`, `Settings.drop_rays`). What is chosen
+  in Options always stays; "Reset to defaults" looks at the card afresh and writes no defaults down any more. Test windows: on, on any machine.
+  - Measured on this PC's own Radeon (2 cores), 1280 x 800 at 0.67, ms: flat spawn march 8.0, sun 5.0, sky and ambient pass 6.1 (Corners alone 1.8);
+    planet ground march 16.4, sun 12.6, sky and ambient 10.1 (1.8). So sun shadows go too, not only the sky's rays.
+  - `options_probe` 16 (7 new). Not tried: a slow dedicated card (there is none here; the rule is checked with made-up times), a Legion Go.
+- **Magenta ground after long moves: mended.** Not the GPU's pages, as written below, but ring 0's own part of the pools: `RangeAlloc` gave out size classes,
+  each with a free list, never split or joined. On other ground other sizes are asked for, and the voxel pool ran full with about half of it in use. Each long
+  jump missed some 100 bricks more, and they stayed magenta. Now the smallest free range that fits is split, and freed ones join their neighbours.
+  - `--shadow`'s places back and forth, 12 jumps: 870 bricks missed before, 0 now; the pool levels off at 80%. `planet_pool_probe -- --jumps` (new) is
+    the same headless: 198 missed before, 0 now. Slowest update as before (3-5 ms alone). Flat pools at seven places at most 69% full (77 before), the planet's 66% (73).
+- **Dug holes: the first frame has 3-8% of the old picture (24-33% before), 2-6% after five** (`ambient-hole`; the target was 3%). Reactive is not enough for
+  FSR2: it keeps old colours that are like the new ones around. For 8 frames after an edit a new surface's motion points out of the picture, and
+  FSR2 finds no frames before. Not when only the camera moves (it made walking in a cave a little rougher, 0.67 to 0.73 of 255).
+  Something dug away with the sky behind it does not ghost (0%; now checked). Tried and dropped: 4 or 8 rays at once for a new face, no better, 0.15 ms more over `--fly`.
+- **The steep view's movement (0.62-0.64 of 255 a frame, agreed on: 0.5) is not the rays:** with averages all but frozen it is the same (0.63). FSR2 moves edges, 0.53 without
+  any shade, and shade gives them more contrast: for the picture's detail it moves as little as without (2.8% of it, both). `ambient-walk` compares that now where
+  0.5 is passed.
+- **The planet's slower runs were another program on the graphics card,** as far as can be told: 20 runs in a row the same to 1%, with old and new library and freshly compiled
+  shaders. The slow ones all had the same 0.24 ms more in some passes, and the card was 14% busy before they started; a small GPU program
+  run beside the pass on purpose does the like. (Three of them also had the step counter since removed.) Look at `utilization.gpu` before timing; `ambient-time` prints how the frames spread.
+- The ambient colours stay: the flat world's is the colour of the sky it draws (0.62 : 0.76 : 1, drawn 0.59 : 0.76 : 1).
+
 ## 2026-12-23: Ambient light, step 3: caves, overhangs and pits get dark (`ambient_shade`: Corners and sky)
 
 Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds, loose pieces too. **The default, and what sees no sky
@@ -28,7 +54,7 @@ keeps 15% of its ambient light (`VoxelRenderer.sky_floor`): the user's choices (
 - GPU time, uncapped, RTX 3070 Ti: **sky and ambient pass together 0.18-0.38 ms flat (agreed on: 0.4), 0.35-0.53 on the planet (0.7)**. Over `--fly`
   0.19 and 0.04 ms; the whole GPU frame 1.66-1.72 ms (1.44 with Corners), no frame over 17.5 ms.
 - On the planet a whole run is now and then slower at some places (corner: sun 1.07 for 0.84, sky 0.70 for 0.44 ms), with the sun shader
-  from before this too. Not looked into.
+  from before this too. (2026-12-24, above: another program on the card.)
 - With it as the default: `--fall` 7, `--water` 24 (its pond from 700 m is looked at with Corners: the dry hollow is darker with sky shade, nearer to
   the water's colour), `--flood` 8, planet fall 5 and water 8. The `--shadow` checks run with Corners: rays are never still to the byte.
 - Found on the way: 16-bit floats round down at each step of a long average and sank it by 0.023 in some hundred frames; it has 32 bits. A counter in
@@ -54,7 +80,7 @@ keeps 15% of its ambient light (`VoxelRenderer.sky_floor`): the user's choices (
 - Nothing else moves more (still, with the water running, walking: all within 0.03 of 255 or 2%). GPU time: the composite takes 0.003-0.007 ms more
   (0.015-0.023 before). Without FSR2 the picture is the one before, to the byte.
 - `--fall` 7, `--water` 24, planet fall 5 and water 8, `--part=soft` 6; `--fly` GPU frame 1.39 ms, no frame over 17.5.
-- Not covered: a hole through which the sky is seen (Godot draws the sky, without our mask).
+- A hole through which the sky is seen: no ghost (checked 2026-12-24).
 
 ## 2026-12-23: Ambient light, step 2: corner shade (setting `ambient_shade`: Off, Corners)
 
@@ -100,7 +126,7 @@ Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Nothing is darker yet, and no 
   when off. March 0.29-0.81 flat, 0.49-1.03 planet, the same with it on or off. `--fly`: march 0.689, sun 0.296, GPU frame 1.45 ms (1.46
   before), no frame over 17.5 ms (worst 6.9). `--shadow` pieces 5 and 2.
 - Seen on the way, in the build before too: after the 1.2 km jump from `--shadow`'s valley to its steep place, some ground came out magenta
-  (the GPU's brick pages ran out). Not looked into.
+  (mended 2026-12-24, above: ring 0's voxel pool, not the GPU's pages).
 
 ## 2026-12-23: Big pieces break when they land hard (breaking on impact, steps 2 and 3)
 

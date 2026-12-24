@@ -1,4 +1,4 @@
-# Handoff: ambient light that knows what is over it (2026-12-23)
+# Handoff: ambient light that knows what is over it (2026-12-23; closed 2026-12-24)
 
 Read CLAUDE.md first, then this. Background: [Handoff-SunShadows.md](Handoff-SunShadows.md) (done; its walk, tests and
 lessons are reused here), SystemDesign.md section 11, PerfAndVisuals.md rows V5, V10, V13, R14, R19, R20.
@@ -63,6 +63,9 @@ Low and Medium, and the game must look right without it.
 | Cost | Corners 0.1 ms in both worlds; everything 0.4 ms flat, 0.7 ms on the planet |
 | Smoothness | No `--fly` frame over 17.5 ms; under 0.5 of 255 a frame standing still; nothing crawls while walking |
 
+How it ended (Status.md, 2026-12-24): all met but two. **Digging:** a dug hole's first frame is 92-97% final. **Standing still:** one steep view moves 0.62-0.64;
+it moves 0.53 without any shade, by FSR2, and no more for its detail with it.
+
 As first proposed:
 
 - **Right:** the share of open sky at a few hundred points against many exact CPU rays from each (`VoxelRings.raycast`). A sealed
@@ -88,8 +91,8 @@ As first proposed:
 ## Decided with the user (2026-12-23)
 
 - A sealed cave keeps 15% of its ambient light. **Pitch black (0%) waits for a light to carry**, a task of its own.
-- "Corners and sky" is the default. There are no quality presets yet: when there are, Low and Medium start with Corners (Settings, above).
-- Still open: whether the ambient colours should change.
+- "Corners and sky" is the default **where the graphics card can run ray-traced lighting; elsewhere Corners, and no sun shadows** (the user, 2026-12-24; `Settings.rays`).
+- The ambient colours stay (2026-12-24): they are the drawn sky's own.
 
 As asked before:
 
