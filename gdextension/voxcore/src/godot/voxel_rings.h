@@ -253,6 +253,8 @@ public:
 
 	// For the renderer (render thread).
 	void take_batches(std::vector<vox::UploadBatch> &out, uint64_t &generation, vox::GpuCapacity &cap);
+	// Render thread: the box [lo, hi) (level-0 voxels) around what was dug or built since the last call. False: nothing.
+	bool take_changed(int32_t lo[3], int32_t hi[3]);
 	static uint32_t heights_per_ring() { return vox::heights_layout(vox::RING_SECTORS, vox::RING_SECTORS).total; }
 
 private:
@@ -335,7 +337,11 @@ private:
 	void step_compaction(vox::UploadBatch &batch);
 	static constexpr size_t COMPACT_OPS = 2048;          // live ops past the base that start a compaction
 	static constexpr size_t DELTA_BYTES_PER_FRAME = 4u << 20;
+	size_t edits_told_ = SIZE_MAX;  // ops of the log already in changed_ (SIZE_MAX: none looked at yet)
+	void tell_changes();
 	mutable std::mutex mutex_;
+	bool changed_ = false;  // under mutex_, with the box: take_changed
+	int32_t changed_lo_[3] = {}, changed_hi_[3] = {};
 	std::deque<vox::UploadBatch> pending_;
 	uint64_t generation_ = 1;
 	uint64_t packed_total_ = 0;

@@ -528,6 +528,7 @@ int VoxelRings::update(Vector3 camera, float commit_ms, int byte_cap) {
 	// Sector edits left over from big ops (Docs/BackendPlan.md B1), then the islands they cut.
 	take_incoming();
 	edit_apply_ms_last_ = set_->edits_queued() > 0 ? set_->apply_pending(EDIT_FRAME_MS) : 0.0;
+	tell_changes();
 	run_detach();
 	{
 		const auto i0 = std::chrono::steady_clock::now();
@@ -1560,6 +1561,39 @@ void VoxelRings::take_batches(std::vector<vox::UploadBatch> &out, uint64_t &gene
 		out.push_back(std::move(pending_.front()));
 		pending_.pop_front();
 	}
+}
+
+void VoxelRings::tell_changes() {
+	const size_t n = set_->edits().size();
+	const size_t from = edits_told_;
+	edits_told_ = n;
+	if (from >= n) {
+		return;  // nothing new (or the log they started with)
+	}
+	const std::shared_ptr<const vox::EditList> ops = set_->edits().snapshot();
+	std::lock_guard<std::mutex> lock(mutex_);
+	for (size_t i = from; ops && i < n; ++i) {
+		const vox::EditOp &op = (*ops)[i];
+		if (op.is_head()) {
+			continue;
+		}
+		int32_t lo[3], hi[3];
+		op.bounds(lo, hi);
+		for (int a = 0; a < 3; ++a) {
+			changed_lo_[a] = changed_ ? std::min(changed_lo_[a], lo[a]) : lo[a];
+			changed_hi_[a] = changed_ ? std::max(changed_hi_[a], hi[a]) : hi[a];
+		}
+		changed_ = true;
+	}
+}
+
+bool VoxelRings::take_changed(int32_t lo[3], int32_t hi[3]) {
+	std::lock_guard<std::mutex> lock(mutex_);
+	const bool any = changed_;
+	changed_ = false;
+	std::copy(changed_lo_, changed_lo_ + 3, lo);
+	std::copy(changed_hi_, changed_hi_ + 3, hi);
+	return any;
 }
 
 Dictionary VoxelRings::get_compaction_stats() const {

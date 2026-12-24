@@ -43,7 +43,7 @@ metres, so it should be cheaper than a sun ray. That is a guess until measured.
    (MarchExperiments.md, rounds 1-2). One idea to try: the sun image's alpha is unused.
 2. **Done (Status.md, 2026-12-23), on by default at 50% (the user's choice).** **Corner shade (V5):** from the voxels around the face that was hit. Near only, fading out before voxels are a pixel wide.
    This gives edges and contacts, **not** dark caves.
-3. **Sky seen (V10):** a ray a pixel a frame over the face's hemisphere by blue noise, up to a length to be found, averaged by
+3. **Built and checked (Status.md, 2026-12-23), not the default yet: step 4 settles how dark.** **Sky seen (V10):** a ray a pixel a frame over the face's hemisphere by blue noise, up to a length to be found, averaged by
    FSR2. Loose pieces block and receive. This is the step that darkens caves.
 4. **Settle the look with the user**, then the docs.
 

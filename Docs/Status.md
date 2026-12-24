@@ -3,6 +3,35 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-23: Ambient light, step 3: caves, overhangs and pits get dark (`ambient_shade`: Corners and sky)
+
+Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds, loose pieces too. **A choice in the options; the default stays Corners until the
+user has settled how dark a cave gets.** For now what sees no sky keeps 15% of its ambient light (`VoxelRenderer.sky_floor`).
+
+- **How:** `voxel_sky.glsl`, before the ambient pass, at half the width and height. A ray from one pixel of each 2 x 2 into the half dome over its
+  face, through the rings and loose pieces to its end (`light_ray.glslinc`, the sun pass's own rays, shared). Averaged over up to 48 rays, here
+  and not by FSR2, for each face by itself: `surface.glslinc` numbers faces by their very plane, `was_there.glslinc` asks last frame's depth.
+  Then smoothed over the face, the wider the fewer rays it has.
+- **What it costs is its longest rays.** One still without an answer after 64 steps is not counted: as exact as with 256, a third cheaper.
+  Counted as open sky it made valleys 0.1 too light and let light into sealed hollows. A face with 8 rays gets one every other frame.
+  Tried and dropped: going on in coarser rings (no faster), shorter rays (valleys too light), 96-ray averages (no better).
+- **Digging:** `VoxelRings` tells the renderer what was dug or built (`take_changed`); within 30 m of it averages start nearly afresh.
+- `--shadow` parts (`ambient_tests.gd`), corner shade off:
+  - `ambient-sky`, against 256 exact CPU rays a point, 97-327 points a place, 10 places: **off by 0.006 (a cave) to 0.050 on average**, no lean
+    (-0.004 to +0.024). Beyond 8 m on rough ground 0.05-0.07: a voxel is 2-3 pixels there, and a ray serves four.
+  - A sealed room and three hollows deep in the planet see no sky, not one pixel over 0.02. Flat ground beside the room 0.976 (exact 0.975). A hole
+    in the roof gives half its light after 4-5 frames.
+  - `ambient-pieces`: under a loose block off by 0.006. 32 blocks about: 0.05 ms more.
+  - `ambient-walk`: on voxels' faces the picture walking is within 0.3-1.3 of 255 of the one standing (0.1-1.1 without). Standing still, it moves by
+    0.09-0.37 a frame; **steep 0.64-0.67, over the 0.5 agreed on, as it is without any of this (0.52-0.54).**
+  - `ambient-hole`: a dug hole's first frame has 24-33% of the old picture (13-26 without), 4-9% after five frames.
+- GPU time, uncapped, RTX 3070 Ti: **sky and ambient pass together 0.18-0.38 ms flat (agreed on: 0.4), 0.35-0.53 on the planet (0.7)**. Over `--fly --sky`
+  0.19 and 0.04 ms; the whole GPU frame 1.66-1.72 ms (1.44 with Corners), no frame over 17.5 ms.
+- On the planet a whole run is now and then slower at some places (corner: sun 1.07 for 0.84, sky 0.70 for 0.44 ms), with the sun shader
+  from before this too. Not looked into.
+- Found on the way: 16-bit floats round down at each step of a long average and sank it by 0.023 in some hundred frames; it has 32 bits. A counter in
+  the shared ray took the planet's sun pass 40% longer; only the sky pass has it (`RAY_LOST`).
+
 ## 2026-12-23: Dug holes no longer show the old ground under FSR2
 
 - **Why they did:** FSR2 looks for newly seen ground in a last frame's depth that it works out from this frame's depth and motion (AMD's README).

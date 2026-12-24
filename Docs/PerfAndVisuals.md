@@ -91,7 +91,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | V7 | **Per-voxel scorch, wet and paint** (recolour the palette entry or switch the brick to direct mode) | Destruction leaves marks | P3a | All | — |
 | V8 | **Dust, smoke and spark GPU particles** on breaks | Weight and impact | P3a | All | — |
 | V9 | **Soft sun shadows** (jittered sun rays + TAA) | Long evening shadows with soft edges | P6; **built**, hard (default) and soft, for terrain and loose pieces, flat world and planet (2026-12-23, setting `sun_shadows`), Handoff-SunShadows.md | High+ | The video's evening light |
-| V10 | **Ray-traced AO** (half res on Medium) | Large-scale occlusion indoors and under overhangs | P6 | Medium+ | Teardown |
+| V10 | **Ray-traced AO** (half res on Medium) | Large-scale occlusion indoors and under overhangs | P6, **built** (2026-12-23, setting `ambient_shade`: Corners and sky; a ray per four pixels, its own averaging), flat world, planet, loose pieces | Medium+ | Teardown |
 | V11 | **Face-edge lines** (a faux bevel) near the camera, fading with distance | Teardown-like crispness on 5 cm cubes, with no shimmer far away | P6 | Optional (Medium+) | — |
 | V12 | **Volumetric light shafts** (froxels, shadowed by coarse occupancy) | God rays through dust after destruction | P6 | High+ | — |
 | V13 | **Emissive voxels + bloom** (light lists; ReSTIR DI later) | Lamps, lava, fire | P6 | All / High+ | — |

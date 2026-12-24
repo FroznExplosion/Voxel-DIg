@@ -1,0 +1,146 @@
+// A ray from a point that is seen towards a light, through the rings' voxels and the loose pieces': the sun pass
+// (voxel_shadow.glsl) and the sky pass (voxel_sky.glsl). The includer has scene, pc.cam, pc.cam_frac, pc.objects (and
+// pc.chart, PLANET), the rings and objects buffers, SLOTS_PER_RING, HEIGHTS_PER_RING, object_grid.glslinc with
+// WALK_SUN, and RAY_CAP, the most steps.
+
+#ifdef PLANET
+#define TOP_MARGIN_M 8.0  // as voxel_planet_march.glsl
+ivec3 g_cam;  // the grid position rays start from (planet_ray.glslinc): cell and fraction
+vec3 g_frac;
+#define PL_CAM g_cam
+#define PL_FRAC g_frac
+#include "planet_walk.glslinc"
+#else
+#include "rings_walk.glslinc"
+#endif
+
+// RAY_LOST: g_lost says whether the ground ray came to RAY_CAP, so that whether something is in its way is not known.
+// (Not for the sun pass: counting the steps took it 40% longer on the planet.)
+#ifdef RAY_LOST
+bool g_lost = false;
+
+bool ray_hit(Hit h) {
+	g_lost = !h.hit && h.steps >= RAY_CAP;
+	return h.hit;
+}
+#else
+bool ray_hit(Hit h) {
+	return h.hit;
+}
+#endif
+
+// How far off a point's worked-out place may be, in level-0 voxels: from the depth image, `dist` metres away.
+float start_slack(float dist) {
+	return 0.01 + 1e-6 * dist / pc.cam_frac.w;
+}
+
+// The finest ring that holds a level-0 cell, and the cell there; the ring count when none does.
+int ring_of(inout ivec3 cell) {
+	int L = 0;
+	while (L < pc.cam.w && !in_window(L, cell, 0)) {
+		L++;
+		cell = cell >> 1;
+	}
+	return L;
+}
+
+// A loose piece between the point (`rel`: metres from the camera, on a face with normal n) and the sun.
+bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
+	for (uint i = 0u; i < pc.objects; ++i) {
+		const mat3 inv_t = mat3(objects[i].inv[0].xyz, objects[i].inv[1].xyz, objects[i].inv[2].xyz);
+		const vec3 corner = vec3(objects[i].rot[0].w, objects[i].rot[1].w, objects[i].rot[2].w);
+		const vec3 o = ((rel - corner) * inv_t) / pc.cam_frac.w;
+		const vec3 d = sun * inv_t;
+		// The face's axis in the piece's grid, when it is one of the grid's (its own faces, and all of
+		// a piece's that has not turned yet).
+		const vec3 q = normalize(objects[i].rot[0].xyz * n.x + objects[i].rot[1].xyz * n.y + objects[i].rot[2].xyz * n.z);
+		const vec3 out_n = max(max(abs(q.x), abs(q.y)), abs(q.z)) > 0.9998 ? round(q) : vec3(0.0);
+		const uvec4 dims = objects[i].dims;
+		const ObjectGrid g = ObjectGrid(ivec3(dims.xyz), ivec3(dims.w & 15u, (dims.w >> 4u) & 15u, (dims.w >> 8u) & 15u), objects[i].offs.x, objects[i].offs.y);
+		float t;
+		ivec3 cell;
+		int axis, steps;
+		uint value;
+		if (object_walk(g, o, d, out_n * 0.5 + d * start_slack(length(rel)), 1e30, t, cell, axis, value, steps)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+#ifdef PLANET
+// The ground between the point and the sun, on the planet. `code`: the normal image's alpha.
+bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
+	pl_chart(pc.chart, g_N, g_U, g_V);
+	const vec3 cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
+	const bool piece = code == 255u;
+	if (piece) {
+		rel += n * (0.5 * pc.cam_frac.w);
+	}
+	// The point's grid position, by the ray from the camera to it (float32 world positions are too coarse).
+	g_cam = pc.cam.xyz;
+	g_frac = pc.cam_frac.xyz;
+	const float dist = length(rel);
+	vec3 g = grid_rel(pray_make(cam, rel / dist), dist);
+	int L = 0;
+	ivec3 cell;
+	if (piece) {
+		const ivec3 f = ivec3(floor(g));
+		g_cam = pc.cam.xyz + f;
+		g_frac = g - vec3(f);
+		cell = g_cam;
+		L = ring_of(cell);
+		if (L >= pc.cam.w) {
+			return false;
+		}
+	} else {
+		L = int(code & 7u);
+		// The face's axis as a mask (written by a variable index, the pass took 2-4% longer).
+		const uint axis = (code >> 3u) & 3u;
+		const bvec3 on = equal(uvec3(axis), uvec3(0u, 1u, 2u));
+		const int low = (code & 32u) != 0u ? 1 : 0;  // the low side of the cell that was hit
+		// On the face exactly, in the cell in front of it.
+		const int size = 1 << L;
+		const ivec3 base = pc.cam.xyz & ~(size - 1);
+		const ivec3 plane = base + ivec3(round((vec3(pc.cam.xyz - base) + g) / float(size))) * size;
+		const ivec3 f = ivec3(floor(g));
+		g_cam = mix(pc.cam.xyz + f, plane, on);
+		g_frac = mix(g - vec3(f), vec3(0.0), on);
+		const PRay r = pray_make(cam + rel, sun);
+		const vec3 way = vec3(float(r.sa), r.od >= 0.0 ? 1.0 : -1.0, float(r.sb));
+		cell = mix((pc.cam.xyz + ivec3(floor(g + way * start_slack(dist)))) >> L, (plane >> L) - low, on);
+	}
+	const PRay ray = pray_make(cam + rel, sun);
+	// To the sphere over all the rings' ground, as the march.
+	int ytop = -0x3FFFFFFF;
+	for (int k = 0; k < pc.cam.w; k++) {
+		ytop = max(ytop, column_height(k, 3, ivec2(0)) << k);
+	}
+	const float dy_top = (cam_g(1) - float(ytop)) * PL_VOXEL_M - TOP_MARGIN_M;
+	const float c_top = dy_top * (2.0 * ray.r_cam - dy_top);
+	const float disc = ray.od * ray.od - c_top;
+	if (disc < 0.0 || (c_top > 0.0 && ray.od > 0.0)) {
+		return false;
+	}
+	const float t_end = -ray.od + sqrt(disc);
+	return ray_hit(march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece));
+}
+#else
+bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
+	vec3 p = pc.cam_frac.xyz + rel / pc.cam_frac.w;  // level-0 voxels from cam
+	const uint cap = RAY_CAP;
+	const vec3 a = round(n);
+	const vec3 slack = sun * start_slack(length(rel));
+	if (code != 255u) {
+		const int L = int(code);
+		return ray_hit(march(p, sun, cap, 0, L, cell_at(L, p + a * 0.5 * float(1 << L) + slack), false));
+	}
+	// A piece's face along the grid starts as the ground's does (it looks the same as it comes loose).
+	ivec3 cell = cell_at(0, p + (dot(a, n) > 0.9998 ? a : n) * 0.5 + slack);
+	if (dot(a, n) <= 0.9998) {
+		p += n * 0.5;
+	}
+	const int L = ring_of(cell);
+	return L < pc.cam.w && ray_hit(march(p, sun, cap, 0, L, cell, true));
+}
+#endif

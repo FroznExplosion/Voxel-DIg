@@ -1,0 +1,122 @@
+// The voxel face a pixel shows: which cell is in front of it, where in the cell the point is, and a number that
+// tells faces apart. Shared by the ambient pass (voxel_ambient.glsl) and the sky pass (voxel_sky.glsl), which have
+// ring_cells.glslinc, object_grid.glslinc and the objects buffer. PLANET: g_N, g_U, g_V set (pl_chart), and rays starting
+// at the camera (PL_CAM).
+
+// Whether cell c is solid: of the ground at ring level L (piece -1), or of a loose piece.
+bool beside(int piece, int L, ivec3 c) {
+	if (piece < 0) {
+		return ring_solid(L, c);
+	}
+	const uvec4 dims = objects[piece].dims;
+	if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(dims.xyz)))) {
+		return false;
+	}
+	const ivec3 shift = ivec3(dims.w & 15u, (dims.w >> 4u) & 15u, (dims.w >> 8u) & 15u);
+	const ObjectGrid g = ObjectGrid(ivec3(dims.xyz), shift, objects[piece].offs.x, objects[piece].offs.y);
+	const ivec3 nb = (g.dims + g.shift + 15) >> 4;
+	const ivec3 v = c + shift, b = v >> 4;
+	const uint rec = pool[g.dir + uint(b.x + nb.x * (b.y + nb.y * b.z))];
+	return rec != 0u && object_voxel(g, rec, v) != 0u;
+}
+
+// The loose piece whose face the point `rel` (metres from the camera, normal n) is on; the cell in front of it.
+int piece_at(vec3 rel, vec3 n, out ivec3 cell, out vec3 at, out int axis) {
+	for (int i = 0; i < int(pc.objects); ++i) {
+		const mat3 inv_t = mat3(objects[i].inv[0].xyz, objects[i].inv[1].xyz, objects[i].inv[2].xyz);
+		const vec3 o = ((rel - vec3(objects[i].rot[0].w, objects[i].rot[1].w, objects[i].rot[2].w)) * inv_t) / pc.cam_frac.w;
+		if (any(lessThan(o, vec3(-0.1))) || any(greaterThan(o, vec3(objects[i].dims.xyz) + 0.1))) {
+			continue;
+		}
+		for (axis = 0; axis < 3; axis++) {
+			const float along = dot(normalize(inv_t[axis]), n);
+			if (abs(along) < 0.999) {
+				continue;
+			}
+			const float plane = round(o[axis]);
+			cell = ivec3(floor(o));
+			cell[axis] = int(plane) - (along < 0.0 ? 1 : 0);
+			ivec3 behind = cell;
+			behind[axis] += along < 0.0 ? 1 : -1;
+			if (abs(o[axis] - plane) < 0.05 && beside(i, 0, behind)) {
+				at = o - floor(o);
+				return i;
+			}
+		}
+	}
+	return -1;
+}
+
+struct Surface {
+	bool found;
+	int piece;   // the loose piece it is on, -1: the ground
+	int L;       // its ring level
+	ivec3 cell;  // in front of the face, at level L (or in the piece's grid)
+	vec3 at;     // the point's place in the cell, 0 to 1 (not along the axis)
+	int axis;
+	bool low;    // the face is its voxel's low side: the cell in front is the lower one
+};
+
+// rel: metres from the camera; code: the normal image's alpha.
+Surface surface_at(vec3 rel, vec3 n, uint code) {
+	Surface s;
+	s.piece = -1;
+	s.L = 0;
+	if (code == 255u) {
+		s.piece = piece_at(rel, n, s.cell, s.at, s.axis);
+		s.found = s.piece >= 0;
+		s.low = false;
+		return s;
+	}
+#ifdef PLANET
+	const float dist = length(rel);
+	s.L = int(code & 7u);
+	const vec3 g = grid_rel(pray_make(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz, rel / dist), dist);
+	s.axis = int((code >> 3u) & 3u);
+	s.low = (code & 32u) != 0u;
+#else
+	s.L = int(code);
+	const vec3 g = pc.cam_frac.xyz + rel / pc.cam_frac.w;
+	const vec3 a = abs(n);
+	s.axis = a.x > a.y && a.x > a.z ? 0 : (a.y > a.z ? 1 : 2);
+	s.low = n[s.axis] < 0.0;
+#endif
+	// The point in level-L cells from the camera's own.
+	const vec3 q = (g + vec3(pc.cam.xyz - ((pc.cam.xyz >> s.L) << s.L))) / float(1 << s.L);
+	const ivec3 f = ivec3(floor(q));
+	s.at = q - vec3(f);
+	s.cell = (pc.cam.xyz >> s.L) + f;
+	s.cell[s.axis] = (pc.cam.xyz[s.axis] >> s.L) + int(round(q[s.axis])) - (s.low ? 1 : 0);
+	s.found = true;
+	return s;
+}
+
+// The plane a face lies in and the way it looks, as a number a half float holds: 256 x way (0 to 5; 6 a loose piece)
+// + the plane in level-0 voxels, the last 8 bits. SURFACE_NONE: sky.
+#define SURFACE_NONE -1.0
+float surface_id(Surface s) {
+	if (!s.found) {
+		return 6.0 * 256.0 + 255.0;
+	}
+	const int plane = (s.cell[s.axis] + (s.low ? 1 : 0)) << s.L;
+	return s.piece < 0 ? float((s.axis * 2 + (s.low ? 1 : 0)) * 256 + (plane & 255)) : float(6 * 256 + s.axis * 64 + (plane & 63));
+}
+
+// How far light worked out on face b may be used on face a, 0 to 1: all of it in one plane; from one step of the ground
+// to the next only where a voxel is a few pixels wide or less (`wide`): there a texel is a step or more of a slope.
+float same_surface(float a, float b, float wide) {
+	const int i = int(a), k = int(b);
+	if (k < 0) {
+		return 0.0;
+	}
+	if ((i >> 8) != (k >> 8)) {
+		return 0.0;
+	}
+	const float e = float(abs(((i - k + 128) & 255) - 128)) * wide * wide * 0.6;
+	return 1.0 / (1.0 + e * e);
+}
+
+// How wide a 5 cm voxel is on the screen at a distance, in pixels.
+float voxel_wide(float dist) {
+	return pc.cam_frac.w * abs(scene.data.projection_matrix[1][1]) * 0.5 * float(pc.size.y) / dist;
+}

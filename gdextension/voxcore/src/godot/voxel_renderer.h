@@ -92,7 +92,13 @@ public:
 	void set_sun_shadows(int v) { sun_shadows_ = v; }
 	int get_sun_shadows() const { return sun_shadows_; }
 	// Ambient light (Docs/Handoff-Lighting.md), rings only: 0 off, the marches' own, the same everywhere; 1 the ambient
-	// pass (shaders/voxel_ambient.glsl) darkens the corners of voxels near the camera, the darkest by corner_dark (0..1).
+	// pass (shaders/voxel_ambient.glsl) darkens the corners of voxels near the camera, the darkest by corner_dark (0..1);
+	// 2 and also by how much open sky each face sees (shaders/voxel_sky.glsl): what sees none keeps sky_floor (0..1)
+	// of its ambient light. sky_rays: the most rays in a face's average.
+	void set_sky_floor(float v) { sky_floor_ = v; }
+	float get_sky_floor() const { return sky_floor_; }
+	void set_sky_rays(int v) { sky_rays_ = v; }
+	int get_sky_rays() const { return sky_rays_; }
 	void set_ambient_shade(int v) { ambient_shade_ = v; }
 	int get_ambient_shade() const { return ambient_shade_; }
 	void set_corner_dark(float v) { corner_dark_ = v; }
@@ -156,6 +162,8 @@ private:
 	std::atomic<float> new_reactive_{ 0.9f };
 	std::atomic<int> ambient_shade_{ 0 };
 	std::atomic<float> corner_dark_{ 0.5f };
+	std::atomic<float> sky_floor_{ 0.15f };
+	std::atomic<int> sky_rays_{ 48 };
 	std::atomic<float> ambient_share_{ -1.0f };
 	std::atomic<float> lod_distance_{ 40.0f };
 	Vector3 sun_dir_ = Vector3(0.4f, 0.8f, 0.3f);
@@ -211,7 +219,15 @@ private:
 	// img_sun_ itself when add_sun (shadows off). The rest as run_shadow's.
 	RID ambient_shader_, ambient_pipeline_;
 	RID planet_ambient_shader_, planet_ambient_pipeline_;
-	void run_ambient(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, bool add_sun, const float *chart);
+	void run_ambient(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, bool add_sun, bool sky, const float *chart);
+	// The sky pass, before it: open sky over each face at half the width and height, averaged in img_sky_ (this frame's)
+	// and img_prev_sky_, and smoothed into img_sky_soft_.
+	RID sky_shader_, sky_pipeline_, planet_sky_shader_, planet_sky_pipeline_;
+	RID img_sky_, img_prev_sky_, img_sky_soft_;
+	int32_t changed_lo_[3] = {}, changed_hi_[3] = {};  // what was dug or built last, level-0 voxels
+	int changed_frames_ = 0;                          // frames it is still told to the sky pass
+	bool prev_sky_ok_ = false;  // the frame before ran it, at this size
+	bool run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const float *chart);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.
 	Ref<VoxelWater> water_;
 	Ref<VoxelPlanet> planet_;
@@ -272,7 +288,7 @@ private:
 
 	// Results.
 	mutable std::mutex stats_mutex_;
-	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, shadow_gpu_ms_ = 0.0, ambient_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, shadow_gpu_ms_ = 0.0, ambient_gpu_ms_ = 0.0, sky_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
 	double gen_gpu_ms_ = 0.0;
 	double gen_cost_ms_ = 0.0;        // render thread: the last measured generation frame, for the rings' budget
 	uint32_t gen_cost_sectors_ = 0;
