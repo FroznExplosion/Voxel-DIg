@@ -147,9 +147,10 @@ void VoxelRings::create(int rings, int seed, int threads) {
 		g.refs_base = (1u << 19) * cpu_rings;
 		g.bricks_base = 40000u * cpu_rings;
 		g.leaves_base = (3u << 19) * cpu_rings;
-		// The planet's rougher ground and its caves need more voxel data (planet_pool_probe); with the
-		// GPU rings' pages the buffer stays under 128 MiB, what every Vulkan device must allow.
-		g.payload_base = (planet_ ? (35u << 18) : (6u << 20)) * cpu_rings;
+		// Room for the planet's rougher ground and its caves, and for the ground left and the ground come to side
+		// by side (planet_pool_probe, --jumps); with the GPU rings' pages the buffer stays under 128 MiB, what
+		// every Vulkan device must allow.
+		g.payload_base = (35u << 18) * cpu_rings;
 		cap_.refs = g.refs_base + g.slots * 64u;
 		cap_.bricks = g.bricks_base + g.brick_pages * vox::GEN_BRICK_PAGE;
 		cap_.leaves = g.leaves_base + g.leaf_pages * vox::GEN_LEAF_PAGE;
