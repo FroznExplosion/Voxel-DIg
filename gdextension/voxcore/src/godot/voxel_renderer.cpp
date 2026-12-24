@@ -116,7 +116,7 @@ struct SkyPush {
 };
 static_assert(sizeof(SkyPush) == 96, "push constant layout");
 
-constexpr int SKY_CHANGE_FRAMES = 8;           // so long a change is told to the sky pass (its voxels come a frame or few later)
+constexpr int SKY_CHANGE_FRAMES = 8;           // so long a change is told to the sky pass and the composite (its voxels come a frame or few later)
 constexpr double SKY_CHANGE_REACH_M = 30.0;    // and so far around it the light may have changed
 
 // Push constants of voxel_ambient.glsl (std430, 112 bytes).
@@ -818,7 +818,7 @@ void VoxelRenderer::sync_world() {
 		if (rg->take_changed(lo, hi)) {
 			std::copy(lo, lo + 3, changed_lo_);
 			std::copy(hi, hi + 3, changed_hi_);
-			changed_frames_ = SKY_CHANGE_FRAMES;
+			changed_frames_ = dug_frames_ = SKY_CHANGE_FRAMES;
 		}
 		gen |= 1ull << 63;  // rings and a world never share a generation number
 	} else {
@@ -1555,8 +1555,9 @@ bool VoxelRenderer::run_composite(const Ref<RenderSceneBuffersRD> &rb, RenderSce
 		struct CompositePush {
 			int32_t size[2];
 			float reactive;
-			uint32_t pad;
-		} cp{ { size.x, size.y }, prev_depth_ok_ && rb->get_scaling_3d_mode() == RenderingServer::VIEWPORT_SCALING_3D_MODE_FSR2 ? new_reactive_.load() : 0.0f, 0 };
+			uint32_t dug;
+		} cp{ { size.x, size.y }, prev_depth_ok_ && rb->get_scaling_3d_mode() == RenderingServer::VIEWPORT_SCALING_3D_MODE_FSR2 ? new_reactive_.load() : 0.0f, dug_frames_ > 0 ? 1u : 0u };
+		dug_frames_ = std::max(0, dug_frames_ - 1);
 		static_assert(sizeof(CompositePush) == 16, "push constant layout");
 		PackedByteArray push;
 		push.resize(sizeof(CompositePush));

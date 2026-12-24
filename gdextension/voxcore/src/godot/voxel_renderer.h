@@ -226,6 +226,7 @@ private:
 	RID img_sky_, img_prev_sky_, img_sky_soft_;
 	int32_t changed_lo_[3] = {}, changed_hi_[3] = {};  // what was dug or built last, level-0 voxels
 	int changed_frames_ = 0;                          // frames it is still told to the sky pass
+	int dug_frames_ = 0;                              // and to the composite
 	bool prev_sky_ok_ = false;  // the frame before ran it, at this size
 	bool run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const float *chart);
 	// The water pass: its buffers (core/gpu_layout.h, "Water"), the last uploads taken.

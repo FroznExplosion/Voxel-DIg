@@ -11,6 +11,8 @@ extends RefCounted
 ##     From a place with no voxel near, the picture is the one without it, to the byte.
 ##   --part=ambient-steady: as the game draws (FSR2), with corner shade and without: how much a still picture moves, how far
 ##     the picture seen walking is from the one it settles to there, and what still shows of the ground in a new hole's first frame.
+##     Under 0.5 of 255 a frame, or no more for the detail it has than without: FSR2 moves edges, and shade gives them contrast
+##     (steep ground moves 0.53 without any; averages all but frozen move as much, so it is not the rays).
 ##   --part=ambient-walk: the first two of these alone.
 ##   --part=ambient-ghost: what FSR2 still shows of ground dug away, and what telling it of new surfaces costs elsewhere.
 ##   --part=ambient-hole: the last of these alone.
@@ -20,7 +22,9 @@ extends RefCounted
 ##     rays from each; a sealed room is dark, flat ground in the open keeps its light, a hole in the roof lets it in.
 ##   --part=ambient-pieces: a loose block over a slab keeps the sky from it as exact rays through its box say; the passes' GPU
 ##     time with 0 to 32 blocks about.
-##   --part=ambient-time: GPU ms of the march, the ambient pass and the sun pass, with corner shade and without (medians).
+##   --part=ambient-time: GPU ms of the march, the ambient pass and the sun pass, with corner shade and without (medians), and how
+##     the frames spread. Whole passes slower by the same 0.24 ms, some and not others: another program is using the card
+##     (nvidia-smi's utilization.gpu is 0% before a run on a quiet desktop).
 
 var p: Node  ## the pass
 var _height := 800  ## of the picture
@@ -56,8 +60,6 @@ func run(part: String) -> void:
 			await _room()
 		"ambient-time":
 			await _time()
-		"ambient-jumps":
-			await _jumps()
 
 
 ## The places asked for (--places=a,b), near ones first: after the 1.2 km jump back from the valley the GPU's brick
@@ -350,6 +352,7 @@ func _steady(dig := true) -> void:
 		var up: Vector3 = p._up if "_up" in p else Vector3.UP
 		var side := (to - eye).cross(up).normalized()
 		var moves := []
+		var details := []
 		var walks := []
 		var plain := []
 		for mode in 3:
@@ -365,6 +368,7 @@ func _steady(dig := true) -> void:
 				sum += _far_apart(a, b) / 4.0
 				a = b
 			moves.append(sum)
+			details.append(_detail(a))
 			# 1.5 cm a frame sideways (walking, at 100 frames a second): where it is after 60 against what it settles to.
 			sum = 0.0
 			for turn in 3:
@@ -380,7 +384,8 @@ func _steady(dig := true) -> void:
 			plain.append(off)
 		for mode in [1, 2]:
 			var name := "%s, %s" % [place, ["", "corners", "corners and sky"][mode]]
-			p._check("%s: a still picture stays still" % name, moves[mode] < maxf(0.5, moves[0] + 0.03), "frame to frame, of 255: without %.3f, with %.3f" % [moves[0], moves[mode]])
+			p._check("%s: a still picture stays still" % name, moves[mode] < 0.5 or moves[mode] / details[mode] < 1.05 * moves[0] / details[0],
+					"frame to frame, of 255: without %.3f, with %.3f; as a share of the picture's detail %.4f, %.4f" % [moves[0], moves[mode], moves[0] / details[0], moves[mode] / details[mode]])
 			p._check("%s: nothing crawls while walking" % name, plain[mode] < plain[0] + 0.5, "walking against standing there, on the faces of voxels, of 255: without %.2f, with %.2f; everywhere, edges and all, as a share of the picture's detail: %.3f, %.3f" % [plain[0], plain[mode], walks[0], walks[mode]])
 		if dig:
 			await _hole(place, eye, to)
@@ -425,15 +430,18 @@ func _edit(c: Vector3, mode: int) -> void:
 ## The same 1 m ball of stone where the camera looks, dug out again and again: with corner shade and without. As the game
 ## draws, how much of the ball still shows in the hole's first frame (FSR2 has frames of it); and one pixel
 ## one ray without FSR2, where the first frame must be the last.
-func _hole(place: String, eye: Vector3, to: Vector3) -> void:
+## `air`: a ball there instead, with nothing but sky behind it.
+func _hole(place: String, eye: Vector3, to: Vector3, air := Vector3.INF) -> void:
 	var w: VoxelRings = p.scene.world
 	var d := (to - eye).normalized()
 	var hit: Dictionary = w.raycast(eye, d, 40.0)
-	if hit.is_empty():
+	if hit.is_empty() and air == Vector3.INF:
 		print("[ambient] %s: no ground near to dig in" % place)
 		return
-	var g := Vector3(hit.hit) + Vector3.ONE * 0.5
-	var c: Vector3 = g * 0.05 if p.scene is RingScene else w.grid_to_world(g)
+	var c := air
+	if air == Vector3.INF:
+		var g := Vector3(hit.hit) + Vector3.ONE * 0.5
+		c = g * 0.05 if p.scene is RingScene else w.grid_to_world(g)
 	p.scene.camera.look_from(c - d * minf(4.0, 0.9 * eye.distance_to(c)), c)
 	_edit(c, 1)
 	await p._settle()
@@ -467,6 +475,7 @@ func _hole(place: String, eye: Vector3, to: Vector3) -> void:
 			whole += 1 if first == last else 0
 			if first != last:
 				var e := _apart(first, last)
+				print("[ambient]    %s, no FSR2, of the old picture after 1, 5, 10, 20 frames: %.1f %.1f %.1f %.1f%%" % ([place] + on.map(func(q: PackedByteArray) -> float: return 100.0 * _ghost(before, q, last))))
 				print("[ambient]    %s, corner shade %d: first frame and last %d pixels apart, by %d" % [place, k % 2, e[0], e[1]])
 		else:
 			for t in 4:
@@ -487,6 +496,15 @@ func _holes() -> void:
 			p._sun(45.0)
 			await _hole(place, p._places[place][0], p._places[place][1])
 			_shade(0)
+	var name: String = _places()[0]
+	await p._look(p._places[name])
+	p._sun(45.0)
+	var eye: Vector3 = p._places[name][0]
+	var up: Vector3 = p._up if "_up" in p else Vector3.UP
+	var ahead: Vector3 = (p._places[name][1] - eye).normalized()
+	ahead = (ahead - up * ahead.dot(up)).normalized() + up * 1.2
+	await _hole("the sky behind it", eye, eye + ahead, eye + up * 3.0 + ahead.normalized() * 4.0)
+	_shade(0)
 	p.scene.world.islands_enabled = true
 	VoxelWater.hold_clock(-1.0)
 
@@ -899,25 +917,3 @@ func _hollow() -> void:
 		p._check("%s: a hollow deep in the ground sees no sky" % place, l[0] < 0.005 and l[2] == 0, "%.5f on average (the haze in front of it), %.3f at most, %d pixels over 0.02" % l)
 		_sky_view(false)
 	p._exact(false)
-
-
-func _jumps() -> void:
-	_each(func(r: VoxelRenderer) -> void: r.set_gather_stats(true))
-	_exact_on()
-	var order: Array = p._only.split(",") if p._only != "" else p._places.keys()
-	for name: String in order:
-		await p._look(p._places[name])
-		await p._frames(20)
-		var r: Dictionary = p.scene.renderer.get_stats()
-		var w: Dictionary = p.scene.world.get_stats()
-		var img: PackedByteArray = p._image().get_data()
-		var pink := 0
-		for i in range(0, img.size(), 3):
-			if img[i] > 90 and img[i + 2] > 90 and img[i + 1] < 40:
-				pink += 1
-		print("[ambient] jump to %-9s pink %d full %s live %d cpu overflows %s  gpu overflow bricks %d sectors %d  pages free: brick %d of %d, leaf %d of %d, payload %d of %d" % [name, pink, w.gpu_pool_fullness, w.gpu_bricks_live, w.gpu_overflows, r.gen_overflow_bricks, r.gen_overflow_sectors, r.gen_brick_pages_free, r.gen_brick_pages, r.gen_leaf_pages_free, r.gen_leaf_pages, r.gen_payload_pages_free, r.gen_payload_pages])
-
-
-func _exact_on() -> void:
-	p._exact(true)
-	p._view(false)
