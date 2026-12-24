@@ -58,7 +58,7 @@ const PENDING_SETTLED_FRAMES := 3
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
 ## The settings used here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"debug_view", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"lamp", &"debug_view", &"vsync", &"max_fps"]
 const MENU_KEYS := [
 	["Esc", "this menu (opening frees the mouse)"],
 	["Left click", "capture the mouse (look with it)"],
@@ -70,6 +70,7 @@ const MENU_KEYS := [
 	["V", "walk / fly"],
 	["Left / right button", "dig / build (mouse captured)"],
 	["B", "bucket: scoop up water, press again to pour it"],
+	["L", "light the lantern, or put it out"],
 	["N", "put (or take away) a spring where you aim"],
 	["F", "place a ball of water where you aim, as big as the dig size (up to 8 m)"],
 	["T, Shift+T", "next, last cube seam"],
@@ -133,6 +134,7 @@ var _last_cam := Vector3.ZERO
 var edits := VoxelPlanetEdits.new()
 var walker: PlanetWalker
 var tool: PlanetTool
+var lantern: Lantern
 var saver: PlanetSaver
 var options: OptionsMenu
 var _hud: Label
@@ -195,6 +197,9 @@ func _ready() -> void:
 	tool.name = "Tool"
 	tool.scene = self
 	add_child(tool)
+	lantern = Lantern.new()
+	lantern.scene = self
+	camera.add_child(lantern)
 	saver.give_player()
 	add_child(saver)  # after them: it leaves the tree before they do, and saves
 	_last_cam = camera.global_position  # no jump: the rings are around it already
@@ -707,7 +712,7 @@ func _process(delta: float) -> void:
 	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position
 	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring, F8 save%s" % [
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring, L lantern, F8 save%s" % [
 			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
 			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), tool.radius(),
 			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance,

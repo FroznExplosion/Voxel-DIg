@@ -1,0 +1,2 @@
+// The light the player carries (voxel_lamp.glsl). Shared with the water passes, whose foam and falls it lights.
+#define LAMP_TINT vec3(1.0, 0.74, 0.44)  // a flame's; as Lantern.TINT (scripts/light/lantern.gd)

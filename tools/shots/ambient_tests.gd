@@ -519,9 +519,9 @@ func _ground(q: Vector3) -> Vector3:
 	return q.normalized() * p.scene.planet.surface_radius(q.normalized())
 
 
-func _shots() -> void:
-	VoxelWater.hold_clock(100.0)
-	p.scene.world.islands_enabled = false
+## Open ground, a dug pit, an overhang and a cave near the start (lamp_tests.gd's too): name -> [eye, target]. The caller
+## has loose pieces off.
+func dig_views() -> Dictionary:
 	var flat: bool = p.scene is RingScene
 	var start: Vector3 = p._places["spawn" if flat else "ground"][0]
 	await p._look(p._places["spawn" if flat else "ground"])
@@ -560,6 +560,14 @@ func _shots() -> void:
 	views["cave"] = [shaft - up * 5.6 + ahead * 3.5 + right * 1.2, shaft - up * 6.3 + ahead * 10.0]
 	if p._places.has("cave"):
 		views["natural_cave"] = p._places["cave"]
+	return views
+
+
+func _shots() -> void:
+	VoxelWater.hold_clock(100.0)
+	p.scene.world.islands_enabled = false
+	var flat: bool = p.scene is RingScene
+	var views := await dig_views()
 	for v: String in views:
 		p.scene.camera.look_from(views[v][0], views[v][1])
 		await p._settle()

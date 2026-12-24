@@ -36,6 +36,7 @@ namespace godot {
 //   2b. draws the voxel bodies of `physics` over it (shaders/voxel_objects.glsl, run_objects),
 //   2c. with ambient_shade on, takes away what is hidden of the ambient light (run_ambient),
 //   2d. with sun_shadows on, adds the direct sun, which 2 and 2b then keep apart (run_shadow),
+//   2e. with the lamp lit, adds its light (run_lamp, which looks at the colours before 2c),
 //   3. draws a full-screen triangle into Godot's colour + velocity + depth framebuffer
 //      (shaders/voxel_composite.glsl) with gl_FragDepth and a GREATER_OR_EQUAL depth test, so
 //      Godot's meshes and voxels occlude each other, and FSR2/TAA get voxel motion vectors.
@@ -103,6 +104,11 @@ public:
 	int get_ambient_shade() const { return ambient_shade_; }
 	void set_corner_dark(float v) { corner_dark_ = v; }
 	float get_corner_dark() const { return corner_dark_; }
+	// The light the player carries (Docs/Lamp.md), rings only: mode 0 out, 1 lit, 2 lit and it casts shadows
+	// (shaders/voxel_lamp.glsl). `offset`: where it is, metres in the camera's own axes, so that it moves with the picture
+	// it is drawn in whatever thread draws; the caller keeps it out of the ground. `strength`: its light at the flame.
+	void set_lamp(int mode, Vector3 offset, float strength, float reach_m);
+	int get_lamp_mode() const;
 	// TESTS ONLY: 0..1, the share of the ambient light the pass leaves everywhere (1 changes nothing); below 0 (the
 	// default) not asked for.
 	void set_ambient_share(float v) { ambient_share_ = v; }
@@ -170,6 +176,9 @@ private:
 	Color sun_color_ = Color(1.0f, 0.95f, 0.85f);
 	Color sky_color_ = Color(0.38f, 0.46f, 0.6f);
 	Color ground_color_ = Color(0.22f, 0.2f, 0.18f);
+	int lamp_mode_ = 0;  // under settings_mutex_, as the three after it
+	Vector3 lamp_offset_;
+	float lamp_strength_ = 0.0f, lamp_reach_ = 0.0f;
 
 	// Render-thread state.
 	RenderingDevice *rd_ = nullptr;
@@ -215,6 +224,17 @@ private:
 	RID shadow_shader_, shadow_pipeline_;
 	RID planet_shadow_shader_, planet_shadow_pipeline_;
 	void run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const float *chart);
+	// The lamp pass: before the sky and ambient passes what the lamp gives each pixel (into img_lamp_), after the sun pass
+	// (add) that on top of img_color_, and the sun's part with it when nothing else added it (add_sun).
+	RID lamp_shader_, lamp_pipeline_, planet_lamp_shader_, planet_lamp_pipeline_;
+	RID img_lamp_;
+	struct Lamp {
+		int mode = 0;
+		Vector3 offset;
+		float strength = 0.0f, reach = 0.0f;
+	};
+	bool lamp_lit_ = false;  // this frame: img_lamp_ holds its light
+	void run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const Lamp &lamp, bool add, bool add_sun, const float *chart);
 	// The ambient pass, before the sun pass: takes the hidden part of the ambient light out of img_color_, and adds
 	// img_sun_ itself when add_sun (shadows off). The rest as run_shadow's.
 	RID ambient_shader_, ambient_pipeline_;
@@ -289,7 +309,7 @@ private:
 
 	// Results.
 	mutable std::mutex stats_mutex_;
-	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, shadow_gpu_ms_ = 0.0, ambient_gpu_ms_ = 0.0, sky_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
+	double march_gpu_ms_ = 0.0, objects_gpu_ms_ = 0.0, shadow_gpu_ms_ = 0.0, ambient_gpu_ms_ = 0.0, sky_gpu_ms_ = 0.0, lamp_gpu_ms_ = 0.0, water_gpu_ms_ = 0.0, composite_gpu_ms_ = 0.0, callback_cpu_ms_ = 0.0, upload_cpu_ms_ = 0.0;
 	double gen_gpu_ms_ = 0.0;
 	double gen_cost_ms_ = 0.0;        // render thread: the last measured generation frame, for the rings' budget
 	uint32_t gen_cost_sectors_ = 0;

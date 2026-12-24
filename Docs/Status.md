@@ -3,6 +3,17 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-24: A light to carry (`lamp`)
+
+**L** lights a lantern in the left hand, in both worlds ([Lamp.md](Lamp.md)). Its light falls off within 16 m, and voxels and loose pieces cast
+shadows in it. Setting `lamp`: Off, Light, Light and shadows (the default where the graphics card can run rays, else Light).
+
+- `lamp-check`: its shadows are the exact rays' at every one of 6,193 points in a cave, a pit and an overhang, and 7,262 on the planet (4 more there lie on a
+  shadow's edge); its brightness is the formula's to 2%; a loose block's shadow at 3,842 of 3,842 points. Against a wall it is drawn in and lights it.
+- **GPU time of the pass by itself (ms):** light alone 0.03-0.04; with shadows 0.24-0.45 flat, 0.49-0.69 on the planet; out 0.000. The other passes take what they did.
+- `lamp-steady`: standing 0.09-0.23 of 255 a frame, walking 0.45-0.54 on faces from the settled picture (0.33-0.51 without it).
+- Out, nothing changes: `ambient-same` 12 and 12 to the byte. `--fly` GPU frame 1.66 ms, none over 17.5; `--water` 24, `--flood` 8, `options_probe` 16.
+
 ## 2026-12-24: The lighting handoff closed: rays only where they run, magenta ground, dug holes, what flickered
 
 - **Ray-traced lighting is on by default where the graphics card can run it, off elsewhere** (the user's rule). A dedicated card: sun shadows

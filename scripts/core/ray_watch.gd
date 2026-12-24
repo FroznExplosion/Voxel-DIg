@@ -11,7 +11,7 @@ const LIMIT_MS := 13.0
 const EVERY := 0.1
 ## Looks it is judged on (their median): 8 s of play. A stall, a view into the ground or a window dragged is not enough.
 const LOOKS := 80
-const PASSES := ["march", "objects", "sky", "ambient", "shadow", "water", "planet", "composite"]
+const PASSES := ["march", "objects", "sky", "ambient", "shadow", "lamp", "water", "planet", "composite"]
 
 var scene: Node  ## the RingScene or PlanetScene
 var _wait := 0.0

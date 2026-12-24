@@ -20,6 +20,7 @@ const KEYS := [
 	["Mouse wheel", "edit radius (0.25 - 16 m; big ones take a few frames)"],
 	["1 - 4", "material: dirt, rock, sand, snow"],
 	["B", "bucket: scoop 1 m^3 of the water you aim at; press again to pour it where you aim"],
+	["L", "light the lantern, or put it out"],
 	["N", "put (or take away) a spring where you aim"],
 	["F", "place a ball of water where you aim, as big as the edit radius (up to 8 m)"],
 	["Space in water", "swim up (you float chest deep)"],

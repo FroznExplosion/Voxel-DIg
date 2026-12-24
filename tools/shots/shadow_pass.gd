@@ -13,6 +13,7 @@ extends Node
 ##   shots: Off and Hard at both suns: shots/shadow_<place>_<sun>_<off|hard>.png and the debug view.
 ##   time: GPU ms of the march and the sun pass at each place and sun (medians).
 ##     godot --path . res://scenes/rings.tscn -- --shadow --no-vsync [--part=check|still|specks|soft|pieces|shots|time]
+##   ambient-...: ambient_tests.gd; lamp-...: lamp_tests.gd.
 ## Settings defaults, never saved. (worktree with override.cfg)
 
 const SUNS := [45.0, 16.0]
@@ -907,6 +908,8 @@ func _run() -> void:
 		await get_tree().process_frame
 	var part := _start()
 	_find_places()
+	if part.begins_with("lamp"):
+		await load("res://tools/shots/lamp_tests.gd").new(self).run(part)
 	if part.begins_with("ambient"):
 		await load("res://tools/shots/ambient_tests.gd").new(self).run(part)
 	if part in ["", "still"]:

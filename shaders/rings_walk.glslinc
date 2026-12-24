@@ -4,7 +4,7 @@
 // SLOTS_PER_RING and HEIGHTS_PER_RING.
 // WALK_SUN: the ray starts in a given cell at a given ring level, never in a finer ring; a set bit is a
 // hit, and no value is ever fetched. `in_solid`: the start may be inside the ground (a loose piece sunk a
-// little into it), which then hides nothing until the ray is out of it.
+// little into it), which then hides nothing until the ray is out of it. RAY_END: light_ray.glslinc.
 
 // Camera cell at ring level L: q = floor(cam / 2^L), r = cam - q * 2^L (0..2^L-1).
 ivec3 cam_q(int L) {
@@ -224,6 +224,11 @@ Hit march(vec3 o, vec3 d, uint step_cap, int jitter) {
 		vec3 tm = (mix(lo0, hi0, greaterThan(d, vec3(0.0))) - o) * inv_d;
 		int axis = (tm.x < tm.y) ? ((tm.x < tm.z) ? 0 : 2) : ((tm.y < tm.z) ? 1 : 2);
 		t = max(t, tm[axis]);
+#ifdef RAY_END
+		if (t * pc.cam_frac.w > RAY_END) {
+			break;  // at the light
+		}
+#endif
 		ivec3 nc = cell_at(L, o + d * t);
 		nc = clamp(nc, blo, bhi - 1);
 		nc[axis] = d[axis] > 0.0 ? bhi[axis] : blo[axis] - 1;
