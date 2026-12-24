@@ -15,8 +15,9 @@ discovered.
 - **Magenta ground after long moves: mended.** Not the GPU's pages, as written below, but ring 0's own part of the pools: `RangeAlloc` gave out size classes,
   each with a free list, never split or joined. On other ground other sizes are asked for, and the voxel pool ran full with about half of it in use. Each long
   jump missed some 100 bricks more, and they stayed magenta. Now the smallest free range that fits is split, and freed ones join their neighbours.
-  - `--shadow`'s places back and forth, 12 jumps: 870 bricks missed before, 0 now; the pool levels off at 80%. `planet_pool_probe -- --jumps` (new) is
-    the same headless: 198 missed before, 0 now. Slowest update as before (3-5 ms alone). Flat pools at seven places at most 69% full (77 before), the planet's 66% (73).
+  - `--shadow`'s places back and forth, 12 jumps: 870 bricks missed before, 0 now; the pool peaked at 80%, 87% in one probe run
+    of four, so the flat world's voxel pool is as large as the planet's now (24 -> 35 MB). `planet_pool_probe -- --jumps` (new) is
+    the same headless: 198 missed before, 0 now. Slowest update as before (3-5 ms alone). The planet's pools at seven places are at most 66% full (73 before).
 - **Dug holes: the first frame has 3-8% of the old picture (24-33% before), 2-6% after five** (`ambient-hole`; the target was 3%). Reactive is not enough for
   FSR2: it keeps old colours that are like the new ones around. For 8 frames after an edit a new surface's motion points out of the picture, and
   FSR2 finds no frames before. Not when only the camera moves (it made walking in a cave a little rougher, 0.67 to 0.73 of 255).
