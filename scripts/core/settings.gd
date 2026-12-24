@@ -7,14 +7,19 @@ extends Node
 ## changes one and tells listeners. Only `set_value(id, v, true)` writes user://settings.cfg, and
 ## tests never call that form: a test window runs on the defaults (TestWindow.use_default_settings),
 ## so a gate's numbers never depend on what somebody chose in a menu (brickcity's rule).
+##
+## Ray-traced lighting (the settings with a `no_rays` value) is on by default where the graphics card can run it
+## (the user's rule, 2026-12-24) and is that value elsewhere: `rays`. A choice in the menu always wins.
 
 signal changed(id: StringName, value: Variant)
 
 const MAX_FPS := [0, 30, 45, 60, 90, 120, 144]
 
 const PATH := "user://settings.cfg"
+const TEST_WINDOW := preload("res://scripts/core/test_window.gd")  ## the script: its autoload comes after this one
 
-## id -> definition. `options` (when present) names the values of an int setting.
+## id -> definition. `options` (when present) names the values of an int setting. `no_rays` (when present): the
+## default where the graphics card cannot run ray-traced lighting.
 const DEFS := [
 	{"id": &"render_scale", "default": 0.67, "min": 0.25, "max": 1.0,
 		"doc": "3D render scale. Low (Legion Go) is 0.67 at 1280 x 800 output."},
@@ -28,10 +33,10 @@ const DEFS := [
 		"doc": "Distance haze (Godot Environment fog, matched by the voxel march). It also hides the edge of the farthest LOD ring."},
 	{"id": &"debug_view", "default": 0, "options": ["Shaded", "Steps", "Normals", "Depth", "Albedo", "Motion", "Rings", "Shadow", "Ambient"],
 		"doc": "The voxel renderer's output: shaded, step-count heat map, normals, linear depth, albedo. Shadow (with sun shadows on): white in the sun, red in a shadow, blue facing away from the sun. Ambient (with ambient shade on): how much of the ambient light is left, white all of it."},
-	{"id": &"sun_shadows", "default": 1, "options": ["Off", "Hard", "Soft"],
-		"doc": "The ground, what is built on it and loose pieces cast sun shadows, as far as the voxels reach: from each sunlit pixel a ray is walked through the voxels towards the sun (Docs/Handoff-SunShadows.md). Soft: edges blur with the distance from what casts them, as the real sun's do; it needs the FSR2 upscaler, without it the shadows are hard."},
-	{"id": &"ambient_shade", "default": 2, "options": ["Off", "Corners", "Corners and sky"],
-		"doc": "Where voxels keep the light of the sky from each other (Docs/Handoff-Lighting.md). Corners: a little shade where voxels meet, near you. Corners and sky: caves, overhangs, rooms and pits also get darker the less open sky they see, by a ray from every fourth pixel each frame or two."},
+	{"id": &"sun_shadows", "default": 1, "no_rays": 0, "options": ["Off", "Hard", "Soft"],
+		"doc": "The ground, what is built on it and loose pieces cast sun shadows, as far as the voxels reach: from each sunlit pixel a ray is walked through the voxels towards the sun (Docs/Handoff-SunShadows.md). Soft: edges blur with the distance from what casts them, as the real sun's do; it needs the FSR2 upscaler, without it the shadows are hard. By default Hard where the graphics card can run ray-traced lighting, else Off."},
+	{"id": &"ambient_shade", "default": 2, "no_rays": 1, "options": ["Off", "Corners", "Corners and sky"],
+		"doc": "Where voxels keep the light of the sky from each other (Docs/Handoff-Lighting.md). Corners: a little shade where voxels meet, near you. Corners and sky: caves, overhangs, rooms and pits also get darker the less open sky they see, by a ray from every fourth pixel each frame or two. By default Corners and sky where the graphics card can run ray-traced lighting, else Corners, which costs little."},
 	{"id": &"terrain_gen", "default": 1, "options": ["CPU", "GPU"],
 		"doc": "Who generates LOD rings 1+ (ring 0, which physics reads, is always generated on the CPU): CPU workers with uploads, or compute passes on the GPU within a per-frame budget (Docs/GpuGenPlan.md). Switching rebuilds the rings (about a second)."},
 	{"id": &"ring1_caves", "default": 1, "options": ["Off", "Near the surface"],
@@ -52,18 +57,26 @@ const DEFS := [
 		"doc": "Pieces cut loose by digging fall as physics bodies (Docs/IslandPlan.md). Off: they stay floating where they were cut."},
 ]
 
+## Ray-traced lighting is on by default: this machine's graphics card can run it, as far as is known.
+var rays := true
+
 var _values := {}
+var _chosen := {}  ## ids somebody chose a value for (saved)
 
 
 func _ready() -> void:
-	for def in DEFS:
-		_values[def["id"]] = def["default"]
 	var cfg := ConfigFile.new()
-	if cfg.load(PATH) == OK:
+	var saved := cfg.load(PATH) == OK
+	if DisplayServer.get_name() != "headless" and not TEST_WINDOW.is_test_window():  # tests: the same defaults on every machine
+		rays = can_run_rays(RenderingServer.get_video_adapter_type(), RenderingServer.get_video_adapter_name(), str(cfg.get_value("machine", "too_slow_for_rays", "")))
+	for def in DEFS:
+		_values[def["id"]] = default_of(def["id"])
+	if saved:
 		for def in DEFS:
 			var id: StringName = def["id"]
 			if cfg.has_section_key("settings", String(id)):
 				_values[id] = cfg.get_value("settings", String(id))
+				_chosen[id] = true
 	_apply_display(&"vsync")
 	_apply_display(&"max_fps")
 
@@ -78,6 +91,49 @@ func _apply_display(id: StringName) -> void:
 			Engine.max_fps = MAX_FPS[clampi(int(_values[id]), 0, MAX_FPS.size() - 1)]
 
 
+## A dedicated card, unless it was found too slow before (`too_slow`: its name). Graphics built into the processor
+## cannot: on a Radeon of 2 cores they take 23 ms a frame on the planet beside 16 for everything else.
+static func can_run_rays(type: RenderingDevice.DeviceType, card: String, too_slow: String) -> bool:
+	return type == RenderingDevice.DEVICE_TYPE_DISCRETE_GPU and card != too_slow
+
+
+## Are there rays in the picture that nobody asked for (RayWatch: only those may be turned off)?
+func has_default_rays() -> bool:
+	return rays and DEFS.any(func(def: Dictionary) -> bool:
+		return def.has("no_rays") and not _chosen.has(def["id"]) and _values[def["id"]] != def["no_rays"])
+
+
+## This card is too slow for ray-traced lighting: off by default from now on, remembered for this card (`save`).
+func drop_rays(save: bool) -> void:
+	rays = false
+	for def in DEFS:
+		if def.has("no_rays") and not _chosen.has(def["id"]):
+			set_value(def["id"], def["no_rays"])
+	if save:
+		var cfg := ConfigFile.new()
+		cfg.load(PATH)
+		cfg.set_value("machine", "too_slow_for_rays", RenderingServer.get_video_adapter_name())
+		cfg.save(PATH)
+
+
+## Back to the defaults (`ids`: of these settings), what the graphics card can run looked at afresh.
+func reset(ids: Array) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(PATH)
+	if cfg.has_section("machine"):
+		cfg.erase_section("machine")
+	for id: StringName in ids:
+		_chosen.erase(id)
+		if cfg.has_section_key("settings", String(id)):
+			cfg.erase_section_key("settings", String(id))
+	cfg.save(PATH)
+	if DisplayServer.get_name() != "headless" and not TEST_WINDOW.is_test_window():
+		rays = can_run_rays(RenderingServer.get_video_adapter_type(), RenderingServer.get_video_adapter_name(), "")
+	for id: StringName in ids:
+		if get_value(id) != default_of(id):
+			set_value(id, default_of(id))
+
+
 func all_defs() -> Array:
 	return DEFS
 
@@ -85,7 +141,7 @@ func all_defs() -> Array:
 func default_of(id: StringName) -> Variant:
 	for def in DEFS:
 		if def["id"] == id:
-			return def["default"]
+			return def["default"] if rays else def.get("no_rays", def["default"])
 	push_error("Settings: no setting %s" % id)
 	return null
 
@@ -100,6 +156,7 @@ func set_value(id: StringName, value: Variant, save: bool = false) -> void:
 	_apply_display(id)
 	changed.emit(id, value)
 	if save:
+		_chosen[id] = true
 		var cfg := ConfigFile.new()
 		cfg.load(PATH)
 		cfg.set_value("settings", String(id), value)

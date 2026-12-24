@@ -108,6 +108,9 @@ func _ready() -> void:
 	options = OptionsMenu.new()
 	options.scene = self
 	add_child(options)
+	var watch := RayWatch.new()
+	watch.scene = self
+	add_child(watch)
 	var hud_layer := CanvasLayer.new()
 	hud_layer.layer = 90
 	add_child(hud_layer)

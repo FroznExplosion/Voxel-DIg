@@ -56,6 +56,8 @@ func run(part: String) -> void:
 			await _room()
 		"ambient-time":
 			await _time()
+		"ambient-jumps":
+			await _jumps()
 
 
 ## The places asked for (--places=a,b), near ones first: after the 1.2 km jump back from the valley the GPU's brick
@@ -213,6 +215,14 @@ func _time() -> void:
 				for k in ["march", "ambient", "shadow", "sky"]:
 					ms.get_or_add("%s %d" % [k, mode], []).append(r[k + "_gpu_ms"])
 		_shade(0)
+		var out := []
+		OS.execute("nvidia-smi", ["--query-gpu=clocks.gr,clocks.mem,pstate,temperature.gpu", "--format=csv,noheader"], out)
+		var spread := ""
+		for k: String in ["march 0", "shadow 0", "shadow 1", "shadow 2", "sky 2"]:
+			var a: Array = ms[k].duplicate()
+			a.sort()
+			spread += "  %s: %.2f %.2f %.2f %.2f %.2f" % [k, a[a.size() / 20], a[a.size() / 4], a[a.size() / 2], a[a.size() * 3 / 4], a[a.size() * 19 / 20]]
+		print("[ambient]    gpu %s  5/25/50/75/95%%%s" % [str(out[0]).strip_edges(), spread])
 		print("[ambient] time %-9s march %.3f sun %.3f | with corners: march %.3f ambient pass %.3f sun %.3f | with sky: sky pass %.3f ambient pass %.3f" % [place, p._median(ms["march 0"]), p._median(ms["shadow 0"]), p._median(ms["march 1"]), p._median(ms["ambient 1"]), p._median(ms["shadow 1"]), p._median(ms["sky 2"]), p._median(ms["ambient 2"])])
 
 
@@ -889,3 +899,25 @@ func _hollow() -> void:
 		p._check("%s: a hollow deep in the ground sees no sky" % place, l[0] < 0.005 and l[2] == 0, "%.5f on average (the haze in front of it), %.3f at most, %d pixels over 0.02" % l)
 		_sky_view(false)
 	p._exact(false)
+
+
+func _jumps() -> void:
+	_each(func(r: VoxelRenderer) -> void: r.set_gather_stats(true))
+	_exact_on()
+	var order: Array = p._only.split(",") if p._only != "" else p._places.keys()
+	for name: String in order:
+		await p._look(p._places[name])
+		await p._frames(20)
+		var r: Dictionary = p.scene.renderer.get_stats()
+		var w: Dictionary = p.scene.world.get_stats()
+		var img: PackedByteArray = p._image().get_data()
+		var pink := 0
+		for i in range(0, img.size(), 3):
+			if img[i] > 90 and img[i + 2] > 90 and img[i + 1] < 40:
+				pink += 1
+		print("[ambient] jump to %-9s pink %d full %s live %d cpu overflows %s  gpu overflow bricks %d sectors %d  pages free: brick %d of %d, leaf %d of %d, payload %d of %d" % [name, pink, w.gpu_pool_fullness, w.gpu_bricks_live, w.gpu_overflows, r.gen_overflow_bricks, r.gen_overflow_sectors, r.gen_brick_pages_free, r.gen_brick_pages, r.gen_leaf_pages_free, r.gen_leaf_pages, r.gen_payload_pages_free, r.gen_payload_pages])
+
+
+func _exact_on() -> void:
+	p._exact(true)
+	p._view(false)

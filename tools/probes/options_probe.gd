@@ -6,7 +6,8 @@ extends Node
 ##
 ## Checks: one row per setting the scene uses, none for the others; an F-key change shows in its
 ## row; a row changes the setting (the menu saves it: the probe puts user://settings.cfg back as it
-## was); Esc opens the menu, frees the mouse and holds the camera (scripted), Esc again lets it go.
+## was); ray-traced lighting is on by default only where the graphics card can run it, what was chosen stays, a card
+## found too slow is remembered, and Reset forgets that; Esc opens the menu, frees the mouse and holds the camera (scripted), Esc again lets it go.
 
 var _checks := 0
 var _failed := 0
@@ -58,6 +59,7 @@ func _run() -> void:
 	(menu._rows[&"step_cap"] as SpinBox).value = 512
 	check("a row changes the setting", int(settings.get_value(&"step_cap")) == 512)
 	settings.set_value(&"step_cap", cap)
+	_rays(settings, menu)
 	if had_file:
 		var f := FileAccess.open(settings.PATH, FileAccess.WRITE)
 		f.store_buffer(old_bytes)
@@ -81,3 +83,46 @@ func _run() -> void:
 	check("unlimited again", Engine.max_fps == 0 and fps_before == 0)
 	check("the F1 overlay script loads", (load("res://scripts/ui/debug_overlay.gd") as GDScript).can_instantiate())
 
+
+## Ray-traced lighting by what the graphics card can run (the probe's caller puts the file back).
+func _rays(settings: Node, menu: OptionsMenu) -> void:
+	var dir := ProjectSettings.globalize_path(settings.PATH)
+	if FileAccess.file_exists(settings.PATH):
+		DirAccess.remove_absolute(dir)
+	settings.reset([&"sun_shadows", &"ambient_shade"])
+	var kind := RenderingDevice.DEVICE_TYPE_DISCRETE_GPU
+	check("rays: a dedicated card yes, graphics in the processor no, a card found too slow no",
+			settings.can_run_rays(kind, "A", "") and settings.can_run_rays(kind, "A", "B") and not settings.can_run_rays(kind, "A", "A")
+			and not settings.can_run_rays(RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU, "A", ""))
+	check("rays: on by default here", settings.rays and settings.get_value(&"sun_shadows") == 1 and settings.get_value(&"ambient_shade") == 2 and settings.has_default_rays())
+	var watch := RayWatch.new()
+	var fast := false
+	var slow := 0
+	for i in 400:
+		fast = watch.look(12.0 if i % 4 else 40.0) or fast  # a stall now and then is no reason
+	while not watch.look(15.0) and slow < 400:
+		slow += 1
+	check("rays: 12 ms a frame with stalls keeps them, 15 ms drops them", not fast and slow < RayWatch.LOOKS, "after %d looks" % slow)
+	check("rays: the passes' times add up", is_equal_approx(RayWatch.voxel_ms({"march_gpu_ms": 2.0, "sky_gpu_ms": 0.5, "gen_gpu_ms": 9.0}), 2.5))
+	watch.free()
+	settings.set_value(&"sun_shadows", 2, true)  # chosen in the menu
+	settings.drop_rays(true)
+	check("rays: too slow a card: Corners by default, the shadows somebody chose stay", settings.get_value(&"ambient_shade") == 1 and settings.get_value(&"sun_shadows") == 2
+			and settings.default_of(&"sun_shadows") == 0 and not settings.has_default_rays())
+	var again: Node = load("res://scripts/core/settings.gd").new()
+	add_child(again)
+	var cfg := ConfigFile.new()
+	cfg.load(settings.PATH)
+	check("rays: remembered for the card, the choice saved, no default written down", cfg.has_section_key("machine", "too_slow_for_rays") and cfg.get_value("settings", "sun_shadows") == 2
+			and not cfg.has_section_key("settings", "ambient_shade") and again.get_value(&"sun_shadows") == 2)
+	again.queue_free()
+	var stand_in := menu.scene
+	menu.scene = Node.new()  # no USED_SETTINGS: every setting is this scene's, for Reset in the menu
+	settings.rays = true
+	menu._reset()
+	menu.scene.free()
+	menu.scene = stand_in
+	cfg = ConfigFile.new()
+	cfg.load(settings.PATH)
+	check("rays: Reset brings them back and forgets the rest", settings.get_value(&"ambient_shade") == 2 and settings.get_value(&"sun_shadows") == 1
+			and not cfg.has_section("machine") and not cfg.has_section_key("settings", "sun_shadows"))
