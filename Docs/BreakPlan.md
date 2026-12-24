@@ -66,7 +66,7 @@ upright bounds: under 1 ms since step 1 (`core/compound_collide`).
    copied, several workers), fragments in one connected piece each, saves and the planet's switches keep them. Probe: no voxel
    lost, over solid, hollow and thin pieces.
 2. *(Done.)* **Breaking on impact**, in the game: recording hits, getting ready while falling, the swap, the limits above. Probe: nothing breaks under the limit, voxels before = after across a break, caps and a full pool.
-3. *(Done; timed with other programs running, see Status.md.)* **Seen and timed**: `--fall --big` with breaking (no frame over 20 ms, 33 for the 45 m tower, on a quiet machine; in the
+3. *(Done; timed on a quiet machine, see Status.md.)* **Seen and timed**: `--fall --big` with breaking (no frame over 20 ms, 33 for the 45 m tower, on a quiet machine; in the
    picture in every frame), the planet's parts, the numbers above tuned, Status.md and PerfAndVisuals.md.
 
 ## Not in this plan

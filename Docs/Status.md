@@ -93,11 +93,10 @@ Plan and the falls it was measured on: [BreakPlan.md](BreakPlan.md). On in both 
   falls 1 m in its pit, stays whole.
 - A hull's contacts were not always all Jolt finds in step 1: near touches (a gap of 2 cm) up to 3 mm past the margin were left out, for Jolt's
   hulls stand out of their own faces a little. The margin is their skin now; the same in 1,900 poses.
-- **Frame times, `--fall --big` with the pieces breaking** (RTX 3070 Ti, uncapped, sun shadows on), best run each: 30 m tower worst frame 6.5 ms
-  (limit 20), 45 m tower 6.6 (33), 10 m cube 7.5 (20); means 2.0-2.3; physics step 99% under 1.0 ms. **Taken while another
-  project's tests ran** (up to 16 Godots): the best run is what load cannot fake. Of nine timed runs of the 30 m tower, four kept under 20 ms;
-  the others had single frames of 20-190 ms at other moments each time, with 0-1 ms of ours in them (one physics step of 25 ms in the
-  worst of them). To be run again on a quiet machine.
+- **Frame times, `--fall --big` with the pieces breaking** (RTX 3070 Ti, uncapped, sun shadows on), quiet machine, four runs of each tower and three of the cube, two each of
+  them with corner shade at its default 50%: 30 m tower worst frame 6.3-6.9 ms (limit 20), 45 m tower 6.7-6.9 (33), 10 m cube 7.0-7.2
+  (20; it lands whole); means 1.9-2.1. Physics step 99% under 0.85 ms, worst 2.4. No run had a frame over its limit: the single frames
+  of 20-190 ms seen before were in runs beside another project's tests (up to 16 Godots).
 - The planet: `big` (the ball's voxels all through the switch), `fall`, `bodies`, `save` and `load`, also `--waiting`.
 - Known limits: what it lands on is not damaged, and there is no dust (V8). Square on a level floor from 5 m the sides come off
   and the middle stands. Two big pieces falling at once share the 32 bodies.
