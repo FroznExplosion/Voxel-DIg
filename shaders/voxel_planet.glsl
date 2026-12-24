@@ -31,6 +31,8 @@ layout(set = 0, binding = 5, std430) restrict readonly buffer Map { uint map[]; 
 // The simulated water (voxel_water.glsl): the sea let into a channel is drawn here too, splashes, the waves' height.
 layout(set = 0, binding = 6, std430) restrict readonly buffer Tiles { uvec4 tiles[]; };
 layout(set = 0, binding = 7, std430) restrict readonly buffer Cols { uint cols[]; };
+layout(rg16f, set = 0, binding = 8) uniform restrict readonly image2D in_sky;  // open sky (voxel_sky.glsl)
+#include "sky_here.glslinc"
 
 layout(push_constant, std430) uniform Params {
 	vec4 sun_dir;       // towards the sun; w: time (s)
@@ -42,6 +44,7 @@ layout(push_constant, std430) uniform Params {
 	uint water;         // bits 0-7: the water columns' width (voxels); bit 8: simulated water in the slots,
 	                    // 9: the camera is in the sea, 10: splashes, 11: the sea has waves
 	vec4 chart;         // the rings' chart (core/planet.h): the water columns' grid
+	vec4 dark;          // x: 1 when in_sky holds this frame's; y: the light left where no sky is seen; z: the sky at the camera
 } pc;
 
 #include "planet_water.glslinc"
@@ -387,17 +390,22 @@ void main() {
 		color = albedo * (sun_transmit(p) * pc.sun_color.rgb * ndl + ambient);
 	}
 	bool drawn = t_solid < 1e29;
+	// The sky's and the sun's light as it comes to a voxel here: in a cave neither water nor haze shines.
+	const bool under_ground = pc.dark.x > 0.0 && vdepth > 0.0;
+	const float open = under_ground ? open_here(px) : 1.0;
+	const float grey = mix(pc.dark.y, 1.0, open);
 
 	if (in_sea) {
 		// Under the sea (as voxel_water.glsl): the water up to what is there, or to the surface seen from below.
 		vec3 up = normalize(o);
-		float day = smoothstep(-0.12, 0.05, dot(up, sun));
+		const float daylight = smoothstep(-0.12, 0.05, dot(up, sun));
+		const float day = daylight * grey;
 		vec3 g;
 		float depth0 = max(pw_swell(o, up, time, amp, 0.0, g) - (length(o) - PL_RADIUS_M), 0.0);
 		float t_top = sphere(o, rd, length(o) + depth0).y;
 		bool exits = t_top < t_solid && dot(rd, normalize(o + rd * t_top)) > 0.0;
 		float t_w = min(t_solid, t_top);
-		vec3 sun_c = pc.sun_color.rgb * day, sky_c = pc.sky_color.rgb * (0.15 + 0.85 * day);
+		vec3 sun_c = pc.sun_color.rgb * daylight * open, sky_c = pc.sky_color.rgb * (0.15 + 0.85 * daylight) * grey;
 		float sun_up = max(dot(up, sun), 0.0);
 		vec3 light = sun_c * sun_up * 0.55 + sky_c * 0.75;
 		vec3 deep = vec3(0.022, 0.11, 0.13) * light * exp(-depth0 * vec3(0.30, 0.07, 0.05)) + vec3(0.002, 0.006, 0.008) * day;
@@ -468,23 +476,24 @@ void main() {
 				below = srgb(vec3(190, 172, 128)) * 0.4;
 			} else {
 				vec3 gp = o + rd * t_solid;
-				below += below * pw_caustic(gp, PL_RADIUS_M - length(gp), time, t_solid) * max(dot(up, sun), 0.0);
+				below += below * pw_caustic(gp, PL_RADIUS_M - length(gp), time, t_solid) * max(dot(up, sun), 0.0) * open;
 			}
 			float clarity = exp(-under * 0.25);
-			vec3 water = mix(vec3(0.012, 0.05, 0.09), below * vec3(0.45, 0.75, 0.8), clarity);
+			vec3 water = mix(vec3(0.012, 0.05, 0.09) * grey, below * vec3(0.45, 0.75, 0.8), clarity);
 			// The water's own colour in the shallows too: dark soil under a hand of water looked dry.
-			water += vec3(0.012, 0.055, 0.062) * clarity * (1.0 - exp(-under * 3.0));
-			vec3 lit = sun_transmit(p) * pc.sun_color.rgb;
+			water += vec3(0.012, 0.055, 0.062) * grey * clarity * (1.0 - exp(-under * 3.0));
+			vec3 lit = sun_transmit(p) * pc.sun_color.rgb * open;
 			float fres = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
 			// The sky it reflects: the atmosphere along the reflected ray (as the sky shader draws it).
 			vec3 refl = reflect(rd, n);
 			refl = normalize(refl + up * (abs(dot(refl, up)) - dot(refl, up)));  // never down into the sea
 			vec3 sky, sky_tr;
 			atmosphere(p + up * 0.5, refl, 1e30, sky, sky_tr);
+			sky *= grey;
 			float glint = pow(max(dot(refl, sun), 0.0), 400.0) * 6.0;
 			color = mix(water * (0.35 + 0.65 * max(dot(n, sun), 0.0)), sky, fres) + lit * glint;
 			if (foam > 0.01) {
-				float day = smoothstep(-0.12, 0.05, dot(up, sun));
+				const float day = smoothstep(-0.12, 0.05, dot(up, sun)) * grey;
 				vec3 white = 0.85 * (lit * max(dot(n, sun), 0.0) * 0.8 + (pc.sky_color.rgb * 0.9 + vec3(0.04)) * day);
 				float froth = clamp((pw_foam(p + vec3(0.21, 0.13, 0.17) * time) - (1.0 - foam)) * 3.0, 0.0, 1.0) * min(foam * 4.0, 1.0);
 				color = mix(color, white, froth * 0.9);
@@ -498,7 +507,7 @@ void main() {
 			float t_spray;
 			float spray = pw_splash_spray(rd, drawn ? t_hit + length(o - cam) : 1e30, time, g_N, g_U, g_V, cam, t_spray);
 			vec3 up = normalize(cam);
-			vec3 white = 0.9 * (pc.sun_color.rgb * max(dot(sun, up), 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04));
+			vec3 white = 0.9 * (pc.sun_color.rgb * open * max(dot(sun, up), 0.0) * 0.8 + (pc.sky_color.rgb * 0.9 + vec3(0.04)) * grey);
 			if (drawn) {
 				color = mix(color, white, spray);
 			} else if (spray > float(hash3(ivec3(px, int(time * 60.0))) & 255u) / 255.0) {
@@ -511,7 +520,7 @@ void main() {
 		if (drawn) {
 			vec3 ins, tr;
 			atmosphere(o, rd, t_hit, ins, tr);
-			color = color * tr + ins;
+			color = color * tr + ins * (under_ground ? air_light(open, pc.dark.z, pc.dark.y) : 1.0);
 		}
 	}
 	if (!drawn) {

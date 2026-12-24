@@ -13,6 +13,7 @@ extends Node
 
 signal changed(id: StringName, value: Variant)
 
+const CAVE_LIGHT := [0.15, 0.0]  ## cave_dark: VoxelRenderer.sky_floor
 const MAX_FPS := [0, 30, 45, 60, 90, 120, 144]
 
 const PATH := "user://settings.cfg"
@@ -37,6 +38,8 @@ const DEFS := [
 		"doc": "The ground, what is built on it and loose pieces cast sun shadows, as far as the voxels reach: from each sunlit pixel a ray is walked through the voxels towards the sun (Docs/Handoff-SunShadows.md). Soft: edges blur with the distance from what casts them, as the real sun's do; it needs the FSR2 upscaler, without it the shadows are hard. By default Hard where the graphics card can run ray-traced lighting, else Off."},
 	{"id": &"ambient_shade", "default": 2, "no_rays": 1, "options": ["Off", "Corners", "Corners and sky"],
 		"doc": "Where voxels keep the light of the sky from each other (Docs/Handoff-Lighting.md). Corners: a little shade where voxels meet, near you. Corners and sky: caves, overhangs, rooms and pits also get darker the less open sky they see, by a ray from every fourth pixel each frame or two. By default Corners and sky where the graphics card can run ray-traced lighting, else Corners, which costs little."},
+	{"id": &"cave_dark", "default": 0, "options": ["Dim", "Pitch black"],
+		"doc": "What is left of the sky's light where no sky is seen: 15%, or none (light the lantern with L). Needs Ambient Shade at Corners and sky; without it caves are as light as open shade."},
 	{"id": &"lamp", "default": 2, "no_rays": 1, "options": ["Off", "Light", "Light and shadows"],
 		"doc": "The lantern you carry (L lights it and puts it out). Light: it shines through what is in its way. Light and shadows: voxels and loose pieces cast shadows in its light, by a ray from each pixel it reaches. Unlit it costs nothing. By default Light and shadows where the graphics card can run ray-traced lighting, else Light."},
 	{"id": &"terrain_gen", "default": 1, "options": ["CPU", "GPU"],

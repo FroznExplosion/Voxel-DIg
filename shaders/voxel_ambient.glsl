@@ -71,7 +71,7 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	uint flags;      // FLAG_*
 	uint objects;    // loose pieces in objects[]
-	vec4 sky;        // x: the light left where no sky is seen (FLAG_SKY)
+	vec4 sky;        // x: the light left where no sky is seen (FLAG_SKY); y: how much sky there is at the camera
 } pc;
 
 #define FLAG_ADD_SUN 1u  // add the sun's part (its shadows are off)
@@ -90,6 +90,7 @@ layout(push_constant, std430) uniform Params {
 #endif
 #include "ring_cells.glslinc"
 #include "surface.glslinc"
+#include "sky_here.glslinc"
 
 // By a 5 cm voxel's width whatever the ring: a coarser ring's first voxels are twice as wide as the last of the ring
 // before, and by their own width the shade would come back there, in a band.
@@ -185,6 +186,7 @@ void main() {
 	vec4 v = scene.data.inv_projection_matrix * vec4(ndc, depth, 1.0);
 	vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);  // metres from the camera
 	float share = pc.sun_dir.w;
+	float air = 1.0;  // the fog's light: it is the sky's too
 	const bool sky = (pc.flags & FLAG_SKY) != 0u;
 	const float wide = voxel_wide(length(rel));
 	const float corners = pc.sun_color.w * smoothstep(CORNER_NONE_PX, CORNER_FULL_PX, wide);
@@ -198,7 +200,9 @@ void main() {
 			share *= 1.0 - corners * corner_dark(s.piece, s.L, s.cell, s.at, s.axis);
 		}
 		if (sky) {
-			share *= mix(pc.sky.x, 1.0, sky_share(px, surface_id(s), wide));
+			const float open = sky_share(px, surface_id(s), wide);
+			share *= mix(pc.sky.x, 1.0, open);
+			air = air_light(clamp(open / OPEN_ALL, 0.0, 1.0), pc.sky.y, pc.sky.x);
 		}
 	}
 	if ((pc.flags & FLAG_VIEW) != 0u) {
@@ -214,7 +218,7 @@ void main() {
 	if ((pc.flags & FLAG_FOGGED) != 0u && (scene.data.flags & 16u) != 0u) {  // SCENE_DATA_FLAGS_USE_FOG
 		fog = fog_part(rel);
 	}
-	color.rgb -= (1.0 - share) * max(color.rgb - fog, vec3(0.0));
+	color.rgb -= (1.0 - share) * max(color.rgb - fog, vec3(0.0)) + (1.0 - air) * fog;
 	if (add_sun) {
 		color.rgb += imageLoad(in_sun, px).rgb;
 	}

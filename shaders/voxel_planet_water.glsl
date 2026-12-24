@@ -27,6 +27,8 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer Cols { uint cols[]
 layout(set = 0, binding = 7, std430) restrict readonly buffer Far { uint far[]; };
 layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_lamp;  // the carried lamp's light (voxel_lamp.glsl)
 #include "lamp.glslinc"
+layout(rg16f, set = 0, binding = 9) uniform restrict readonly image2D in_sky;  // open sky (voxel_sky.glsl)
+#include "sky_here.glslinc"
 
 // Far and distant water (gpu_layout.h; as voxel_water.glsl).
 #define FAR_EDGE 256
@@ -49,11 +51,12 @@ layout(push_constant, std430) uniform Params {
 	vec4 chart;          // the rings' chart: a rotation quaternion (core/planet.h)
 	ivec2 size;
 	uint frame;
-	uint flags;          // bit 0: FLAG_LAMP
+	uint flags;          // FLAG_*; bits 8-15: the light left where no sky is seen (x 255)
 	ivec4 sea;           // x: sea level (level-0 voxels), z: ring count, w: flags (as voxel_water.glsl)
 } pc;
 
 #define FLAG_LAMP 1u  // the lamp is lit
+#define FLAG_SKY 2u   // in_sky holds this frame's
 
 #include "planet_ray.glslinc"
 #include "planet_water.glslinc"
@@ -487,9 +490,13 @@ void main() {
 	}
 
 	vec3 sun = normalize(pc.sun_dir.xyz);
-	float day = smoothstep(-0.12, 0.05, dot(up, sun));
-	vec3 sun_c = pc.sun_color.rgb * day;
-	vec3 sky_c = pc.sky_color.rgb * (0.15 + 0.85 * day);
+	// The sky and the sun as they come here: in a cave the water is as dark as the ground behind it.
+	const float open = (pc.flags & FLAG_SKY) != 0u ? open_here(px) : 1.0;
+	const float grey = mix(float((pc.flags >> 8u) & 255u) / 255.0, 1.0, open);
+	const float daylight = smoothstep(-0.12, 0.05, dot(up, sun));
+	const float day = daylight * grey;  // of what is added evenly
+	vec3 sun_c = pc.sun_color.rgb * daylight * open;
+	vec3 sky_c = pc.sky_color.rgb * (0.15 + 0.85 * daylight) * grey;
 	float sun_up = max(dot(up, sun), 0.0);
 	// The lamp's light on the ground behind stands for its light on the water before it.
 	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? LAMP_TINT * imageLoad(in_lamp, px).a : vec3(0.0);
