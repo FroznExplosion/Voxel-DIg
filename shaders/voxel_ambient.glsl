@@ -202,7 +202,7 @@ void main() {
 		if (sky) {
 			const float open = sky_share(px, surface_id(s), wide);
 			share *= mix(pc.sky.x, 1.0, open);
-			air = air_light(clamp(open / OPEN_ALL, 0.0, 1.0), pc.sky.y, pc.sky.x);
+			air = (pc.flags & FLAG_FOGGED) == 0u ? 1.0 : air_light(open_around(px, open), pc.sky.y, pc.sky.x);
 		}
 	}
 	if ((pc.flags & FLAG_VIEW) != 0u) {

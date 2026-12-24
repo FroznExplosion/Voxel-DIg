@@ -3,8 +3,26 @@
 // Light of the sky is there wherever a little sky is seen: all of it from OPEN_ALL of the half dome on, none at none.
 #define OPEN_ALL 0.25
 
+// By the most open spot around: water and air are not down in the notch between two voxels that the pixel's own face may
+// be in (by that face alone the open sea was full of black grain). In a cave there is none around either.
+float open_around(ivec2 px, float own) {
+	if (own >= OPEN_ALL) {
+		return 1.0;  // nearly every pixel out in the open
+	}
+	const ivec2 h = px >> 1, last = imageSize(in_sky) - 1;
+	float most = own;
+	for (int k = 0; k < 8 && most < OPEN_ALL; k++) {
+		const int far = (k & 1) == 0 ? 3 : 8;  // texels: near ones on the diagonals, far ones along the axes
+		const int turn = k >> 1;
+		const ivec2 way = (k & 1) == 0 ? ivec2((turn & 1) * 2 - 1, (turn & 2) - 1) : (turn < 2 ? ivec2(turn * 2 - 1, 0) : ivec2(0, turn * 2 - 5));
+		const vec2 t = imageLoad(in_sky, clamp(h + way * far, ivec2(0), last)).rg;
+		most = t.g < 0.0 ? most : max(most, t.r);  // (g < 0: the sky itself, on no face)
+	}
+	return clamp(most / OPEN_ALL, 0.0, 1.0);
+}
+
 float open_here(ivec2 px) {
-	return clamp(imageLoad(in_sky, px >> 1).r / OPEN_ALL, 0.0, 1.0);
+	return open_around(px, imageLoad(in_sky, px >> 1).r);
 }
 
 // The haze between the eye and a pixel: lit where either end sees the sky. `eye`: VoxelRenderer.eye_open; `least`: sky_floor.
