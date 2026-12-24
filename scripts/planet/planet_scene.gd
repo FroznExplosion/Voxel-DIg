@@ -202,6 +202,9 @@ func _ready() -> void:
 	options = OptionsMenu.new()
 	options.scene = self
 	add_child(options)
+	var watch := RayWatch.new()
+	watch.scene = self
+	add_child(watch)
 	Settings.changed.connect(_on_setting)
 	for id: StringName in USED_SETTINGS:
 		_on_setting(id, Settings.get_value(id))

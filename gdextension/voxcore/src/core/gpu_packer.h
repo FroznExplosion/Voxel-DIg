@@ -3,8 +3,7 @@
 // The CPU side of the upload ring (PerfAndVisuals D2): it turns dirty sectors of the World into
 // byte ranges of the GPU buffers (gpu_layout.h), a sector at a time, until a byte cap for the frame
 // is reached. What is left stays dirty for the next frame. GPU buffers are fixed-size pools sized
-// once (never reallocated, brickcity's driver-memory lesson); ranges in them come from size-class
-// allocators with free lists. Freed ranges are reused only from the next pack, so a batch never
+// once (never reallocated, brickcity's driver-memory lesson); ranges in them come from RangeAlloc. Freed ranges are reused only from the next pack, so a batch never
 // overwrites data an earlier, not yet applied batch still points to.
 #pragma once
 
@@ -13,31 +12,36 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace vox {
 
-// A pool of `capacity` units handed out in size classes (sizes with two mantissa bits: at most 25%
-// rounding waste) with a free list per class.
+// A pool of `capacity` units handed out in ranges of exactly what is asked for: the smallest free range
+// that fits, the lowest of those, and what is left of it stays free. Freed ranges join their free neighbours.
+// (Size classes with a free list each, never joined, filled up with blocks of sizes nobody asked for any more:
+// a move to other ground could miss with half the pool free, and what missed was drawn magenta.)
 class RangeAlloc {
 public:
 	static constexpr uint32_t NONE = 0xFFFFFFFFu;
 	explicit RangeAlloc(uint32_t capacity = 0) { reset(capacity); }
 	void reset(uint32_t capacity);
-	uint32_t alloc(uint32_t n);  // offset, or NONE when full
+	uint32_t alloc(uint32_t n);  // offset, or NONE when nothing free is that long
 	void free(uint32_t offset, uint32_t n);  // reusable after the next end_frame()
 	void end_frame();
 	uint32_t capacity() const { return capacity_; }
-	uint64_t used_units() const { return used_; }       // what was asked for
-	uint64_t reserved_units() const { return reserved_; }  // after rounding to size classes
-	uint32_t high_water() const { return top_; }
-	static uint32_t class_size(uint32_t n);
+	uint64_t used_units() const { return used_; }
+	uint32_t high_water() const { return top_; }  // the end of the highest range ever handed out
+	size_t free_ranges() const { return by_offset_.size(); }
 
 private:
-	static int class_index(uint32_t size);
+	void add_free(uint32_t offset, uint32_t n);
 	uint32_t capacity_ = 0, top_ = 0;
-	uint64_t used_ = 0, reserved_ = 0;
-	std::vector<std::vector<uint32_t>> free_;
+	uint64_t used_ = 0;
+	std::map<uint32_t, uint32_t> by_offset_;              // free: offset -> units
+	std::set<std::pair<uint32_t, uint32_t>> by_size_;     // the same: units, offset
 	std::vector<std::pair<uint32_t, uint32_t>> pending_;  // offset, n
 };
 
@@ -105,8 +109,7 @@ public:
 
 	struct Stats {
 		uint64_t bricks_live = 0;
-		uint64_t refs_used = 0, leaves_used = 0, payload_used = 0;          // units asked for
-		uint64_t refs_reserved = 0, leaves_reserved = 0, payload_reserved = 0;  // after size classes
+		uint64_t refs_used = 0, leaves_used = 0, payload_used = 0;  // units
 		uint64_t gpu_bytes_reserved = 0;  // what the GPU pools hold for live data
 		uint64_t overflows = 0;           // bricks that did not fit (drawn magenta)
 	};

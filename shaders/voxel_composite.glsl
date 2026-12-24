@@ -24,6 +24,9 @@ layout(rg16f, set = 0, binding = 2) uniform restrict readonly image2D in_velocit
 // this frame's depth and motion: where the ground was dug away nothing moved, it finds nothing, and the old ground
 // showed for 20 frames and more. We keep last frame's own depth: a surface that is not in it, where its motion says
 // it was, has no frames before to use, and is given to FSR2 as reactive for this one frame.
+// Reactive is not enough where the ground was just dug or built (pc.dug): FSR2 still keeps old colours like the new
+// ones around, and a noisy hole is like many. There the surface's motion points out of the picture, where FSR2
+// finds no frames before at all. (Not for what an ordinary move uncovers: FSR2 sees that itself, and smoother.)
 #include "scene_data.glslinc"
 layout(set = 0, binding = 3, std140) uniform SceneDataBlock {
 	SceneData data;
@@ -35,7 +38,7 @@ layout(rgba8, set = 0, binding = 5) uniform restrict readonly image2D in_normal;
 layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	float reactive;  // for a new surface; 0: do not look (no last frame, or nothing averages)
-	uint pad;
+	uint dug;        // 1: the ground was dug or built in the last frames
 } pc;
 
 #include "was_there.glslinc"
@@ -54,5 +57,8 @@ void main() {
 	// Godot hands the colour's alpha to FSR2 as its reactive mask, and 1 there means "do not use the frames
 	// before": with it everywhere FSR2 averaged nothing and every edge shimmered. So 0, but for what is new.
 	float alpha = pc.reactive > 0.0 && is_new(px, d, frag_velocity) ? pc.reactive : 0.0;
+	if (alpha > 0.0 && pc.dug != 0u) {
+		frag_velocity = vec2(4.0);
+	}
 	frag_color = vec4(imageLoad(in_color, px).rgb, alpha);
 }

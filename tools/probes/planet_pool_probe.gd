@@ -5,6 +5,8 @@ extends SceneTree
 ## and 40 m down, where ring 0's window holds the most cave), rings built there and then moved about: no
 ## brick may miss its pool (it would be drawn solid magenta), and how full each pool ever got.
 ## `-- --flat`: the flat world's ring 0 instead (the same pools and cave noises).
+## `-- --jumps`: one set of rings in the flat world taken from ground to other ground and back, over and over: what the
+## last place left free must do for the next (size classes that were never joined missed bricks from the third jump on).
 ##     godot --headless --path . --script res://tools/probes/planet_pool_probe.gd
 
 const SEED := 7
@@ -24,7 +26,41 @@ func _settle(r: VoxelRings, p: Vector3) -> void:
 			break
 
 
+func _jumps() -> void:
+	var r := VoxelRings.new()
+	r.set_gpu_from_ring(1)
+	r.create(8, SEED, 0)
+	# Standing, 60 m up, on a mountain, in a valley, over a slope, in a cave (the places of `--shadow`).
+	var eyes := [Vector3(0, 652.9, 0), Vector3(0, 711.2, 0), Vector3(0, 657, -150), Vector3(550, 270.1, -1250), Vector3(44, 635.4, 34), Vector3(6.1, 649.7, -37.2)]
+	var line := ""
+	var most := 0
+	var slow := 0
+	var early := 0.0  # the voxel pool's reach after six places: all four have been seen
+	for i in 12:
+		var p: Vector3 = eyes[[0, 1, 2, 3, 4, 3, 4, 5, 3, 1, 3, 4][i]]
+		for k in 600:
+			var t := Time.get_ticks_usec()
+			r.update(p, 2.0, 1 << 20)  # as in play: a little a frame, the old ground still there beside the new
+			slow = maxi(slow, Time.get_ticks_usec() - t)
+			await process_frame
+			if k > 20 and int(r.get_stats().jobs_pending) - int(r.get_stats().gpu_jobs_queued) == 0 and int(r.get_stats().builds_waiting) == 0 and int(r.get_stats().dirty_sectors) == 0:
+				break
+		var st: Dictionary = r.get_stats()
+		most = maxi(most, int(st.gpu_bricks_live))
+		early = st.gpu_pool_fullness.w if i == 5 else early
+		line += "  %.0f%% (%d)" % [st.gpu_pool_fullness.w * 100.0, st.gpu_bricks_live]
+	var missed := int(r.get_stats().gpu_overflows)
+	var full: Vector4 = r.get_stats().gpu_pool_fullness
+	var ok := missed == 0 and most > 10000 and maxf(maxf(full.x, full.y), maxf(full.z, full.w)) < 0.85 and full.w - early < 0.05
+	print("[planet_pool]  1 %s  going from ground to ground no brick misses its pool  (%d missed; at most %d stored; voxel pool in use up to%s; slowest update %.1f ms)" % ["ok  " if ok else "FAIL", missed, most, line, slow / 1000.0])
+	print("[planet_pool] 1 checks, %d failed" % (0 if ok else 1))
+	quit(0 if ok else 1)
+
+
 func _run() -> void:
+	if "--jumps" in OS.get_cmdline_user_args():
+		await _jumps()
+		return
 	var planet := VoxelPlanet.new()
 	planet.create(SEED, 256)
 	var rng := RandomNumberGenerator.new()

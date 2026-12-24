@@ -215,9 +215,7 @@ func _on_changed(id: StringName, value: Variant) -> void:
 
 
 func _reset() -> void:
-	for def in Settings.all_defs():
-		if _used(def["id"]) and Settings.get_value(def["id"]) != def["default"]:
-			Settings.set_value(def["id"], def["default"], true)
+	Settings.reset(Settings.all_defs().map(func(def: Dictionary) -> StringName: return def["id"]).filter(_used))
 
 
 func _input(event: InputEvent) -> void:

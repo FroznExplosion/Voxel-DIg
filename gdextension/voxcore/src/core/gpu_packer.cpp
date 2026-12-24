@@ -2,59 +2,48 @@
 #include "core/gpu_packer.h"
 
 #include <algorithm>
-#include <bit>
 #include <chrono>
 #include <cstring>
+#include <iterator>
 
 namespace vox {
 
 // ---------------------------------------------------------------------------------------------
 // RangeAlloc
 
-uint32_t RangeAlloc::class_size(uint32_t n) {
-	if (n <= 4) {
-		return n;
-	}
-	const int msb = 31 - std::countl_zero(n);
-	const int shift = msb - 2;
-	return ((n + (1u << shift) - 1) >> shift) << shift;
-}
-
-int RangeAlloc::class_index(uint32_t size) {
-	if (size <= 3) {
-		return int(size) - 1;
-	}
-	const int msb = 31 - std::countl_zero(size);
-	return 3 + (msb - 2) * 4 + int((size >> (msb - 2)) - 4);
-}
-
 void RangeAlloc::reset(uint32_t capacity) {
 	capacity_ = capacity;
 	top_ = 0;
-	used_ = reserved_ = 0;
-	free_.assign(128, {});
+	used_ = 0;
+	by_offset_.clear();
+	by_size_.clear();
 	pending_.clear();
+	if (capacity > 0) {
+		add_free(0, capacity);
+	}
+}
+
+void RangeAlloc::add_free(uint32_t offset, uint32_t n) {
+	by_offset_.emplace(offset, n);
+	by_size_.emplace(n, offset);
 }
 
 uint32_t RangeAlloc::alloc(uint32_t n) {
 	if (n == 0) {
 		return 0;
 	}
-	const uint32_t size = class_size(n);
-	std::vector<uint32_t> &list = free_[class_index(size)];
-	uint32_t off;
-	if (!list.empty()) {
-		off = list.back();
-		list.pop_back();
-	} else {
-		if (uint64_t(top_) + size > capacity_) {
-			return NONE;
-		}
-		off = top_;
-		top_ += size;
+	const auto it = by_size_.lower_bound({ n, 0u });
+	if (it == by_size_.end()) {
+		return NONE;
 	}
+	const auto [size, off] = *it;
+	by_size_.erase(it);
+	by_offset_.erase(off);
+	if (size > n) {
+		add_free(off + n, size - n);
+	}
+	top_ = std::max(top_, off + n);
 	used_ += n;
-	reserved_ += size;
 	return off;
 }
 
@@ -64,12 +53,26 @@ void RangeAlloc::free(uint32_t offset, uint32_t n) {
 	}
 	pending_.emplace_back(offset, n);
 	used_ -= n;
-	reserved_ -= class_size(n);
 }
 
 void RangeAlloc::end_frame() {
-	for (const auto &[off, n] : pending_) {
-		free_[class_index(class_size(n))].push_back(off);
+	for (auto [off, n] : pending_) {
+		auto next = by_offset_.lower_bound(off);
+		if (next != by_offset_.end() && next->first == off + n) {
+			n += next->second;
+			by_size_.erase({ next->second, next->first });
+			next = by_offset_.erase(next);
+		}
+		if (next != by_offset_.begin()) {
+			const auto prev = std::prev(next);
+			if (prev->first + prev->second == off) {
+				off = prev->first;
+				n += prev->second;
+				by_size_.erase({ prev->second, prev->first });
+				by_offset_.erase(prev);
+			}
+		}
+		add_free(off, n);
 	}
 	pending_.clear();
 }
@@ -474,10 +477,7 @@ GpuPacker::Stats GpuPacker::stats() const {
 	s.refs_used = refs_.used_units();
 	s.leaves_used = leaves_.used_units();
 	s.payload_used = payload_.used_units();
-	s.refs_reserved = refs_.reserved_units();
-	s.leaves_reserved = leaves_.reserved_units();
-	s.payload_reserved = payload_.reserved_units();
-	s.gpu_bytes_reserved = uint64_t(cap_.sector_slots) * 16 + s.refs_reserved * 4 + bricks_live_ * 32 + s.leaves_reserved * 12 + s.payload_reserved * 4;
+	s.gpu_bytes_reserved = uint64_t(cap_.sector_slots) * 16 + s.refs_used * 4 + bricks_live_ * 32 + s.leaves_used * 12 + s.payload_used * 4;
 	s.overflows = overflows_;
 	return s;
 }
