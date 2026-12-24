@@ -41,7 +41,7 @@ metres, so it should be cheaper than a sun ray. That is a guess until measured.
 1. **Done (Status.md, 2026-12-23): nothing had to be stored.** **Keep the ambient part apart**, as the sun's is, and add it back unchanged. The picture must not change, with shadows Off
    and Hard, flat and planet, and neither may the march's time beyond noise. Extra code in the march has slowed it before
    (MarchExperiments.md, rounds 1-2). One idea to try: the sun image's alpha is unused.
-2. **Done (Status.md, 2026-12-23), off until its look is chosen.** **Corner shade (V5):** from the voxels around the face that was hit. Near only, fading out before voxels are a pixel wide.
+2. **Done (Status.md, 2026-12-23), on by default at 50% (the user's choice).** **Corner shade (V5):** from the voxels around the face that was hit. Near only, fading out before voxels are a pixel wide.
    This gives edges and contacts, **not** dark caves.
 3. **Sky seen (V10):** a ray a pixel a frame over the face's hemisphere by blue noise, up to a length to be found, averaged by
    FSR2. Loose pieces block and receive. This is the step that darkens caves.

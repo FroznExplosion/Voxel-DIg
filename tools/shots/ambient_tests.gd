@@ -65,6 +65,7 @@ func _shadows(mode: int) -> void:
 
 ## At a place with everything held still, and a lump of its ground, turned, loose in the air over it.
 func _hold(place: String) -> void:
+	_shade(0)  # on by default
 	p._sun(45.0)
 	await p._look(p._places[place])
 	p._sun(45.0)  # over this place's horizon, on the planet
