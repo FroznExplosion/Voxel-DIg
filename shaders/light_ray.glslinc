@@ -14,12 +14,20 @@ vec3 g_frac;
 #include "rings_walk.glslinc"
 #endif
 
-bool g_lost = false;  // the ground ray came to RAY_CAP: whether something is in its way is not known
+// RAY_LOST: g_lost says whether the ground ray came to RAY_CAP, so that whether something is in its way is not known.
+// (Not for the sun pass: counting the steps took it 40% longer on the planet.)
+#ifdef RAY_LOST
+bool g_lost = false;
 
 bool ray_hit(Hit h) {
 	g_lost = !h.hit && h.steps >= RAY_CAP;
 	return h.hit;
 }
+#else
+bool ray_hit(Hit h) {
+	return h.hit;
+}
+#endif
 
 // How far off a point's worked-out place may be, in level-0 voxels: from the depth image, `dist` metres away.
 float start_slack(float dist) {

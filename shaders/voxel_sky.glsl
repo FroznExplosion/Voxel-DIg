@@ -79,6 +79,7 @@ layout(push_constant, std430) uniform Params {
 // The longest rays set the pass's time, and few are that long. One that has come so many steps without an answer is not
 // counted: the share stays what it is with every ray walked to its end. (Counted as open, valleys got 0.1 too light.)
 #define RAY_CAP 64u
+#define RAY_LOST
 #include "object_grid.glslinc"
 #include "blue_noise.glslinc"
 #include "light_ray.glslinc"
