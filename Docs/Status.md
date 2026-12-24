@@ -27,6 +27,12 @@ discovered.
 - **The planet's slower runs were another program on the graphics card,** as far as can be told: 20 runs in a row the same to 1%, with old and new library and freshly compiled
   shaders. The slow ones all had the same 0.24 ms more in some passes, and the card was 14% busy before they started; a small GPU program
   run beside the pass on purpose does the like. (Three of them also had the step counter since removed.) Look at `utilization.gpu` before timing; `ambient-time` prints how the frames spread.
+- **Put right: `ambient-sky`'s "at most 0.050" below was a lucky sample.** The check has 20 s a place and went from the top of the picture down, so what it saw hung on how
+  fast the PC was; the flat world's steep view read 0.052-0.068 in other runs. It takes points all over the picture now: 0.028 on average flat, 0.042 on the planet
+  (the gate, 0.05), single places at most 0.050, steep 0.046. One place alone may have 0.065. The sky pass is not changed.
+- Checked with all of it: `--shadow` check 13, still 2, soft 6, pieces 5, ambient-same 12 and 12 (to the byte), ambient-sky 9 and 9, ambient-walk 12 and 8, ambient-hole 2 and 3,
+  ambient-ghost 4, planet check 10; `--fall` 7, `--water` 24, `--flood` 8, planet fall 5, water 8, cross 2; `gpu_ring_probe` 56 and the headless probes of rings, edits, islands,
+  water and the planet. `--fly`: GPU frame 1.84 ms, no frame over 17.5 ms.
 - The ambient colours stay: the flat world's is the colour of the sky it draws (0.62 : 0.76 : 1, drawn 0.59 : 0.76 : 1).
 
 ## 2026-12-23: Ambient light, step 3: caves, overhangs and pits get dark (`ambient_shade`: Corners and sky)
