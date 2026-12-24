@@ -14,7 +14,7 @@ extends Node
 ## `--gen-sectors` / `--gen-bricks`: the GPU sector pass for the run, one workgroup per sector (the
 ## default) or per brick (VoxelRenderer.gen_bricks; A/B).
 ## `--no-shadows`, `--soft-shadows`: the sun_shadows setting Off or Soft for the run (A/B).
-## `--no-ambient`: the ambient_shade setting Off for the run (A/B).
+## `--no-ambient`, `--sky`: the ambient_shade setting Off, or Corners and sky, for the run (A/B).
 ## `--mountains`: start over the highest ground found within 40 km and fly 60 s (3 km) instead.
 
 const SPEED := 50.0
@@ -57,6 +57,8 @@ func _run() -> void:
 		Settings.set_value(&"sun_shadows", 2)
 	if "--no-ambient" in OS.get_cmdline_user_args():
 		Settings.set_value(&"ambient_shade", 0)
+	elif "--sky" in OS.get_cmdline_user_args():
+		Settings.set_value(&"ambient_shade", 2)
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
@@ -97,6 +99,7 @@ func _run() -> void:
 	var march := []
 	var shadow := []
 	var ambient := []
+	var sky := []
 	var gpu := []
 	var upd := []
 	var up_bytes := []
@@ -131,6 +134,7 @@ func _run() -> void:
 		march.append(r.march_gpu_ms)
 		shadow.append(r.shadow_gpu_ms)
 		ambient.append(r.ambient_gpu_ms)
+		sky.append(r.sky_gpu_ms)
 		gpu.append(RenderingServer.viewport_get_measured_render_time_gpu(vp))
 		var s: Dictionary = w.get_frame_stats()
 		upd.append(s.last_update_ms)
@@ -183,7 +187,7 @@ func _run() -> void:
 			SPEED * flight_s, elapsed, dt.size(), _mean(dt), dt.max(), _pct(dt, 0.99), over[0], over[1], over[2]])
 	print("[fly] march mean %.3f ms max %.2f; sun shadows mean %.3f ms p99 %.3f max %.3f; GPU frame mean %.2f ms max %.2f; rings update mean %.2f ms max %.2f; most jobs pending %d; ring moves %d" % [
 			_mean(march), march.max(), _mean(shadow), _pct(shadow, 0.99), shadow.max(), _mean(gpu), gpu.max(), _mean(upd), upd.max(), jobs, st.moves])
-	print("[fly] ambient shade mean %.3f ms p99 %.3f max %.3f" % [_mean(ambient), _pct(ambient, 0.99), ambient.max()])
+	print("[fly] ambient shade mean %.3f ms p99 %.3f max %.3f; sky rays mean %.3f ms p99 %.3f max %.3f" % [_mean(ambient), _pct(ambient, 0.99), ambient.max(), _mean(sky), _pct(sky, 0.99), sky.max()])
 	var gen_frames := 0
 	var gen_sum := 0.0
 	var secs := 0

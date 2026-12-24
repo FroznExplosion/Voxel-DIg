@@ -17,6 +17,9 @@
 // between. A face alone in the open is not touched, so this gives edges and contacts, not dark caves. It fades
 // out before voxels are a pixel wide. A loose piece's faces look at the piece's own voxels.
 //
+// SKY (FLAG_SKY): the share of open sky over each face (voxel_sky.glsl, worked out just before) darkens the rest: caves,
+// overhangs, pits.
+//
 // PLANET: the rings are curved (planet_ray.glslinc); the normal image's alpha holds the face's axis and side.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -47,6 +50,7 @@ struct Object {  // as voxel_objects.glsl
 };
 layout(set = 0, binding = 5, std430) restrict readonly buffer Objects { Object objects[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Pool { uint pool[]; };
+layout(rg16f, set = 0, binding = 7) uniform restrict readonly image2D in_sky;  // half as wide and high: open sky, surface_id
 
 #define VOXEL_SET 1
 #include "voxel_layout.glslinc"
@@ -67,10 +71,12 @@ layout(push_constant, std430) uniform Params {
 	ivec2 size;
 	uint flags;      // FLAG_*
 	uint objects;    // loose pieces in objects[]
+	vec4 sky;        // x: the light left where no sky is seen (FLAG_SKY)
 } pc;
 
 #define FLAG_ADD_SUN 1u  // add the sun's part (its shadows are off)
 #define FLAG_FOGGED 2u   // the flat world, whose march puts Godot's fog over the colour
+#define FLAG_SKY 8u      // darken by the sky seen (voxel_sky.glsl)
 #define FLAG_VIEW 4u     // the debug view "Ambient": the share itself, grey
 
 #define SLOTS_PER_RING 4096u
@@ -83,7 +89,10 @@ layout(push_constant, std430) uniform Params {
 #include "rings_walk.glslinc"
 #endif
 #include "ring_cells.glslinc"
+#include "surface.glslinc"
 
+// By a 5 cm voxel's width whatever the ring: a coarser ring's first voxels are twice as wide as the last of the ring
+// before, and by their own width the shade would come back there, in a band.
 // Corner shade fades out between these widths of a 5 cm voxel on the screen, in pixels.
 #define CORNER_NONE_PX 1.5
 #define CORNER_FULL_PX 4.0
@@ -101,23 +110,6 @@ vec3 fog_part(vec3 rel) {
 		c += pc.sun_color.rgb * pow(max(dot(rel / dist, normalize(pc.sun_dir.xyz)), 0.0), 8.0) * scene.data.fog_sun_scatter;
 	}
 	return c * fog;
-}
-
-// Whether cell c is solid: of the ground at ring level L (piece -1), or of a loose piece.
-bool beside(int piece, int L, ivec3 c) {
-	if (piece < 0) {
-		return ring_solid(L, c);
-	}
-	const uvec4 dims = objects[piece].dims;
-	if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, ivec3(dims.xyz)))) {
-		return false;
-	}
-	const ivec3 shift = ivec3(dims.w & 15u, (dims.w >> 4u) & 15u, (dims.w >> 8u) & 15u);
-	const ObjectGrid g = ObjectGrid(ivec3(dims.xyz), shift, objects[piece].offs.x, objects[piece].offs.y);
-	const ivec3 nb = (g.dims + g.shift + 15) >> 4;
-	const ivec3 v = c + shift, b = v >> 4;
-	const uint rec = pool[g.dir + uint(b.x + nb.x * (b.y + nb.y * b.z))];
-	return rec != 0u && object_voxel(g, rec, v) != 0u;
 }
 
 // How dark the point is, 0 to 1: in front of a face with axis `axis`, in cell `c`, `at` its place in the cell.
@@ -148,80 +140,36 @@ float corner_dark(int piece, int L, ivec3 c, vec3 at, int axis) {
 	return mix(mix(dark.x, dark.y, at[u]), mix(dark.z, dark.w, at[u]), at[v]);
 }
 
-// The loose piece whose face the point `rel` (metres from the camera, normal n) is on; the cell in front of it.
-int piece_at(vec3 rel, vec3 n, out ivec3 cell, out vec3 at, out int axis) {
-	for (int i = 0; i < int(pc.objects); ++i) {
-		const mat3 inv_t = mat3(objects[i].inv[0].xyz, objects[i].inv[1].xyz, objects[i].inv[2].xyz);
-		const vec3 o = ((rel - vec3(objects[i].rot[0].w, objects[i].rot[1].w, objects[i].rot[2].w)) * inv_t) / pc.cam_frac.w;
-		if (any(lessThan(o, vec3(-0.1))) || any(greaterThan(o, vec3(objects[i].dims.xyz) + 0.1))) {
-			continue;
-		}
-		for (axis = 0; axis < 3; axis++) {
-			const float along = dot(normalize(inv_t[axis]), n);
-			if (abs(along) < 0.999) {
-				continue;
-			}
-			const float plane = round(o[axis]);
-			cell = ivec3(floor(o));
-			cell[axis] = int(plane) - (along < 0.0 ? 1 : 0);
-			ivec3 behind = cell;
-			behind[axis] += along < 0.0 ? 1 : -1;
-			if (abs(o[axis] - plane) < 0.05 && beside(i, 0, behind)) {
-				at = o - floor(o);
-				return i;
-			}
+// The sky's light: the share of the half dome over the point's face that is open (voxel_sky.glsl worked it out for one
+// pixel in four), from the texels around that are on the same face.
+float sky_share(ivec2 px, float id, float wide) {
+	const vec2 at = (vec2(px) + 0.5) * 0.5 - 0.5;
+	const ivec2 base = ivec2(floor(at)), last = (pc.size + 1) / 2 - 1;
+	const vec2 f = at - vec2(base);
+	float sum = 0.0, weights = 0.0;
+	for (int j = 0; j < 2; j++) {
+		for (int i = 0; i < 2; i++) {
+			const vec2 t = imageLoad(in_sky, clamp(base + ivec2(i, j), ivec2(0), last)).rg;
+			const float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * same_surface(id, t.g, wide);
+			sum += w * t.r;
+			weights += w;
 		}
 	}
-	return -1;
-}
-
-// The share of the ambient light the corners leave at a point `rel` metres from the camera.
-float corner_share(ivec2 px, vec3 rel) {
-	const vec4 normal = imageLoad(in_normal, px);
-	const vec3 n = normalize(normal.xyz * 2.0 - 1.0);
-	const uint code = uint(round(normal.a * 255.0));
-#ifdef PLANET
-	const int L = code == 255u ? 0 : int(code & 7u);
-#else
-	const int L = code == 255u ? 0 : int(code);
-#endif
-	const float dist = length(rel);
-	// By a 5 cm voxel's width whatever the ring: a coarser ring's first voxels are twice as wide as the last of the
-	// ring before, and by their own width the shade would come back there, in a band.
-	const float px_wide = pc.cam_frac.w * abs(scene.data.projection_matrix[1][1]) * 0.5 * float(pc.size.y) / dist;
-	const float near = smoothstep(CORNER_NONE_PX, CORNER_FULL_PX, px_wide);
-	if (near <= 0.0) {
-		return 1.0;
+	if (weights > 0.02) {
+		return sum / weights;
 	}
-	ivec3 cell;
-	vec3 at;
-	int axis;
-	int piece = -1;
-	if (code == 255u) {
-		piece = piece_at(rel, n, cell, at, axis);
-		if (piece < 0) {
-			return 1.0;
+	// None of the four: a face a pixel or two wide. Any near it, and the nearest in height most.
+	sum = 0.0;
+	weights = 0.0;
+	for (int j = -2; j <= 3; j++) {
+		for (int i = -2; i <= 3; i++) {
+			const vec2 t = imageLoad(in_sky, clamp(base + ivec2(i, j), ivec2(0), last)).rg;
+			const float w = t.g < 0.0 ? 0.0 : same_surface(id, t.g, wide) + 1e-4;
+			sum += w * t.r;
+			weights += w;
 		}
-	} else {
-		// The point in level-L cells from the camera's own.
-#ifdef PLANET
-		pl_chart(pc.chart, g_N, g_U, g_V);
-		const vec3 g = grid_rel(pray_make(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz, rel / dist), dist);
-		axis = int((code >> 3u) & 3u);
-		const bool low = (code & 32u) != 0u;  // the low side of the cell that was hit
-#else
-		const vec3 g = pc.cam_frac.xyz + rel / pc.cam_frac.w;
-		const vec3 a = abs(n);
-		axis = a.x > a.y && a.x > a.z ? 0 : (a.y > a.z ? 1 : 2);
-		const bool low = n[axis] < 0.0;
-#endif
-		const vec3 q = (g + vec3(pc.cam.xyz - ((pc.cam.xyz >> L) << L))) / float(1 << L);
-		const ivec3 f = ivec3(floor(q));
-		at = q - vec3(f);
-		cell = (pc.cam.xyz >> L) + f;
-		cell[axis] = (pc.cam.xyz[axis] >> L) + int(round(q[axis])) - (low ? 1 : 0);
 	}
-	return 1.0 - pc.sun_color.w * near * corner_dark(piece, L, cell, at, axis);
+	return weights > 0.0 ? sum / weights : 1.0;
 }
 
 void main() {
@@ -237,8 +185,21 @@ void main() {
 	vec4 v = scene.data.inv_projection_matrix * vec4(ndc, depth, 1.0);
 	vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);  // metres from the camera
 	float share = pc.sun_dir.w;
-	if (pc.sun_color.w > 0.0) {
-		share *= corner_share(px, rel);
+	const bool sky = (pc.flags & FLAG_SKY) != 0u;
+	const float wide = voxel_wide(length(rel));
+	const float corners = pc.sun_color.w * smoothstep(CORNER_NONE_PX, CORNER_FULL_PX, wide);
+	if (sky || corners > 0.0) {
+#ifdef PLANET
+		pl_chart(pc.chart, g_N, g_U, g_V);
+#endif
+		const vec4 normal = imageLoad(in_normal, px);
+		const Surface s = surface_at(rel, normalize(normal.xyz * 2.0 - 1.0), uint(round(normal.a * 255.0)));
+		if (s.found && corners > 0.0) {
+			share *= 1.0 - corners * corner_dark(s.piece, s.L, s.cell, s.at, s.axis);
+		}
+		if (sky) {
+			share *= mix(pc.sky.x, 1.0, sky_share(px, surface_id(s), wide));
+		}
 	}
 	if ((pc.flags & FLAG_VIEW) != 0u) {
 		imageStore(out_color, px, vec4(vec3(share), 1.0));

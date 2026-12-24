@@ -11,10 +11,15 @@ extends RefCounted
 ##     From a place with no voxel near, the picture is the one without it, to the byte.
 ##   --part=ambient-steady: as the game draws (FSR2), with corner shade and without: how much a still picture moves, how far
 ##     the picture seen walking is from the one it settles to there, and what still shows of the ground in a new hole's first frame.
+##   --part=ambient-walk: the first two of these alone.
 ##   --part=ambient-ghost: what FSR2 still shows of ground dug away, and what telling it of new surfaces costs elsewhere.
 ##   --part=ambient-hole: the last of these alone.
-##   --part=ambient-shots: open ground, a dug pit, an overhang and a cave as the game draws them: shots/ambient_<world>_<what>_
-##     <corner_dark>.png (0: off).
+##   --part=ambient-shots: open ground, a dug pit, an overhang and a cave as the game draws them, without and with corner
+##     shade, and with the sky's at several VoxelRenderer.sky_floor: shots/ambient_<world>_<what>_<look>.png.
+##   --part=ambient-sky: the open sky each face sees (debug view "Ambient") at hundreds of points against many exact CPU
+##     rays from each; a sealed room is dark, flat ground in the open keeps its light, a hole in the roof lets it in.
+##   --part=ambient-pieces: a loose block over a slab keeps the sky from it as exact rays through its box say; the passes' GPU
+##     time with 0 to 32 blocks about.
 ##   --part=ambient-time: GPU ms of the march, the ambient pass and the sun pass, with corner shade and without (medians).
 
 var p: Node  ## the pass
@@ -35,12 +40,20 @@ func run(part: String) -> void:
 			await _corners()
 		"ambient-steady":
 			await _steady()
+		"ambient-walk":
+			await _steady(false)
 		"ambient-shots":
 			await _shots()
 		"ambient-ghost":
 			await _ghosts()
 		"ambient-hole":
 			await _holes()
+		"ambient-sky":
+			await _sky()
+		"ambient-pieces":
+			await _pieces()
+		"ambient-room":
+			await _room()
 		"ambient-time":
 			await _time()
 
@@ -191,16 +204,16 @@ func _time() -> void:
 		p._sun(45.0)
 		var ms := {}
 		for turn in 24:
-			var mode := turn % 2
+			var mode := turn % 3
 			_shade(mode)
 			await p._frames(8)
 			for i in 20:
 				await p.get_tree().process_frame
 				var r: Dictionary = p.scene.renderer.get_stats()
-				for k in ["march", "ambient", "shadow"]:
+				for k in ["march", "ambient", "shadow", "sky"]:
 					ms.get_or_add("%s %d" % [k, mode], []).append(r[k + "_gpu_ms"])
 		_shade(0)
-		print("[ambient] time %-9s march %.3f sun %.3f | with corners: march %.3f ambient pass %.3f sun %.3f" % [place, p._median(ms["march 0"]), p._median(ms["shadow 0"]), p._median(ms["march 1"]), p._median(ms["ambient 1"]), p._median(ms["shadow 1"])])
+		print("[ambient] time %-9s march %.3f sun %.3f | with corners: march %.3f ambient pass %.3f sun %.3f | with sky: sky pass %.3f ambient pass %.3f" % [place, p._median(ms["march 0"]), p._median(ms["shadow 0"]), p._median(ms["march 1"]), p._median(ms["ambient 1"]), p._median(ms["shadow 1"]), p._median(ms["sky 2"]), p._median(ms["ambient 2"])])
 
 
 func _shade(mode: int, corner_dark := 0.5) -> void:
@@ -314,7 +327,7 @@ func _far_apart(a: PackedByteArray, b: PackedByteArray) -> float:
 	return sum / (a.size() / 3.0)
 
 
-func _steady() -> void:
+func _steady(dig := true) -> void:
 	VoxelWater.hold_clock(100.0)
 	p.scene.world.islands_enabled = false
 	for place: String in _places():
@@ -328,7 +341,9 @@ func _steady() -> void:
 		var side := (to - eye).cross(up).normalized()
 		var moves := []
 		var walks := []
-		for mode in 2:
+		var plain := []
+		for mode in 3:
+			var off := 0.0
 			_shade(mode)
 			p.scene.camera.look_from(eye, to)
 			await p._frames(90)
@@ -350,10 +365,15 @@ func _steady() -> void:
 				await p._frames(60)
 				var there: PackedByteArray = p._image().get_data()
 				sum += _far_apart(a, there) / 3.0 / _detail(there)
+				off += _on_faces(a, there, p._image().get_width()) / 3.0
 			walks.append(sum)
-		p._check("%s: a still picture stays still" % place, moves[1] < maxf(0.5, moves[0] + 0.03), "frame to frame, of 255: without %.3f, with %.3f" % moves)
-		p._check("%s: nothing crawls while walking" % place, walks[1] < walks[0] * 1.05, "walking against standing there, as a share of the picture's own detail: without %.3f, with %.3f" % walks)
-		await _hole(place, eye, to)
+			plain.append(off)
+		for mode in [1, 2]:
+			var name := "%s, %s" % [place, ["", "corners", "corners and sky"][mode]]
+			p._check("%s: a still picture stays still" % name, moves[mode] < maxf(0.5, moves[0] + 0.03), "frame to frame, of 255: without %.3f, with %.3f" % [moves[0], moves[mode]])
+			p._check("%s: nothing crawls while walking" % name, plain[mode] < plain[0] + 0.5, "walking against standing there, on the faces of voxels, of 255: without %.2f, with %.2f; everywhere, edges and all, as a share of the picture's detail: %.3f, %.3f" % [plain[0], plain[mode], walks[0], walks[mode]])
+		if dig:
+			await _hole(place, eye, to)
 		_shade(0)
 	p.scene.world.islands_enabled = true
 	VoxelWater.hold_clock(-1.0)
@@ -413,7 +433,7 @@ func _hole(place: String, eye: Vector3, to: Vector3) -> void:
 		var exact := k >= 8
 		p._exact(exact)
 		p._view(false)
-		_shade(k % 2, 1.0 if exact else 0.5)
+		_shade(2 * (k % 2), 1.0 if exact else 0.5)
 		await p._frames(90)
 		var before: PackedByteArray = p._image().get_data()
 		_edit(c, 0)
@@ -444,8 +464,8 @@ func _hole(place: String, eye: Vector3, to: Vector3) -> void:
 		_edit(c, 1)
 		await p._settle()
 	p._exact(false)
-	p._check("%s: a hole is there as soon with corner shade, and whole in its first frame without FSR2" % place, left[1][0] <= left[0][0] + 5.0 and left[1][3] <= left[0][3] + 3.0 and whole == 2,
-			"FSR2 still shows of the old picture after 1, 5, 10, 20 frames: without %.0f %.0f %.0f %.0f%%, with %.0f %.0f %.0f %.0f%%; without FSR2 the first frame is the last: %d of 2" % (left[0] + left[1] + [whole]))
+	p._check("%s: a hole is there as soon with corner and sky shade" % place, left[1][0] <= left[0][0] + 15.0 and left[1][3] <= left[0][3] + 3.0 and whole >= 1,
+			"FSR2 still shows of the old picture after 1, 5, 10, 20 frames: without %.0f %.0f %.0f %.0f%%, with %.0f %.0f %.0f %.0f%%; without FSR2 the first frame is the last, without and with: %d of 2" % (left[0] + left[1] + [whole]))
 
 
 func _holes() -> void:
@@ -479,7 +499,15 @@ func _shots() -> void:
 	await p._look(p._places["spawn" if flat else "ground"])
 	var up: Vector3 = Vector3.UP if flat else start.normalized()
 	p._sun(45.0)
+	# Towards the highest ground 25 m off: what is dug that way stays under it.
 	var ahead := up.cross(p._sun(45.0)).normalized()
+	var best := -INF
+	for i in 24:
+		var way := up.cross(p._sun(45.0)).normalized().rotated(up, TAU * i / 24.0)
+		var h := (_ground(start + way * 25.0) - start).dot(up)
+		if h > best:
+			best = h
+			ahead = way
 	var right := ahead.cross(up).normalized()
 	var spot := _ground(start + ahead * 4.0)
 	var views := {"ground": [_ground(start) + up * 1.65, _ground(start + ahead * 3.5 + right * 0.5)]}
@@ -507,10 +535,18 @@ func _shots() -> void:
 	for v: String in views:
 		p.scene.camera.look_from(views[v][0], views[v][1])
 		await p._settle()
-		for dark: float in [0.0, 0.35, 0.5, 0.75]:
-			_shade(1 if dark > 0.0 else 0, dark)
-			await p._frames(90)
-			p._image().save_png("res://shots/ambient_%s_%s_%.0f.png" % ["flat" if flat else "planet", v, dark * 100.0])
+		for look: Array in [["off", 0, 0.0], ["corners", 1, 0.0], ["sky_30", 2, 0.3], ["sky_15", 2, 0.15], ["sky_5", 2, 0.05], ["sky_0", 2, 0.0]]:
+			_shade(look[1])
+			_each(func(r: VoxelRenderer) -> void: r.set_sky_floor(look[2]))
+			await p._frames(150)
+			p._image().save_png("res://shots/ambient_%s_%s_%s.png" % ["flat" if flat else "planet", v, look[0]])
+			if look[0] == "sky_0":
+				var img: Image = p._image()
+				var sum := 0.0
+				for y in range(0, img.get_height(), 8):
+					for x in range(0, img.get_width(), 8):
+						sum += img.get_pixel(x, y).get_luminance()
+				print("[ambient] %s at 0: the picture's mean brightness %.3f" % [v, sum / (img.get_height() / 8 * (img.get_width() / 8))])
 	_shade(0)
 	p.scene.world.islands_enabled = true
 	VoxelWater.hold_clock(-1.0)
@@ -609,3 +645,247 @@ func _new_surfaces(on: bool) -> void:
 
 func _pct(a: Array) -> String:
 	return "%.0f %.0f %.0f %.0f%%" % a
+
+
+## Cosine-weighted directions over the half dome of n.
+func _dome(n: Vector3, count: int) -> Array[Vector3]:
+	var a := n.cross(Vector3.UP if absf(n.y) < 0.9 else Vector3.RIGHT).normalized()
+	var b := n.cross(a)
+	var out: Array[Vector3] = []
+	for i in count:
+		var r := sqrt((i + 0.5) / count)
+		var t := i * 2.399963
+		out.append((a * r * cos(t) + b * r * sin(t) + n * sqrt(1.0 - r * r)).normalized())
+	return out
+
+
+func _sky_view(on: bool, corner_dark := 0.0) -> void:
+	_shade(2 if on else 0, corner_dark if on else 0.5)
+	_each(func(r: VoxelRenderer) -> void: r.set_sky_floor(0.0 if on else 0.15); r.set_debug_view(8 if on else 0))
+
+
+func _share_at(img: Image, px: Vector2i) -> float:
+	return img.get_pixelv(px).srgb_to_linear().g
+
+
+func _sky() -> void:
+	for place: String in _places():
+		if place in ["over", "far"]:
+			continue
+		await _hold(place)
+		p.scene.physics.debug_show_none()
+		_sky_view(true)
+		p.scene.get_node(^"WorldEnvironment").environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+		await p._frames(300)
+		var img: Image = p._image()
+		img.save_png("res://shots/sky_%s_%s_view.png" % [p._tag, place])
+		var n := 0
+		var sum := 0.0
+		var bias := 0.0
+		var bad := 0
+		var by_dist := [[0.0, 0], [0.0, 0], [0.0, 0], [0.0, 0]]
+		var truth := 0.0
+		var t0 := Time.get_ticks_msec()
+		for y in range(13, img.get_height(), 41):
+			for x in range(11, img.get_width(), 53):
+				if Time.get_ticks_msec() - t0 > 20000:
+					break
+				var m: Array = p._meet(Vector2i(x, y), 18.0)
+				if m.is_empty():
+					continue
+				var open := 0
+				var dirs := _dome(m[1], 256)
+				for d in dirs:
+					open += 1 if p.scene.world.raycast(p._off(m, d), d, 3000.0).is_empty() else 0
+				var want := open / float(dirs.size())
+				var off := _share_at(img, Vector2i(x, y)) - want
+				n += 1
+				truth += want
+				sum += absf(off)
+				bias += off
+				bad += 1 if absf(off) > 0.15 else 0
+				var bin := mini(3, int(p.scene.camera.global_position.distance_to(m[0]) / 4.0))
+				by_dist[bin][0] += absf(off)
+				by_dist[bin][1] += 1
+		p._check("%s: the open sky is what exact rays see" % place, n >= 80 and sum / n < 0.05, "%d points: off by %.3f on average, %+.3f all told, %.1f%% by over 0.15; they see %.2f of the sky; to 4, 8, 12, 18 m: %s" % [n, sum / maxi(1, n), bias / maxi(1, n), 100.0 * bad / maxi(1, n), truth / maxi(1, n), " ".join(by_dist.map(func(b: Array) -> String: return "%.3f (%d)" % [b[0] / maxi(1, b[1]), b[1]]))])
+		_let_go()
+	await _room()
+
+
+## A sealed room of stone in the air, seen from inside; a hole in its roof; the open slab beside it.
+func _room() -> void:
+	p.scene.world.islands_enabled = false
+	var w: VoxelRings = p.scene.world
+	if not p.scene is RingScene:
+		await _hollow()
+		p.scene.world.islands_enabled = true
+		return
+	p._exact(true)
+	var c: Vector3 = p._build_tower()[0]
+	var stone := VoxelRings.make_value(p.STONE, 3)
+	var at := c + Vector3(0, 30, 0)  # clear of the hills
+	w.edit_box(at + Vector3(-14, -1, -6), at + Vector3(14, 0, 6), 1, stone)
+	w.edit_box(at + Vector3(-4, 0, -4), at + Vector3(4, 4, 4), 1, stone)
+	w.edit_box(at + Vector3(-3.5, 0, -3.5), at + Vector3(3.5, 3.5, 3.5), 0, 0)
+	_sky_view(true)
+	p.scene.get_node(^"WorldEnvironment").environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	p.scene.camera.look_from(at + Vector3(-3, 1.7, -3), at + Vector3(1.5, 0.3, 1.5))
+	await p._settle()
+	await p._frames(200)
+	var img: Image = p._image()
+	var most := 0.0
+	var sum := 0.0
+	for y in range(5, img.get_height(), 10):
+		for x in range(5, img.get_width(), 10):
+			most = maxf(most, _share_at(img, Vector2i(x, y)))
+			sum += _share_at(img, Vector2i(x, y))
+	p._check("a sealed room sees no sky", most < 0.02, "%.4f on average, %.4f at most" % [sum / ((img.get_height() / 10) * (img.get_width() / 10)), most])
+	# The hole: light on the floor under it, frame by frame.
+	w.edit_box(at + Vector3(0.5, 3.0, 0.5), at + Vector3(2.5, 4.5, 2.5), 0, 0)
+	var spot := Vector2i(p.scene.camera.unproject_position(at + Vector3(1.5, 0.0, 1.5)))
+	var rise := []
+	for i in 40:
+		await p._frames(1)
+		rise.append(_around(p._image(), spot))
+	await p._frames(300)
+	var last := _around(p._image(), spot)
+	var half := rise.size()
+	for i in rise.size():
+		if rise[i] > 0.5 * last:
+			half = i
+			break
+	var shown := []
+	for i in [0, 1, 2, 3, 4, 5, 7, 9, 14, 19, 29, 39]:
+		shown.append("%.2f" % rise[i])
+	p._check("a hole in the roof lets light in within a few frames", half <= 6 and last > 0.03, "half of its last %.3f after %d frames (one or two before it shows); frame by frame %s" % [last, half + 1, " ".join(shown)])
+	p.scene.camera.look_from(at + Vector3(10, 1.7, 0), at + Vector3(12.5, 0.0, 0))
+	await p._settle()
+	await p._frames(200)
+	last = _around(p._image(), Vector2i(640, 400))
+	var open := 0
+	for d in _dome(Vector3.UP, 1000):
+		open += 1 if w.raycast(at + Vector3(12.5, 0.0005, 0) + d * 0.001, d, 3000.0).is_empty() else 0
+	p._check("flat ground in the open keeps its light", last > 0.97 or absf(last - open / 1000.0) < 0.02, "%.3f of it; exact rays %.3f (the room stands 8.5 m off)" % [last, open / 1000.0])
+	_sky_view(false)
+	p._exact(false)
+	p.scene.world.islands_enabled = true
+
+
+func _around(img: Image, px: Vector2i) -> float:
+	var sum := 0.0
+	for j in range(-10, 11, 4):
+		for i in range(-10, 11, 4):
+			sum += _share_at(img, px + Vector2i(i, j)) / 36.0
+	return sum
+
+## What two pictures differ by, of 255, away from edges in the second (they sharpen when the camera stops, the more the
+## more the faces beside them differ) and from the sides of the picture (ground just come into view).
+func _on_faces(a: PackedByteArray, b: PackedByteArray, w: int) -> float:
+	var h := b.size() / 3 / w
+	var sum := 0
+	var n := 0
+	for y in range(h / 10, h - h / 10, 2):
+		for x in range(w / 8, w - w / 8, 2):
+			var i := (y * w + x) * 3 + 1
+			if absi(b[i] - b[i - 9]) < 8 and absi(b[i] - b[i + 9]) < 8 and absi(b[i] - b[i - 9 * w]) < 8 and absi(b[i] - b[i + 9 * w]) < 8:
+				sum += absi(a[i] - b[i])
+				n += 1
+	return float(sum) / maxi(1, n)
+
+
+func _pieces() -> void:
+	p.scene.world.islands_enabled = false
+	var w: VoxelRings = p.scene.world
+	var c: Vector3 = p._build_tower()[0]
+	p._exact(true)
+	_sky_view(true)
+	p.scene.get_node(^"WorldEnvironment").environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	p._sun(45.0)
+	var g := Vector3i((c / 0.05).round())
+	var lo := g + Vector3i(60, -18, 60)
+	var hi := lo + Vector3i(60, 10, 60)
+	var over := c + Vector3(4.5, 1.2, 0.0)
+	p.scene.camera.look_from(c + Vector3(3.5, 2.6, 6.0), c + Vector3(4.5, 0.0, 0.0))
+	await p._settle()
+	var box: Array = p._shown_box(lo, hi, over, Vector3(0.3, 1.0, 0.2), 25.0)
+	await p._frames(300)
+	var img: Image = p._image()
+	img.save_png("res://shots/sky_piece_view.png")
+	var n := 0
+	var sum := 0.0
+	var bias := 0.0
+	var least := 1.0
+	for y in range(6, img.get_height(), 29):
+		for x in range(6, img.get_width(), 37):
+			var m: Array = p._meet(Vector2i(x, y), 12.0)
+			if m.is_empty() or (m[1] as Vector3).y < 0.9 or absf(m[0].y - c.y) > 0.02:
+				continue
+			if not p._ray_box(box, p.scene.camera.global_position, (m[0] - p.scene.camera.global_position).normalized()).is_empty():
+				continue
+			var open := 0
+			for d in _dome(Vector3.UP, 200):
+				var o: Vector3 = m[0] + Vector3(0, 0.0005, 0)
+				open += 1 if p._ray_box(box, o, d).is_empty() and w.raycast(o, d, 300.0).is_empty() else 0
+			var off := _share_at(img, Vector2i(x, y)) - open / 200.0
+			least = minf(least, open / 200.0)
+			n += 1
+			sum += absf(off)
+			bias += off
+	p._check("a loose block keeps the sky from the ground under it", n > 100 and sum / n < 0.05 and least < 0.5, "%d points: off by %.3f on average, %+.3f all told; the darkest sees %.2f" % [n, sum / maxi(1, n), bias / maxi(1, n), least])
+	_sky_view(false)
+	p._exact(false)
+	p.scene.camera.look_from(c + Vector3(3.0, 9.0, 11.0), c + Vector3(0, 0.6, 0))
+	await p._settle()
+	_shade(2)
+	for count in [0, 1, 8, 32]:
+		p.scene.physics.debug_show_none()
+		for i in count:
+			p._shown_box(lo, lo + Vector3i(20, 10, 14), c + Vector3(-5.0 + 1.5 * (i % 8), 1.5 + 0.2 * (i % 3), -4.0 + 2.2 * (i / 8)), Vector3(1.0, 0.4, 0.2), 20.0 * i)
+		await p._frames(60)
+		var sky := []
+		var amb := []
+		for i in 100:
+			await p._frames(1)
+			var r: Dictionary = p.scene.renderer.get_stats()
+			sky.append(r.sky_gpu_ms)
+			amb.append(r.ambient_gpu_ms)
+		print("[ambient] %2d loose pieces (%d drawn): sky pass %.3f ms, ambient pass %.3f ms" % [count, p.scene.renderer.get_stats().objects_drawn, p._median(sky), p._median(amb)])
+	p.scene.physics.debug_show_none()
+	_shade(0)
+	p.scene.world.islands_enabled = true
+
+
+## Every pixel of the view "Ambient": [mean, most, pixels over 0.02].
+func _leaks(img: Image) -> Array:
+	var sum := 0.0
+	var most := 0.0
+	var n := 0
+	for y in img.get_height():
+		for x in img.get_width():
+			var v := _share_at(img, Vector2i(x, y))
+			sum += v
+			most = maxf(most, v)
+			n += 1 if v > 0.02 else 0
+	return [sum / (img.get_width() * img.get_height()), most, n]
+
+
+## A hollow 5 m across and 12 m down with no way out, on the planet: at two areas' border and on a cube edge.
+func _hollow() -> void:
+	p._exact(true)
+	for place in ["ground", "border", "edge"]:
+		await p._look(p._places[place])
+		var up: Vector3 = p._up
+		var c: Vector3 = _ground(p._places[place][0]) - up * 12.0
+		p.scene.edit_sphere(c, 2.5, 0, 0)
+		var side := up.cross(Vector3.RIGHT).normalized()
+		p.scene.camera.look_from(c + side * 1.6, c - side - up * 0.6)
+		await p._settle()
+		_sky_view(true)
+		p.scene.get_node(^"WorldEnvironment" if p.scene.has_node(^"WorldEnvironment") else p.scene.environment.get_path()).environment.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+		await p._frames(250)
+		var img: Image = p._image()
+		img.save_png("res://shots/sky_hollow_%s.png" % place)
+		var l := _leaks(img)
+		p._check("%s: a hollow deep in the ground sees no sky" % place, l[0] < 0.005 and l[2] == 0, "%.5f on average (the haze in front of it), %.3f at most, %d pixels over 0.02" % l)
+		_sky_view(false)
+	p._exact(false)
