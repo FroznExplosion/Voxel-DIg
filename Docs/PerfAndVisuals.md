@@ -86,7 +86,7 @@ measurement, taken with the editor closed and the machine warm (brickcity's disc
 | V2 | **Exposed-colour downsampling + per-material occupancy threshold** for far rings | Far terrain keeps its true colours. Thin things (poles, trunks) survive LOD | P1, **partly built**: far rings take the top voxel's colour (grass) and a 3/8 occupancy rule at generation; downsampling of edits comes with P2 | All | The video's "balls on sticks" |
 | V3 | **Physically based sky + aerial perspective** (LUT-based) | Scale and depth in far views. Hides LOD. Day and night colour for free | P1 | All | [Hillaire 2020](https://diglib.eg.org/handle/10.1111/cgf14050) |
 | V4 | **Height fog** | Valleys and atmosphere | P1, **Built** (Phase 1, 2026-12-07): Godot Environment fog applied in the march with Godot's formula (setting Fog) | All | — |
-| V5 | **Voxel-corner AO** from neighbour masks at the hit | Crisp contact darkening near the camera | P1, **built** (2026-12-23, setting `ambient_shade`: Corners; off by default so far), flat world, planet and loose pieces | All | Classic voxel AO |
+| V5 | **Voxel-corner AO** from neighbour masks at the hit | Crisp contact darkening near the camera | P1, **built** (2026-12-23, setting `ambient_shade`: Corners, the default), flat world, planet and loose pieces | All | Classic voxel AO |
 | V6 | **Tonemap (AgX), exposure, colour grading LUT, FSR sharpening (RCAS)** | A finished image | P1 | All | Brickcity LightRig (AgX, its own exposure) |
 | V7 | **Per-voxel scorch, wet and paint** (recolour the palette entry or switch the brick to direct mode) | Destruction leaves marks | P3a | All | — |
 | V8 | **Dust, smoke and spark GPU particles** on breaks | Weight and impact | P3a | All | — |

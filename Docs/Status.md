@@ -27,7 +27,7 @@ discovered.
 
 ## 2026-12-23: Ambient light, step 2: corner shade (setting `ambient_shade`: Off, Corners)
 
-Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds. **Off is the default until the user has chosen the look.**
+Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds. **Corners is the default, at 50%: the user's choice (2026-12-23).**
 
 - Each corner of a voxel's face is shared by four cells in front of it; the more of them are solid, the darker the ambient light there, evenly
   in between (`voxel_ambient.glsl`, `ring_cells.glslinc`). The darkest corner loses half (`VoxelRenderer.corner_dark`, 0.5). Sunlight is not
@@ -47,7 +47,7 @@ Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds. **Off is the defa
   1 m ball dug from 4 m, camera still, corner shade off: 14-57% of the old picture shows in the first frame, 6-27% after ten, 4-18%
   after 20. Corner shade adds up to 5 points in the first frame and 1-2 after 20.
 - GPU time, uncapped, RTX 3070 Ti, other chats' headless probes at times: **the pass 0.031-0.079 ms near the ground in the flat world, 0.047-0.073
-  on the planet** (target 0.1), 0.010 from high up. March and sun pass unchanged. `--fly --corners`: 0.018 ms mean, GPU frame 1.44 (1.42 without), no
+  on the planet** (target 0.1), 0.010 from high up. March and sun pass unchanged. `--fly` with it: 0.018 ms mean, GPU frame 1.44 (1.42 without), no
   frame over 17.5 ms.
 - `options_probe` 8 fails when the user's own settings have a frame limit (they did; 60): the probe reads them. Nothing of this step.
 
