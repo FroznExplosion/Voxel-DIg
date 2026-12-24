@@ -11,8 +11,14 @@ shadows in it. Setting `lamp`: Off, Light, Light and shadows (the default where 
 - `lamp-check`: its shadows are the exact rays' at every one of 6,193 points in a cave, a pit and an overhang, and 7,262 on the planet (4 more there lie on a
   shadow's edge); its brightness is the formula's to 2%; a loose block's shadow at 3,842 of 3,842 points. Against a wall it is drawn in and lights it.
 - **GPU time of the pass by itself (ms):** light alone 0.03-0.04; with shadows 0.24-0.45 flat, 0.49-0.69 on the planet; out 0.000. The other passes take what they did.
+  On this PC's Radeon (graphics in the processor), flat: light alone 0.6-0.7, with shadows 7.4-10.0, so Light is the default there.
 - `lamp-steady`: standing 0.09-0.23 of 255 a frame, walking 0.45-0.54 on faces from the settled picture (0.33-0.51 without it).
-- Out, nothing changes: `ambient-same` 12 and 12 to the byte. `--fly` GPU frame 1.66 ms, none over 17.5; `--water` 24, `--flood` 8, `options_probe` 16.
+- **Pitch-black caves: setting `cave_dark`, Dim (15%, as before, the default) or Pitch black.** Water, fog, haze and the bucket in the hand shone by themselves
+  in a cave; they go dark with it now, in Dim too. `lamp-dark`: a hollow deep in the ground with a pond in it, the bucket in view: the brightest pixel is 0 of 255 in
+  both worlds (Dim: 87), 254 by lamplight. Open ground differs by 2.5-2.9 of 255 on average (0.7 by itself), in the gaps between voxels. Finding the sky at the
+  camera takes 0.01-0.02 ms of a frame on the CPU.
+- Out, nothing changes: `ambient-same` 12 and 12 to the byte. `--fly` GPU frame 1.66 ms, none over 17.5; `--water` 24, `--flood` 8, `options_probe` 16; with the dark caves in: `ambient-sky`
+  and `ambient-room` in both worlds, planet water 8, fall 5.
 
 ## 2026-12-24: The lighting handoff closed: rays only where they run, magenta ground, dug holes, what flickered
 

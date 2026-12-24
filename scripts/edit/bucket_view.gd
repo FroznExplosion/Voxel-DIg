@@ -13,6 +13,8 @@ const HEIGHT := 0.17
 const WALL := 0.008
 const SEGMENTS := 20
 const SHOW_AFTER_USE_S := 4.0
+const WATER := Color(0.16, 0.36, 0.42, 0.82)
+const STREAM := Color(0.7, 0.85, 0.9, 0.6)
 const REST := Vector3(0.34, -0.31, -0.64)  ## camera-local position at rest
 
 var fill := 0.0  ## 0..1: how full it is
@@ -21,6 +23,7 @@ var force_visible := false
 var _body: MeshInstance3D
 var _water: MeshInstance3D
 var _stream: MeshInstance3D
+var _wood_mat: StandardMaterial3D
 var _water_mat: StandardMaterial3D
 var _stream_mat: StandardMaterial3D
 var _since_use := INF
@@ -40,6 +43,7 @@ func _ready() -> void:
 	wood.roughness = 0.85
 	wood.cull_mode = BaseMaterial3D.CULL_DISABLED  # thin walls and the handle are seen from both sides
 	_body.material_override = wood
+	_wood_mat = wood
 	_body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_body)
 
@@ -52,7 +56,7 @@ func _ready() -> void:
 	disc.rings = 1
 	_water.mesh = disc
 	_water_mat = StandardMaterial3D.new()
-	_water_mat.albedo_color = Color(0.16, 0.36, 0.42, 0.82)
+	_water_mat.albedo_color = WATER
 	_water_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_water_mat.roughness = 0.08
 	_water_mat.metallic_specular = 0.9
@@ -71,7 +75,7 @@ func _ready() -> void:
 	tube.cap_bottom = false
 	_stream.mesh = tube
 	_stream_mat = StandardMaterial3D.new()
-	_stream_mat.albedo_color = Color(0.7, 0.85, 0.9, 0.6)
+	_stream_mat.albedo_color = STREAM
 	_stream_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_stream_mat.roughness = 0.1
 	_stream.material_override = _stream_mat
@@ -88,6 +92,19 @@ func scoop() -> void:
 	_anim = "scoop"
 	_anim_t = 0.0
 	_since_use = 0.0
+
+
+## The light where it is held (EyeLight), beside the scene's own on it: white in the open, black in a cave.
+func set_light(c: Color) -> void:
+	c = Color(minf(c.r, 1.0), minf(c.g, 1.0), minf(c.b, 1.0))
+	if c == _wood_mat.albedo_color:
+		return
+	_wood_mat.albedo_color = c
+	_wood_mat.metallic_specular = 0.5 * c.get_luminance()  # the sky it mirrors
+	_water_mat.albedo_color = Color(WATER * c, WATER.a)
+	_water_mat.metallic_specular = 0.9 * c.get_luminance()
+	_stream_mat.albedo_color = Color(STREAM * c, _stream_mat.albedo_color.a)
+	_stream_mat.metallic_specular = 0.5 * c.get_luminance()
 
 
 ## Poured: tipped forward, the water running out.

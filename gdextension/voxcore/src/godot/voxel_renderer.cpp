@@ -129,7 +129,7 @@ struct AmbientPush {
 	int32_t size[2];
 	uint32_t flags;      // AMBIENT_*
 	uint32_t objects;
-	float sky[4];        // x: the light left where no sky is seen
+	float sky[4];        // x: the light left where no sky is seen; y: eye_open
 };
 static_assert(sizeof(AmbientPush) == 112, "push constant layout");
 constexpr uint32_t AMBIENT_ADD_SUN = 1u, AMBIENT_FOGGED = 2u, AMBIENT_VIEW = 4u, AMBIENT_SKY = 8u;  // FLAG_* there
@@ -149,7 +149,8 @@ struct LampPush {
 };
 static_assert(sizeof(LampPush) == 112, "push constant layout");
 constexpr uint32_t LAMP_ADD = 1u, LAMP_ADD_SUN = 2u, LAMP_SHADOWS = 4u, LAMP_FOGGED = 8u;  // FLAG_* there
-constexpr uint32_t WATER_LAMP = 1u;  // in the water passes' flags: img_lamp_ holds this frame's light
+// The water passes' flags: img_lamp_, img_sky_soft_ hold this frame's; bits 8-15 sky_floor, 16-23 eye_open.
+constexpr uint32_t WATER_LAMP = 1u, WATER_SKY = 2u;
 
 // The planet's march (shaders/voxel_planet_march.glsl): RingsPush and the rings' chart (core/planet.h:
 // a rotation quaternion x, y, z, w).
@@ -339,6 +340,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_corner_dark"), &VoxelRenderer::get_corner_dark);
 	ClassDB::bind_method(D_METHOD("set_sky_floor", "amount"), &VoxelRenderer::set_sky_floor);
 	ClassDB::bind_method(D_METHOD("get_sky_floor"), &VoxelRenderer::get_sky_floor);
+	ClassDB::bind_method(D_METHOD("set_eye_open", "share"), &VoxelRenderer::set_eye_open);
+	ClassDB::bind_method(D_METHOD("get_eye_open"), &VoxelRenderer::get_eye_open);
 	ClassDB::bind_method(D_METHOD("set_sky_rays", "rays"), &VoxelRenderer::set_sky_rays);
 	ClassDB::bind_method(D_METHOD("get_sky_rays"), &VoxelRenderer::get_sky_rays);
 	ClassDB::bind_method(D_METHOD("set_lamp", "mode", "offset", "strength", "reach_m"), &VoxelRenderer::set_lamp);
@@ -1363,6 +1366,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	MarchPush pc{};
 	Lamp lamp;
 	lamp_lit_ = false;
+	sky_seen_ = false;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
 		w = world_;
@@ -1537,6 +1541,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		}
 		if (ambient) {
 			const bool sky = ambient_shade_ == 2 && run_sky(sd, push, world_uniforms, size, drawn, chart);
+			sky_seen_ = sky;
 			if (sky) {
 				rd_->capture_timestamp("VoxelSky end");
 			}
@@ -1672,8 +1677,9 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 		int32_t size[2];
 		uint32_t seed, water;
 		float chart[4];
+		float dark[4];  // x: 1 when img_sky_soft_ holds this frame's sky; y: sky_floor; z: eye_open
 	} pp{};
-	static_assert(sizeof(PlanetPush) == 96, "push constant layout");
+	static_assert(sizeof(PlanetPush) == 112, "push constant layout");
 	std::memcpy(pp.sun_dir, sun_dir, 16);
 	std::memcpy(pp.sun_color, sun_color, 16);
 	std::memcpy(pp.sky_color, sky_color, 16);
@@ -1687,6 +1693,9 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	pp.seed = uint32_t(planet->get_seed());
 	pp.water = chart ? planet_water_ : 0u;
 	pp.chart[3] = 1.0f;
+	pp.dark[0] = keep_voxels && sky_seen_ ? 1.0f : 0.0f;
+	pp.dark[1] = sky_floor_;
+	pp.dark[2] = eye_open_;
 	if (chart) {
 		std::memcpy(pp.chart, chart, 16);
 	}
@@ -1702,6 +1711,7 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, planet_map_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, water_tiles_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 7, water_cols_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_sky_soft_));
 	const RID set0 = UniformSetCacheRD::get_cache(planet_shader_, 0, u);
 	rd_->capture_timestamp("VoxelPlanet begin");
 	const int64_t cl = rd_->compute_list_begin();
@@ -1822,7 +1832,8 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	}
 	RingsPush head;
 	std::memcpy(&head, push.ptr(), sizeof(RingsPush));
-	head.flags = lamp_lit_ ? WATER_LAMP : 0u;  // the march's own mean nothing here
+	const auto byte = [](float v) { return uint32_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+	head.flags = (lamp_lit_ ? WATER_LAMP : 0u) | (sky_seen_ ? WATER_SKY : 0u) | (byte(sky_floor_) << 8) | (byte(eye_open_) << 16);  // the march's own mean nothing here
 	std::memcpy(push.ptrw(), &head, sizeof(RingsPush));
 	const RID shader = chart ? planet_water_shader_ : water_shader_;
 	TypedArray<Ref<RDUniform>> u;
@@ -1835,6 +1846,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, water_cols_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 7, water_far_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_lamp_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 9, img_sky_soft_));
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const int64_t cl = rd_->compute_list_begin();
 	rd_->compute_list_bind_compute_pipeline(cl, chart ? planet_water_pipeline_ : water_pipeline_);
@@ -2016,6 +2028,7 @@ void VoxelRenderer::run_ambient(RenderSceneDataRD *sd, const PackedByteArray &ri
 	ap.size[1] = size.y;
 	ap.flags = (add_sun ? AMBIENT_ADD_SUN : 0u) | (chart ? 0u : AMBIENT_FOGGED) | (view ? AMBIENT_VIEW : 0u) | (sky ? AMBIENT_SKY : 0u);
 	ap.sky[0] = sky_floor_;
+	ap.sky[1] = eye_open_;
 	ap.objects = objects;
 	if (chart) {
 		std::memcpy(ap.chart, chart, sizeof(ap.chart));

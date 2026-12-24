@@ -90,7 +90,7 @@ As first proposed:
 
 ## Decided with the user (2026-12-23)
 
-- A sealed cave keeps 15% of its ambient light. **Pitch black (0%) waits for a light to carry**, a task of its own.
+- A sealed cave keeps 15% of its ambient light. **Pitch black (0%) waited for a light to carry**; both came on 2026-12-24 ([Lamp.md](Lamp.md)).
 - "Corners and sky" is the default **where the graphics card can run ray-traced lighting; elsewhere Corners, and no sun shadows** (the user, 2026-12-24; `Settings.rays`).
 - The ambient colours stay (2026-12-24): they are the drawn sky's own.
 

@@ -98,6 +98,10 @@ public:
 	// of its ambient light. sky_rays: the most rays in a face's average.
 	void set_sky_floor(float v) { sky_floor_ = v; }
 	float get_sky_floor() const { return sky_floor_; }
+	// How much sky there is where the camera is, 0..1 (the caller finds out: scripts/light/eye_light.gd): in a cave the haze
+	// and the water are dark too (shaders/sky_here.glslinc).
+	void set_eye_open(float v) { eye_open_ = v; }
+	float get_eye_open() const { return eye_open_; }
 	void set_sky_rays(int v) { sky_rays_ = v; }
 	int get_sky_rays() const { return sky_rays_; }
 	void set_ambient_shade(int v) { ambient_shade_ = v; }
@@ -170,6 +174,7 @@ private:
 	std::atomic<float> corner_dark_{ 0.5f };
 	std::atomic<float> sky_floor_{ 0.15f };
 	std::atomic<int> sky_rays_{ 48 };
+	std::atomic<float> eye_open_{ 1.0f };
 	std::atomic<float> ambient_share_{ -1.0f };
 	std::atomic<float> lod_distance_{ 40.0f };
 	Vector3 sun_dir_ = Vector3(0.4f, 0.8f, 0.3f);
@@ -233,6 +238,7 @@ private:
 		Vector3 offset;
 		float strength = 0.0f, reach = 0.0f;
 	};
+	bool sky_seen_ = false;  // this frame: img_sky_soft_ holds the sky seen
 	bool lamp_lit_ = false;  // this frame: img_lamp_ holds its light
 	void run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const Lamp &lamp, bool add, bool add_sun, const float *chart);
 	// The ambient pass, before the sun pass: takes the hidden part of the ambient light out of img_color_, and adds

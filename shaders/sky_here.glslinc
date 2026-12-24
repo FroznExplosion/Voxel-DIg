@@ -1,0 +1,13 @@
+// What a pass after the sky pass (voxel_sky.glsl) lets through of light that is not on a voxel's face: the haze before a
+// pixel, the sky in water. The includer has in_sky (rg16f, half the width and height: open sky, the face's number).
+// Light of the sky is there wherever a little sky is seen: all of it from OPEN_ALL of the half dome on, none at none.
+#define OPEN_ALL 0.25
+
+float open_here(ivec2 px) {
+	return clamp(imageLoad(in_sky, px >> 1).r / OPEN_ALL, 0.0, 1.0);
+}
+
+// The haze between the eye and a pixel: lit where either end sees the sky. `eye`: VoxelRenderer.eye_open; `least`: sky_floor.
+float air_light(float open, float eye, float least) {
+	return mix(least, 1.0, max(open, eye));
+}

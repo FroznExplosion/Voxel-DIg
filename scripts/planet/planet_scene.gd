@@ -58,7 +58,7 @@ const PENDING_SETTLED_FRAMES := 3
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
 ## The settings used here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"lamp", &"debug_view", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"cave_dark", &"lamp", &"debug_view", &"vsync", &"max_fps"]
 const MENU_KEYS := [
 	["Esc", "this menu (opening frees the mouse)"],
 	["Left click", "capture the mouse (look with it)"],
@@ -200,6 +200,9 @@ func _ready() -> void:
 	lantern = Lantern.new()
 	lantern.scene = self
 	camera.add_child(lantern)
+	var eye := EyeLight.new()
+	eye.scene = self
+	add_child(eye)
 	saver.give_player()
 	add_child(saver)  # after them: it leaves the tree before they do, and saves
 	_last_cam = camera.global_position  # no jump: the rings are around it already
@@ -244,6 +247,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			r.set_sun_shadows(int(value))
 		elif id == &"ambient_shade":
 			r.set_ambient_shade(int(value))
+		elif id == &"cave_dark":
+			r.set_sky_floor(Settings.CAVE_LIGHT[int(value)])
 		elif id == &"debug_view":
 			r.set_debug_view(int(value))
 

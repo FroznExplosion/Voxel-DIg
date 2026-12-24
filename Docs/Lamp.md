@@ -12,6 +12,16 @@ Asked for on 2026-12-24, so that caves can be pitch black (Handoff-Lighting.md l
   receive. No noise, nothing to average. No bounced light: 5% of it goes round corners (`FILL`), so that its shadows are not holes.
 - **Water:** foam, falls and deep water take the lamp's light from the ground behind them (`lamp_image`'s alpha).
 - **Setting `lamp`:** Off, Light, Light and shadows. The last is the default where the graphics card can run ray-traced lighting, else Light.
-- **Tests:** `--shadow --part=lamp-check | lamp-steady | lamp-time | lamp-shots` (`tools/shots/lamp_tests.gd`), both scenes.
+- **Tests:** `--shadow --part=lamp-check | lamp-steady | lamp-time | lamp-dark | lamp-shots` (`tools/shots/lamp_tests.gd`), both scenes.
+
+## Pitch black
+
+- **Setting `cave_dark`:** Dim, what sees no sky keeps 15% of its light (the user's choice of 2026-12-23), or Pitch black, 0%. It needs `ambient_shade` at Corners and
+  sky: where that is off by default (graphics built into the processor) caves are as light as open shade.
+- **What shone by itself in a cave** and no longer does (`sky_here.glslinc`): water (the sky and sun in it), the flat world's fog, the planet's haze, by the sky the
+  pixel's own ground sees: all of that light from a quarter of the half dome on, so open water is as it was. Haze is also lit when the camera sees the sky.
+- **The camera's own sky** is `EyeLight` (`scripts/light/eye_light.gd`): 32 fixed rays on the CPU, one a frame, 20 m long: a roof higher than that counts as sky. The
+  bucket in the hand, a Godot mesh, is lit by it and by the lantern.
+- **Test:** `--part=lamp-dark`.
 
 Not yet: glints of it on water; lamps that stand in the world, and glowing voxels (V13: many lights need lists of them, this pass is for one).

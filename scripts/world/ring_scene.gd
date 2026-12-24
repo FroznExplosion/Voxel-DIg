@@ -42,7 +42,7 @@ const GPU_SECTORS_LOADING := 2048
 @onready var sun: DirectionalLight3D = $Sun
 
 ## The settings _on_setting applies here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"ambient_shade", &"lamp", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"ambient_shade", &"cave_dark", &"lamp", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
 
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
@@ -105,6 +105,9 @@ func _ready() -> void:
 	lantern = Lantern.new()
 	lantern.scene = self
 	camera.add_child(lantern)
+	var eye := EyeLight.new()
+	eye.scene = self
+	add_child(eye)
 
 	overlay = DebugOverlay.new()
 	overlay.scene = self
@@ -263,6 +266,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			renderer.set_sun_shadows(int(value))
 		&"ambient_shade":
 			renderer.set_ambient_shade(int(value))
+		&"cave_dark":
+			renderer.set_sky_floor(Settings.CAVE_LIGHT[int(value)])
 		&"terrain_gen":
 			_switch_generation(_gen_is_gpu(value))
 		&"ring1_caves":

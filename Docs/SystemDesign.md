@@ -336,7 +336,7 @@ cheap setting, not only a preset. Ray-traced lighting is expected to be too expe
 machines: it is opt-in, off on Low and Medium by default, and the game must look right without it.
 **On where the computer can run it, off elsewhere (user decision, 2026-12-24):** until there are presets a dedicated
 graphics card gets sun shadows and Corners and sky, unless it proves too slow in play; graphics built into the processor
-get neither: no sun shadows, Corners (`Settings.rays`, `RayWatch`). That goes before the table's "Per-pixel rays, hard" on Low.
+get neither: no sun shadows, Corners (`Settings.rays`, `RayWatch`). The carried lantern's shadows likewise ([Lamp.md](Lamp.md)). That goes before the table's "Per-pixel rays, hard" on Low.
 
 ---
 

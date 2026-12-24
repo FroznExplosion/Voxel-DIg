@@ -9,6 +9,8 @@ extends RefCounted
 ##     walking is from the one it settles to.
 ##   --part=lamp-time: GPU ms of the lamp pass by itself (both its dispatches), light alone and with shadows, and of the other passes
 ##     beside it; 0 while it is out.
+##   --part=lamp-dark: a hollow deep in the ground with a pond in it and the bucket in the hand, pitch black: nothing in the picture
+##     shines, water and haze included; it does by lamplight. Outside hardly anything gets darker (gaps between voxels). What finding the sky at the camera takes.
 ##   --part=lamp-shots: the cave, a pit, an overhang and open ground, without and with it: shots/lamp_<world>_<view>_<look>.png.
 
 const FILL := 0.05  ## voxel_lamp.glsl
@@ -42,6 +44,8 @@ func run(part: String) -> void:
 			await _steady()
 		"lamp-time":
 			await _time()
+		"lamp-dark":
+			await _dark()
 		"lamp-shots":
 			await _shots()
 	await _lamp(0)
@@ -252,6 +256,7 @@ func _key() -> void:
 
 
 func _steady() -> void:
+	_floor(0.0)  # pitch black: the lamp's light alone
 	for v in ["cave", "overhang"]:
 		var eye: Vector3 = _views[v][0]
 		var to: Vector3 = _views[v][1]
@@ -284,6 +289,7 @@ func _steady() -> void:
 			walks.append(sum)
 		p._check("%s: a still picture stays still by lamplight" % v, moves[1] < 0.5, "it moves %.2f of 255 a frame, %.2f without the lamp" % [moves[1], moves[0]])
 		p._check("%s: walking with it leaves no trail" % v, walks[1] < maxf(1.5, 1.5 * walks[0]), "on faces %.2f of 255 from the picture it settles to, %.2f without" % [walks[1], walks[0]])
+	_floor(0.15)
 	await _lamp(0)
 
 
@@ -309,6 +315,80 @@ func _time() -> void:
 		print("[lamp] time %-12s lamp pass: out %.3f, light %.3f, with shadows %.3f (95%% under %.3f) | the others, out: %s, lit: %s" % [v, p._median(ms["lamp 0"]), p._median(ms["lamp 1"]), p._median(ms["lamp 2"]), most[most.size() * 19 / 20], rest.call(0), rest.call(2)])
 
 
+func _floor(v: float) -> void:
+	_a._each(func(r: VoxelRenderer) -> void: r.set_sky_floor(v))
+
+
+## [the brightest channel of any pixel, the mean], 0..255.
+func _bright(img: Image) -> Array:
+	var d := img.get_data()
+	var most := 0
+	var sum := 0
+	for b in d:
+		most = maxi(most, b)
+		sum += b
+	return [most, sum / float(d.size())]
+
+
+func _dark() -> void:
+	var tag := "flat" if _flat else "planet"
+	var start: Vector3 = _views["ground"][0]
+	var up: Vector3 = Vector3.UP if _flat else start.normalized()
+	var c := start - up * 14.0
+	_a._dig(c, 2.5)
+	var side := up.cross(Vector3.RIGHT).normalized()
+	p.scene.camera.look_from(c + side * 1.7 + up * 0.3, c - side * 1.2 - up * 1.9)
+	await p._settle()
+	var water: VoxelWater = p.scene.water
+	var poured := 0
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 5000:
+		if poured < 5 and water.pour_units(c - up * 1.0, water.get_bucket_units()) > 0:
+			poured += 1
+		await p._frames(1)
+	var bucket: BucketView = (p.scene.edit_tool if _flat else p.scene.tool).bucket_view
+	bucket.force_visible = true
+	bucket.fill = 0.8
+	var got := {}
+	for look: Array in [["dim", 0, 0.15], ["black", 0, 0.0], ["lamp", 2, 0.0]]:
+		await _lamp(look[1])
+		p.scene.lantern.force_visible = true
+		_floor(look[2])
+		await p._frames(250)
+		var img: Image = p._image()
+		img.save_png("res://shots/dark_%s_%s.png" % [tag, look[0]])
+		got[look[0]] = _bright(img)
+	await _lamp(0)
+	bucket.force_visible = false
+	p._check("a hollow deep in the ground is pitch black, its pond and the bucket too", poured == 5 and got["black"][0] <= 3 and got["dim"][0] > 30 and got["lamp"][1] > 25.0,
+			"brightest of 255 / mean: dim %d / %.1f, pitch black %d / %.2f, by lamplight %d / %.1f; %d m^3 of water" % (got["dim"] + got["black"] + got["lamp"] + [poured]))
+	for v in ["ground", "sea"]:
+		if v == "sea":
+			if not _flat or not p.scene.go_to_sea():
+				continue
+		else:
+			p.scene.camera.look_from(_views[v][0], _views[v][1])
+		await p._settle()
+		var pics := []
+		for least in [0.15, 0.15, 0.0]:  # (the first two: what moves by itself)
+			_floor(least)
+			await p._frames(200)
+			pics.append(p._image().get_data())
+			if pics.size() > 1:
+				p._image().save_png("res://shots/dark_%s_%s_%s.png" % [tag, v, "dim" if least > 0.0 else "black"])
+		var still: float = _a._far_apart(pics[0], pics[1])
+		var apart: float = _a._far_apart(pics[1], pics[2])
+		p._check("%s: out in the open it hardly changes" % v, apart < still + 3.0, "%.2f of 255 apart on average, %.2f with nothing changed" % [apart, still])
+	var eye: EyeLight = p.scene.get_children().filter(func(n: Node) -> bool: return n is EyeLight)[0]
+	var ms := []
+	for i in 200:
+		await p._frames(1)
+		ms.append(eye.ms)
+	ms.sort()
+	p._check("the sky at the camera costs next to nothing", ms[100] < 0.05, "%.4f ms a frame, %.4f at most" % [ms[100], ms[199]])
+	_floor(0.15)
+
+
 func _shots() -> void:
 	for v: String in _views:
 		p.scene.camera.look_from(_views[v][0], _views[v][1])
@@ -316,8 +396,8 @@ func _shots() -> void:
 		for look: Array in [["dim", 0, 0.15], ["dim_lamp", 2, 0.15], ["black", 0, 0.0], ["black_lamp", 2, 0.0], ["black_light", 1, 0.0]]:
 			await _lamp(look[1])
 			p.scene.lantern.force_visible = true
-			_a._each(func(r: VoxelRenderer) -> void: r.set_sky_floor(look[2]))
+			_floor(look[2])
 			await p._frames(150)
 			p._image().save_png("res://shots/lamp_%s_%s_%s.png" % ["flat" if _flat else "planet", v, look[0]])
-	_a._each(func(r: VoxelRenderer) -> void: r.set_sky_floor(0.15))
+	_floor(0.15)
 	p.scene.lantern.force_visible = false
