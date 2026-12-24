@@ -14,7 +14,7 @@ extends Node
 ## `--gen-sectors` / `--gen-bricks`: the GPU sector pass for the run, one workgroup per sector (the
 ## default) or per brick (VoxelRenderer.gen_bricks; A/B).
 ## `--no-shadows`, `--soft-shadows`: the sun_shadows setting Off or Soft for the run (A/B).
-## `--no-ambient`, `--sky`: the ambient_shade setting Off, or Corners and sky, for the run (A/B).
+## `--no-ambient`, `--corners`: the ambient_shade setting Off, or Corners alone, for the run (A/B).
 ## `--mountains`: start over the highest ground found within 40 km and fly 60 s (3 km) instead.
 
 const SPEED := 50.0
@@ -57,8 +57,8 @@ func _run() -> void:
 		Settings.set_value(&"sun_shadows", 2)
 	if "--no-ambient" in OS.get_cmdline_user_args():
 		Settings.set_value(&"ambient_shade", 0)
-	elif "--sky" in OS.get_cmdline_user_args():
-		Settings.set_value(&"ambient_shade", 2)
+	elif "--corners" in OS.get_cmdline_user_args():
+		Settings.set_value(&"ambient_shade", 1)
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)

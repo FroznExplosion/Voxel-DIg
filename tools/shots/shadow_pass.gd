@@ -887,6 +887,7 @@ func _find_places() -> void:
 ## The camera is ours, no vsync; the --part asked for.
 func _start() -> String:
 	scene.camera.scripted = true
+	Settings.set_value(&"ambient_shade", 1)  # the sky's rays are never still to the byte, as these checks need
 	_tonemap = scene.get_node(^"WorldEnvironment").environment.tonemap_mode
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
