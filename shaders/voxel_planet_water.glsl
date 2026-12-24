@@ -25,6 +25,8 @@ layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_veloc
 layout(set = 0, binding = 5, std430) restrict readonly buffer Tiles { uvec4 tiles[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Cols { uint cols[]; };
 layout(set = 0, binding = 7, std430) restrict readonly buffer Far { uint far[]; };
+layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_lamp;  // the carried lamp's light (voxel_lamp.glsl)
+#include "lamp.glslinc"
 
 // Far and distant water (gpu_layout.h; as voxel_water.glsl).
 #define FAR_EDGE 256
@@ -47,9 +49,11 @@ layout(push_constant, std430) uniform Params {
 	vec4 chart;          // the rings' chart: a rotation quaternion (core/planet.h)
 	ivec2 size;
 	uint frame;
-	uint flags;
+	uint flags;          // bit 0: FLAG_LAMP
 	ivec4 sea;           // x: sea level (level-0 voxels), z: ring count, w: flags (as voxel_water.glsl)
 } pc;
+
+#define FLAG_LAMP 1u  // the lamp is lit
 
 #include "planet_ray.glslinc"
 #include "planet_water.glslinc"
@@ -487,6 +491,8 @@ void main() {
 	vec3 sun_c = pc.sun_color.rgb * day;
 	vec3 sky_c = pc.sky_color.rgb * (0.15 + 0.85 * day);
 	float sun_up = max(dot(up, sun), 0.0);
+	// The lamp's light on the ground behind stands for its light on the water before it.
+	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? LAMP_TINT * imageLoad(in_lamp, px).a : vec3(0.0);
 	vec3 behind = t_terrain < 1e29 ? imageLoad(out_color, px).rgb : vec3(0.02, 0.08, 0.1) * day;
 	float over = (float(h.top - pc.cam.y) - pc.cam_frac.y) * PL_VOXEL_M;  // the surface over the camera (m)
 	float t_water = h.kind == 4u ? min(h.t_out, t_end) : t_end;
@@ -501,7 +507,7 @@ void main() {
 	float thick = clamp(t_water - h.t, 0.0, 1000.0);
 	vec3 absorb = exp(-thick * vec3(0.95, 0.32, 0.22));
 	float cam_depth = under ? max(over, 0.0) : 0.0;
-	vec3 light = sun_c * sun_up * 0.55 + sky_c * 0.75;
+	vec3 light = sun_c * sun_up * 0.55 + sky_c * 0.75 + lamp;
 	vec3 deep = vec3(0.022, 0.11, 0.13) * light * exp(-cam_depth * vec3(0.30, 0.07, 0.05)) + vec3(0.002, 0.006, 0.008) * day;
 	if (exits_top) {
 		vec3 wp = cam + rd * t_water;
@@ -520,7 +526,7 @@ void main() {
 		vec3 sky = mix(sky_c * 1.25 + vec3(0.12) * day, sky_c * 1.6, clamp(dot(refl, up), 0.0, 1.0));
 		float glint = pow(max(dot(refl, sun), 0.0), 400.0) * (top_face ? 5.0 : 1.0);
 		color = mix(refr, sky, fres) + sun_c * glint;
-		vec3 white = 0.85 * (sun_c * max(dot(N, sun), 0.0) * 0.8 + sky_c * 0.9 + vec3(0.04) * day);
+		vec3 white = 0.85 * (sun_c * max(dot(N, sun), 0.0) * 0.8 + sky_c * 0.9 + vec3(0.04) * day + lamp);
 		float froth = 0.0;
 		if (top_face && foam > 0.01) {
 			float fp = mix(pw_foam(wpos - off1), pw_foam(wpos - off0), w0);

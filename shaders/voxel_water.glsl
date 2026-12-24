@@ -55,6 +55,8 @@ layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_veloc
 layout(set = 0, binding = 5, std430) restrict readonly buffer Tiles { uvec4 tiles[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Cols { uint cols[]; };
 layout(set = 0, binding = 7, std430) restrict readonly buffer Far { uint far[]; };
+layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_lamp;  // the carried lamp's light (voxel_lamp.glsl)
+#include "lamp.glslinc"
 
 // Far water (gpu_layout.h, "Far water"; WaterPlan section 13).
 #define FAR_EDGE 256
@@ -80,10 +82,12 @@ layout(push_constant, std430) uniform Params {
 	vec4 ground_color;   // ambient from below; w = how far water is looked for (level-0 voxels)
 	ivec2 size;
 	uint frame;
-	uint flags;
+	uint flags;          // bit 0: FLAG_LAMP
 	ivec4 sea;           // x: sea level (level-0 voxels), y: terrain seed, z: ring count, w: flags (bit 0
 	                     // simulated water in the slots, bit 1 the sea, bit 2 the camera in the sea)
 } pc;
+
+#define FLAG_LAMP 1u  // the lamp is lit
 
 #define DEBUG_SHADED 0
 #define DEBUG_NORMALS 2
@@ -751,7 +755,9 @@ void main() {
 	if ((pc.sea.w & 16) != 0 && !sea_under && !(hit && t_hit <= 0.0)) {
 		spray = splash_spray(o, rd, hit ? t_hit : t_terrain, pc.sun_dir.w, vs, t_spray);
 	}
-	vec3 spray_white = 0.9 * (pc.sun_color.rgb * max(normalize(pc.sun_dir.xyz).y, 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04));
+	// The lamp's light on the ground behind stands for its light on the water before it.
+	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? LAMP_TINT * imageLoad(in_lamp, px).a : vec3(0.0);
+	vec3 spray_white = 0.9 * (pc.sun_color.rgb * max(normalize(pc.sun_dir.xyz).y, 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04) + lamp);
 	if (!hit && !sea_under) {
 		if (spray > 0.004) {
 			imageStore(out_color, px, vec4(mix(imageLoad(out_color, px).rgb, spray_white, spray), 1.0));
@@ -872,7 +878,7 @@ void main() {
 	vec3 absorb = exp(-thick * vec3(0.95, 0.32, 0.22));
 	// The water's own light: what it scatters of the sun and the sky, dimmer the deeper the camera is.
 	float cam_depth = under ? max((top_y - o.y) * vs, 0.0) : 0.0;
-	vec3 light = pc.sun_color.rgb * sun_up * 0.55 + pc.sky_color.rgb * 0.75;
+	vec3 light = pc.sun_color.rgb * sun_up * 0.55 + pc.sky_color.rgb * 0.75 + lamp;
 	vec3 deep = vec3(0.022, 0.11, 0.13) * light * exp(-cam_depth * vec3(0.30, 0.07, 0.05)) + vec3(0.002, 0.006, 0.008);
 	if (exits_top) {
 		// The surface from below: the sky inside Snell's window (48.6 degrees from straight up), its
@@ -907,7 +913,7 @@ void main() {
 		float glint = pow(max(dot(refl, sun), 0.0), 400.0) * (face.y > 0.5 ? 5.0 : 1.0);
 		color = mix(refr, sky, fres) + pc.sun_color.rgb * glint;
 		// Foam and air: white, lit by the sun and the sky like a rough surface.
-		vec3 white = 0.85 * (pc.sun_color.rgb * max(dot(N, sun), 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04));
+		vec3 white = 0.85 * (pc.sun_color.rgb * max(dot(N, sun), 0.0) * 0.8 + pc.sky_color.rgb * 0.9 + vec3(0.04) + lamp);
 		float froth = 0.0;
 		if (face.y > 0.5 && foam > 0.01) {
 			float fp = mix(foam_pattern(wpos.xz - off1), foam_pattern(wpos.xz - off0), w0);

@@ -108,7 +108,7 @@ func text() -> String:
 				["on", "off", "adaptive"][int(Settings.get_value(&"vsync"))], Settings.DEFS.filter(func(d): return d["id"] == &"max_fps")[0]["options"][int(Settings.get_value(&"max_fps"))],
 				RenderingServer.viewport_get_measured_render_time_cpu(vp) + RenderingServer.get_frame_setup_time_cpu(),
 				RenderingServer.viewport_get_measured_render_time_gpu(vp)],
-		"primary march %.2f ms   sun shadows %.2f ms   sky rays %.2f ms   ambient shade %.2f ms   composite %.2f ms   callback cpu %.3f ms" % [r.march_gpu_ms, r.shadow_gpu_ms, r.sky_gpu_ms, r.ambient_gpu_ms, r.composite_gpu_ms, r.callback_cpu_ms],
+		"primary march %.2f ms   sun shadows %.2f ms   sky rays %.2f ms   ambient shade %.2f ms   lamp %.2f ms   composite %.2f ms   callback cpu %.3f ms" % [r.march_gpu_ms, r.shadow_gpu_ms, r.sky_gpu_ms, r.ambient_gpu_ms, r.lamp_gpu_ms, r.composite_gpu_ms, r.callback_cpu_ms],
 		"steps per ray: avg %.1f  max %d  (cap %d)   hits %.0f%%" % [r.steps_avg, r.steps_max, Settings.get_value(&"step_cap"),
 				100.0 * r.hits / max(1, r.rays)],
 		"voxel memory: GPU data %.0f MB (pools %.0f MB)   CPU %.0f MB   %.0f B/surface leaf" % [

@@ -2,6 +2,12 @@
 // (voxel_shadow.glsl) and the sky pass (voxel_sky.glsl). The includer has scene, pc.cam, pc.cam_frac, pc.objects (and
 // pc.chart, PLANET), the rings and objects buffers, SLOTS_PER_RING, HEIGHTS_PER_RING, object_grid.glslinc with
 // WALK_SUN, and RAY_CAP, the most steps.
+// RAY_END (the lamp pass, voxel_lamp.glsl): metres along the ray to where it stops, a light among the voxels.
+#ifdef RAY_END
+#define PIECE_END (RAY_END / pc.cam_frac.w)
+#else
+#define PIECE_END 1e30
+#endif
 
 #ifdef PLANET
 #define TOP_MARGIN_M 8.0  // as voxel_planet_march.glsl
@@ -61,7 +67,7 @@ bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
 		ivec3 cell;
 		int axis, steps;
 		uint value;
-		if (object_walk(g, o, d, out_n * 0.5 + d * start_slack(length(rel)), 1e30, t, cell, axis, value, steps)) {
+		if (object_walk(g, o, d, out_n * 0.5 + d * start_slack(length(rel)), PIECE_END, t, cell, axis, value, steps)) {
 			return true;
 		}
 	}
@@ -122,7 +128,11 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 	if (disc < 0.0 || (c_top > 0.0 && ray.od > 0.0)) {
 		return false;
 	}
+#ifdef RAY_END
+	const float t_end = min(-ray.od + sqrt(disc), RAY_END);
+#else
 	const float t_end = -ray.od + sqrt(disc);
+#endif
 	return ray_hit(march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece));
 }
 #else

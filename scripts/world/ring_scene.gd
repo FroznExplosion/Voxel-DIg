@@ -42,7 +42,7 @@ const GPU_SECTORS_LOADING := 2048
 @onready var sun: DirectionalLight3D = $Sun
 
 ## The settings _on_setting applies here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"ambient_shade", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"ambient_shade", &"lamp", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
 
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
@@ -53,6 +53,7 @@ var water: VoxelWater
 const WATER_UPLOAD_CAP := 256 << 10
 var player: PlayerController
 var edit_tool: EditTool
+var lantern: Lantern
 var overlay: DebugOverlay
 var options: OptionsMenu
 var loading := true
@@ -101,6 +102,9 @@ func _ready() -> void:
 	edit_tool.name = "EditTool"
 	edit_tool.scene = self
 	add_child(edit_tool)
+	lantern = Lantern.new()
+	lantern.scene = self
+	camera.add_child(lantern)
 
 	overlay = DebugOverlay.new()
 	overlay.scene = self
@@ -357,7 +361,7 @@ func hud_text() -> String:
 	var t := "x %.1f   y %.1f   z %.1f   heading %.0f   ground %.1f m" % [p.x, p.y, p.z, heading, world.terrain_height(p.x, p.z)]
 	if not is_nan(sea):
 		t += "   sea level %.0f m" % sea
-	t += "   [T go to the sea   F1 stats]"
+	t += "   [L lantern   T go to the sea   F1 stats]"
 	if Time.get_ticks_msec() < _hud_note_until:
 		t = _hud_note + "\n" + t
 	return t
