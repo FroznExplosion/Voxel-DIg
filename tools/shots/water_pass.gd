@@ -371,8 +371,9 @@ func _run() -> void:
 	_check("far water costs under 0.5 ms", gpu_far2.y < 0.5, "%.3f ms" % gpu_far2.y)
 	# Section 19: from ~700 m, past the far table (410 m): its tiles' distant spans. A close crop of
 	# the middle is saved too (the pond is a few pixels across). Without haze: from there it takes some of
-	# the difference.
+	# the difference. And without the sky's shade: the dry hollow is darker by it, nearer to the water's colour.
 	Settings.set_value(&"fog", 0)
+	Settings.set_value(&"ambient_shade", 1)
 	scene.camera.look_from(t + Vector3(-420.0, 330.0, -420.0), t)
 	t_far = Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t_far < 4000:
@@ -390,6 +391,7 @@ func _run() -> void:
 		await _frame()
 	var dry3 := _centre(_shot("pond_700m_dry"))
 	Settings.set_value(&"fog", 2)
+	Settings.set_value(&"ambient_shade", Settings.default_of(&"ambient_shade"))
 	scene.renderer.set_water(water)
 	for i in 5:
 		await _frame()

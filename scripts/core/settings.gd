@@ -30,7 +30,7 @@ const DEFS := [
 		"doc": "The voxel renderer's output: shaded, step-count heat map, normals, linear depth, albedo. Shadow (with sun shadows on): white in the sun, red in a shadow, blue facing away from the sun. Ambient (with ambient shade on): how much of the ambient light is left, white all of it."},
 	{"id": &"sun_shadows", "default": 1, "options": ["Off", "Hard", "Soft"],
 		"doc": "The ground, what is built on it and loose pieces cast sun shadows, as far as the voxels reach: from each sunlit pixel a ray is walked through the voxels towards the sun (Docs/Handoff-SunShadows.md). Soft: edges blur with the distance from what casts them, as the real sun's do; it needs the FSR2 upscaler, without it the shadows are hard."},
-	{"id": &"ambient_shade", "default": 1, "options": ["Off", "Corners", "Corners and sky"],
+	{"id": &"ambient_shade", "default": 2, "options": ["Off", "Corners", "Corners and sky"],
 		"doc": "Where voxels keep the light of the sky from each other (Docs/Handoff-Lighting.md). Corners: a little shade where voxels meet, near you. Corners and sky: caves, overhangs, rooms and pits also get darker the less open sky they see, by a ray from every fourth pixel each frame or two."},
 	{"id": &"terrain_gen", "default": 1, "options": ["CPU", "GPU"],
 		"doc": "Who generates LOD rings 1+ (ring 0, which physics reads, is always generated on the CPU): CPU workers with uploads, or compute passes on the GPU within a per-frame budget (Docs/GpuGenPlan.md). Switching rebuilds the rings (about a second)."},

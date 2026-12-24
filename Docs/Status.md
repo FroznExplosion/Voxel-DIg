@@ -5,8 +5,8 @@ discovered.
 
 ## 2026-12-23: Ambient light, step 3: caves, overhangs and pits get dark (`ambient_shade`: Corners and sky)
 
-Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds, loose pieces too. **A choice in the options; the default stays Corners until the
-user has settled how dark a cave gets.** For now what sees no sky keeps 15% of its ambient light (`VoxelRenderer.sky_floor`).
+Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds, loose pieces too. **The default, and what sees no sky
+keeps 15% of its ambient light (`VoxelRenderer.sky_floor`): the user's choices (2026-12-23).** Pitch black waits for a light to carry.
 
 - **How:** `voxel_sky.glsl`, before the ambient pass, at half the width and height. A ray from one pixel of each 2 x 2 into the half dome over its
   face, through the rings and loose pieces to its end (`light_ray.glslinc`, the sun pass's own rays, shared). Averaged over up to 48 rays, here
@@ -25,10 +25,12 @@ user has settled how dark a cave gets.** For now what sees no sky keeps 15% of i
   - `ambient-walk`: on voxels' faces the picture walking is within 0.3-1.3 of 255 of the one standing (0.1-1.1 without). Standing still, it moves by
     0.09-0.37 a frame; **steep 0.64-0.67, over the 0.5 agreed on, as it is without any of this (0.52-0.54).**
   - `ambient-hole`: a dug hole's first frame has 24-33% of the old picture (13-26 without), 4-9% after five frames.
-- GPU time, uncapped, RTX 3070 Ti: **sky and ambient pass together 0.18-0.38 ms flat (agreed on: 0.4), 0.35-0.53 on the planet (0.7)**. Over `--fly --sky`
+- GPU time, uncapped, RTX 3070 Ti: **sky and ambient pass together 0.18-0.38 ms flat (agreed on: 0.4), 0.35-0.53 on the planet (0.7)**. Over `--fly`
   0.19 and 0.04 ms; the whole GPU frame 1.66-1.72 ms (1.44 with Corners), no frame over 17.5 ms.
 - On the planet a whole run is now and then slower at some places (corner: sun 1.07 for 0.84, sky 0.70 for 0.44 ms), with the sun shader
   from before this too. Not looked into.
+- With it as the default: `--fall` 7, `--water` 24 (its pond from 700 m is looked at with Corners: the dry hollow is darker with sky shade, nearer to
+  the water's colour), `--flood` 8, planet fall 5 and water 8. The `--shadow` checks run with Corners: rays are never still to the byte.
 - Found on the way: 16-bit floats round down at each step of a long average and sank it by 0.023 in some hundred frames; it has 32 bits. A counter in
   the shared ray took the planet's sun pass 40% longer; only the sky pass has it (`RAY_LOST`).
 
