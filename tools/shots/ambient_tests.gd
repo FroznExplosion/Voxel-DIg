@@ -350,7 +350,7 @@ func _steady(dig := true) -> void:
 		var eye: Vector3 = p._places[place][0]
 		var to: Vector3 = p._places[place][1]
 		var up: Vector3 = p._up if "_up" in p else Vector3.UP
-		var side := (to - eye).cross(up).normalized()
+		var side := _free_way(eye, to, up)
 		var moves := []
 		var details := []
 		var walks := []
@@ -369,7 +369,7 @@ func _steady(dig := true) -> void:
 				a = b
 			moves.append(sum)
 			details.append(_detail(a))
-			# 1.5 cm a frame sideways (walking, at 100 frames a second): where it is after 60 against what it settles to.
+			# 1.5 cm a frame, sideways where there is room (walking, at 100 frames a second): where it is after 60 against what it settles to.
 			sum = 0.0
 			for turn in 3:
 				for i in 60:
@@ -392,6 +392,25 @@ func _steady(dig := true) -> void:
 		_shade(0)
 	p.scene.world.islands_enabled = true
 	VoxelWater.hold_clock(-1.0)
+
+
+## A way to walk 3 m from `eye` without going into the ground (in the cave sideways is through its wall, and from inside
+## the rock one sees other caves): right, left, back or ahead, the first with room, else the one with the most.
+func _free_way(eye: Vector3, to: Vector3, up: Vector3) -> Vector3:
+	var right := (to - eye).cross(up).normalized()
+	var ahead := up.cross(right)
+	var best := right
+	var most := 0.0
+	for way: Vector3 in [right, -right, -ahead, ahead]:
+		var room := 0.0
+		while room < 3.0 and p.scene.world.raycast(eye, way, room + 0.25).is_empty():
+			room += 0.25
+		if room > most:
+			most = room
+			best = way
+	if most < 3.0:
+		print("[ambient] only %.2f m of room to walk 2.7 m" % most)
+	return best
 
 
 func _pixels_apart(a: PackedByteArray, b: PackedByteArray, by: int) -> int:
@@ -695,9 +714,14 @@ func _dome(n: Vector3, count: int) -> Array[Vector3]:
 	return out
 
 
+## VoxelRenderer.sky_floor as the setting has it.
+func cave_light() -> float:
+	return Settings.CAVE_LIGHT[int(Settings.get_value(&"cave_dark"))]
+
+
 func _sky_view(on: bool, corner_dark := 0.0) -> void:
 	_shade(2 if on else 0, corner_dark if on else 0.5)
-	_each(func(r: VoxelRenderer) -> void: r.set_sky_floor(0.0 if on else 0.15); r.set_debug_view(8 if on else 0))
+	_each(func(r: VoxelRenderer) -> void: r.set_sky_floor(0.0 if on else cave_light()); r.set_debug_view(8 if on else 0))
 
 
 func _share_at(img: Image, px: Vector2i) -> float:

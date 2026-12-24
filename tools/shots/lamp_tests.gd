@@ -289,7 +289,7 @@ func _steady() -> void:
 			walks.append(sum)
 		p._check("%s: a still picture stays still by lamplight" % v, moves[1] < 0.5, "it moves %.2f of 255 a frame, %.2f without the lamp" % [moves[1], moves[0]])
 		p._check("%s: walking with it leaves no trail" % v, walks[1] < maxf(1.5, 1.5 * walks[0]), "on faces %.2f of 255 from the picture it settles to, %.2f without" % [walks[1], walks[0]])
-	_floor(0.15)
+	_floor(_a.cave_light())
 	await _lamp(0)
 
 
@@ -331,6 +331,7 @@ func _bright(img: Image) -> Array:
 
 
 func _dark() -> void:
+	p._check("caves are pitch black unless somebody chose otherwise", p.scene.renderer.get_sky_floor() == 0.0, "%.2f of the sky's light is left where no sky is seen" % p.scene.renderer.get_sky_floor())
 	var tag := "flat" if _flat else "planet"
 	var start: Vector3 = _views["ground"][0]
 	var up: Vector3 = Vector3.UP if _flat else start.normalized()
@@ -379,6 +380,7 @@ func _dark() -> void:
 		var still: float = _a._far_apart(pics[0], pics[1])
 		var apart: float = _a._far_apart(pics[1], pics[2])
 		p._check("%s: out in the open it hardly changes" % v, apart < still + 3.0, "%.2f of 255 apart on average, %.2f with nothing changed" % [apart, still])
+	await _specks()
 	var eye: EyeLight = p.scene.get_children().filter(func(n: Node) -> bool: return n is EyeLight)[0]
 	var ms := []
 	for i in 200:
@@ -386,7 +388,34 @@ func _dark() -> void:
 		ms.append(eye.ms)
 	ms.sort()
 	p._check("the sky at the camera costs next to nothing", ms[100] < 0.05, "%.4f ms a frame, %.4f at most" % [ms[100], ms[199]])
-	_floor(0.15)
+	_floor(_a.cave_light())
+
+
+## The open sea has no dark specks where a notch in the ground under it sees no sky: its pixels (blue without the sky's rays)
+## that the rays make much darker. (In clear shallows the notches themselves show, rightly: some 150 in the flat world.)
+func _specks() -> void:
+	if _flat:
+		if not p.scene.go_to_sea():
+			return
+	else:
+		p.scene.camera.look_from(p._places["corner"][0], p._places["corner"][1])
+	VoxelWater.hold_clock(100.0)
+	await p._settle()
+	var pics := []
+	for mode in [1, 2]:
+		_a._shade(mode)
+		_floor(0.0)
+		await p._frames(200)
+		pics.append(p._image().get_data())
+	p._image().save_png("res://shots/dark_%s_specks.png" % ("flat" if _flat else "planet"))
+	var sea := 0
+	var dark := 0
+	for i in range(0, pics[0].size(), 3):
+		if pics[0][i + 2] > 60 and pics[0][i + 2] > pics[0][i] * 1.6:
+			sea += 1
+			dark += 1 if pics[0][i + 2] - pics[1][i + 2] > 15 else 0
+	VoxelWater.hold_clock(-1.0)
+	p._check("no dark specks on the open sea", sea > 50000 and dark < 400, "%d of the sea's %d pixels more than 15 of 255 darker with the sky's rays" % [dark, sea])
 
 
 func _shots() -> void:
@@ -399,5 +428,5 @@ func _shots() -> void:
 			_floor(look[2])
 			await p._frames(150)
 			p._image().save_png("res://shots/lamp_%s_%s_%s.png" % ["flat" if _flat else "planet", v, look[0]])
-	_floor(0.15)
+	_floor(_a.cave_light())
 	p.scene.lantern.force_visible = false

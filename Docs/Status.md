@@ -13,10 +13,14 @@ shadows in it. Setting `lamp`: Off, Light, Light and shadows (the default where 
 - **GPU time of the pass by itself (ms):** light alone 0.03-0.04; with shadows 0.24-0.45 flat, 0.49-0.69 on the planet; out 0.000. The other passes take what they did.
   On this PC's Radeon (graphics in the processor), flat: light alone 0.6-0.7, with shadows 7.4-10.0, so Light is the default there.
 - `lamp-steady`: standing 0.09-0.23 of 255 a frame, walking 0.45-0.54 on faces from the settled picture (0.33-0.51 without it).
-- **Pitch-black caves: setting `cave_dark`, Dim (15%, as before, the default) or Pitch black.** Water, fog, haze and the bucket in the hand shone by themselves
+- **Pitch-black caves: setting `cave_dark`, Pitch black (the default, the user's choice of 2026-12-24) or Dim (15%, as before).** Water, fog, haze and the bucket in the hand shone by themselves
   in a cave; they go dark with it now, in Dim too. `lamp-dark`: a hollow deep in the ground with a pond in it, the bucket in view: the brightest pixel is 0 of 255 in
   both worlds (Dim: 87), 254 by lamplight. Open ground differs by 2.5-2.9 of 255 on average (0.7 by itself), in the gaps between voxels. Finding the sky at the
   camera takes 0.01-0.02 ms of a frame on the CPU.
+- **The open sea had black grain from that** (each pixel went by its own bit of the sea's floor, and a notch there sees no sky): 44,582 of the sea's 80,689 pixels in the
+  flat world, 4,881 of 908,894 on the planet. Now by the most open ground around: 143 (notches seen through clear shallows) and 2. `lamp-dark` counts them.
+- `ambient-walk` walked through the cave's wall (2.7 m sideways) and measured other caves seen from inside the rock; it goes where there is room now: 0.53 of 255
+  at pitch black, 0.22 without the sky's rays.
 - Out, nothing changes: `ambient-same` 12 and 12 to the byte. `--fly` GPU frame 1.66 ms, none over 17.5; `--water` 24, `--flood` 8, `options_probe` 16; with the dark caves in: `ambient-sky`
   and `ambient-room` in both worlds, planet water 8, fall 5.
 
@@ -56,7 +60,7 @@ shadows in it. Setting `lamp`: Off, Light, Light and shadows (the default where 
 ## 2026-12-23: Ambient light, step 3: caves, overhangs and pits get dark (`ambient_shade`: Corners and sky)
 
 Plan: [Handoff-Lighting.md](Handoff-Lighting.md). Both worlds, loose pieces too. **The default, and what sees no sky
-keeps 15% of its ambient light (`VoxelRenderer.sky_floor`): the user's choices (2026-12-23).** Pitch black waits for a light to carry.
+keeps 15% of its ambient light (`VoxelRenderer.sky_floor`): the user's choices (2026-12-23).** Since 2026-12-24 it keeps none: `cave_dark`, above.
 
 - **How:** `voxel_sky.glsl`, before the ambient pass, at half the width and height. A ray from one pixel of each 2 x 2 into the half dome over its
   face, through the rings and loose pieces to its end (`light_ray.glslinc`, the sun pass's own rays, shared). Averaged over up to 48 rays, here
