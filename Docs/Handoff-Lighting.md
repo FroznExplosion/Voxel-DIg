@@ -90,12 +90,12 @@ As first proposed:
 
 ## Decided with the user (2026-12-23)
 
-- A sealed cave keeps 15% of its ambient light. **Pitch black (0%) waited for a light to carry**; both came on 2026-12-24 ([Lamp.md](Lamp.md)).
+- A sealed cave kept 15% of its ambient light until there was a light to carry. **Since 2026-12-24 there is one, and pitch black (0%) is the default** ([Lamp.md](Lamp.md)).
 - "Corners and sky" is the default **where the graphics card can run ray-traced lighting; elsewhere Corners, and no sun shadows** (the user, 2026-12-24; `Settings.rays`).
 - The ambient colours stay (2026-12-24): they are the drawn sky's own.
 
 As asked before:
 
-- **How dark a sealed cave gets.** Pitch black needs a light to carry, and there is none yet.
+- **How dark a sealed cave gets.** Settled: pitch black.
 - Which setting is the default.
 - Whether the ambient colours should change once corners and caves are darker.
