@@ -3,6 +3,12 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-30: Water runs into holes and fills them; tints that move with it
+
+[WaterPlan.md](WaterPlan.md) section 24. Water heads for the nearest drop and leaves no film behind; springs and the sea give real water, so what they run
+into fills. On the planet every voxel of water has a tint that moves with the flow, and all its sides are seen. `water_hole_probe` 7, `water_probe` 120,
+`water_ring_probe` 18, `--flood` 8, planet parts water 8, spring 3, fall 5, bodies 6. Fails: `--water` 3 (a pond with a spring at a grazing angle, 0.55 ms of 0.5).
+
 ## 2026-12-30: Walking before ring 0 is there; rings catch up in one move
 
 [PlanetPlan.md](PlanetPlan.md) section 22. The planet's walker stands on the true 5 cm ground wherever it is, ring 0 or not. A ring left

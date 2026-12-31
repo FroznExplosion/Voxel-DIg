@@ -205,8 +205,12 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 			int ax = ax_in, sd = side_in;
 			shell(ray, pw_bottom(s), pw_top(s), a, b, ax, sd);
 			if ((s >> 30u) == 2u && pw_top(s) == pc.sea.x) {
-				t_sea = a < b ? min(t_sea, a) : t_sea;  // a sea column is the planet pass's
-				continue;
+				// A sea column is the planet pass's, but for a side it has where the sea ends (core/water motion).
+				uint edge = ax == 1 ? 0u : 1u << uint((ax == 0 ? 0 : 2) + (sd > 0 ? 1 : 0));
+				if (!(a < b && a > 0.0 && (cols[slot + uint(n * n * 2) + uint(l.y * n + l.x)] & edge) != 0u)) {
+					t_sea = a < b ? min(t_sea, a) : t_sea;
+					continue;
+				}
 			}
 			if (a < b && a < best) {
 				best = a;
@@ -464,30 +468,34 @@ void main() {
 	}
 	float speed = length(vel);
 	vec3 flow = normalize(g_U - up * dot(g_U, up)) * vel.x + normalize(g_V - up * dot(g_V, up)) * vel.y;
-	const float PERIOD = 1.2;
-	float ph0 = fract(time / PERIOD);
-	float ph1 = fract(time / PERIOD + 0.5);
-	float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
-	vec3 off0 = flow * ph0 * PERIOD;
-	vec3 off1 = flow * ph1 * PERIOD + vec3(0.37, 0.71, 0.53);
+	// The voxel seen, by its middle: all of it is one tint and one ripple.
+	vec3 vmid = wpos;
+	float near = 1.0 - smoothstep(30.0, 70.0, h.t);  // past this a voxel is under a pixel
+	if (!under && near > 0.0) {
+		vec3 g = grid_rel(ray, h.t);
+		g[h.axis] += float(h.side) * 0.02;
+		vec3 dg = floor(g) + 0.5 - g;
+		dg[h.axis] += float(h.side) * 0.02;
+		vec3 ut = normalize(g_U - up * dot(g_U, up)), vt = normalize(g_V - up * dot(g_V, up));
+		vmid += (ut * dg.x + up * dg.y + vt * dg.z) * PL_VOXEL_M;
+	}
+	// What falls runs down the sheet; the side of running water runs down a little too.
+	vec3 run = h.kind == 4u ? up * -3.2 : (h.axis == 1 ? flow : flow - up * min(speed, 1.5));
+	float runs = h.kind == 4u ? 3.2 : speed;
 
 	vec3 N = face;
 	float sheet_air = 0.0;
 	if (top_face) {
 		float fade = 1.0 / (1.0 + h.t / 40.0);
-		vec3 sl = mix(pw_ripple(wpos - off1, time), pw_ripple(wpos - off0, time), w0) * (1.0 + min(speed, 4.0) * 0.35) * fade;
+		vec3 sl = pw_ripple(vmid, time) * (0.7 + min(speed, 4.0) * 0.2) * fade;
 		if ((pc.sea.w & 16) != 0) {
 			pw_splash_rings(rel, time, g_N, g_U, g_V, cam, sl, foam);
 		}
 		N = normalize(up + sl - up * dot(sl, up));
 	} else if (h.kind == 4u && h.axis != 1) {
-		vec3 tang = cross(up, face);
-		float across = dot(wpos, tang);
-		float down = length(wpos) - PL_RADIUS_M + time * 3.5;
-		float st = 0.6 * pw_noise(vec3(across * 14.0, down * 1.2, 0.5)) + 0.4 * pw_noise(vec3(across * 31.0, down * 2.7 + 5.0, 0.5));
-		N = normalize(face + tang * (st - 0.5) * 0.8);
-		sheet_air = clamp(smoothstep(0.45, 0.8, st) * 0.85 + fall_h * 0.04 - 0.05, 0.0, 0.9);
+		sheet_air = clamp(fall_h * 0.05, 0.05, 0.4);  // whiter the further it fell
 	}
+	float tint = under ? 0.5 : mix(0.5, pw_tint(vmid, run, time), near);
 
 	vec3 sun = normalize(pc.sun_dir.xyz);
 	// The sky and the sun as they come here: in a cave the water is as dark as the ground behind it.
@@ -528,18 +536,26 @@ void main() {
 	vec3 refr = behind * absorb + deep * (1.0 - absorb);
 	vec3 color = refr;
 	if (!under) {
+		// Its body: a colour of its own however thin it is, so its tops and all its sides are seen, over the
+		// ground that shows through. Running water has light voxels moving with it.
+		float moving = clamp(runs * 0.6, 0.0, 1.0);
+		vec3 body = mix(vec3(0.020, 0.115, 0.190), vec3(0.075, 0.300, 0.390), tint);
+		body = mix(body, vec3(0.42, 0.66, 0.72), step(0.7, tint) * moving * (0.35 + 0.35 * tint));
+		vec3 lit = sun_c * (0.30 + 0.60 * max(dot(face, sun), 0.0)) + sky_c * (top_face ? 0.85 : 0.65) + vec3(0.02) * day + lamp;
+		float solid = (top_face ? 0.38 : 0.58) + 0.12 * moving + (h.kind == 4u ? 0.08 : 0.0);
+		color = mix(refr, body * lit, solid);
 		float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, -rd), 0.0), 5.0);
 		vec3 refl = reflect(rd, N);
 		vec3 sky = mix(sky_c * 1.25 + vec3(0.12) * day, sky_c * 1.6, clamp(dot(refl, up), 0.0, 1.0));
-		float glint = pow(max(dot(refl, sun), 0.0), 400.0) * (top_face ? 5.0 : 1.0);
-		color = mix(refr, sky, fres) + sun_c * glint;
+		float glint = pow(max(dot(refl, sun), 0.0), 400.0) * (top_face ? 1.2 : 0.5);
+		color = mix(color, sky, top_face ? fres * 0.6 : min(fres, 0.3) * 0.5) + sun_c * glint;
 		vec3 white = 0.85 * (sun_c * max(dot(N, sun), 0.0) * 0.8 + sky_c * 0.9 + vec3(0.04) * day + lamp);
 		float froth = 0.0;
 		if (top_face && foam > 0.01) {
-			float fp = mix(pw_foam(wpos - off1), pw_foam(wpos - off0), w0);
+			float fp = mix(pw_foam(vmid), tint, 0.5);
 			froth = clamp((fp - (1.0 - foam)) * 3.0, 0.0, 1.0) * min(foam * 4.0, 1.0);
 		}
-		color = mix(color, white, max(froth * 0.9, sheet_air * 0.85));
+		color = mix(color, white, max(froth * 0.8, sheet_air * step(0.45, tint)));
 	}
 	if (int(pc.sky_color.w) == 2) {
 		color = N * 0.5 + 0.5;

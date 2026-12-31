@@ -1268,6 +1268,7 @@ Dictionary VoxelWater::get_stats() const {
 	d["carried_last"] = int64_t(s.carried_last);
 	d["changed_last"] = int64_t(s.changed_last);
 	d["ground_waits_last"] = int64_t(s.ground_waits_last);
+	d["units_sprung"] = int64_t(s.units_sprung);
 	d["drop_searches_last"] = int64_t(s.drop_searches_last);
 	d["units_scooped"] = s.units_scooped;
 	d["splashes_sim"] = int64_t(s.splashes);

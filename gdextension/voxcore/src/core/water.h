@@ -23,9 +23,13 @@
 //     film too, once); a calm body whose top is not level is levelled as one body (flood fill, count,
 //     refill from the lowest floor). flow_substeps 0 is the old rule without momentum: sideways to a
 //     neighbour 2 or more voxels lower, diff / (N + 1) a tick.
-//   - FED (SOURCE, FLOWING): Minecraft's rules. A flowing column takes the strongest fed neighbour
-//     that can pour into it: the same strength going down, one less on the level; its depth follows
-//     its strength. Cut off from its source it dries back one step a tick. Not conserved.
+//     Water knows the way down (section 24): on the level it looks for the nearest drop within reach
+//     (drop_dirs, a search kept for a while). A film with a drop in reach moves there whole, a column a
+//     tick, and leaves nothing behind; deeper water does not spread over dry ground away from the drop
+//     until it stands some voxels deep.
+//   - SOURCE (a spring; the sea): a fixed top that never runs out. It gives finite water to lower
+//     neighbours up to its top, so what it runs into fills up. (FLOWING, Minecraft's stream, is only
+//     found in old saves: it is taken away when woken, and the source gives finite water instead.)
 // Finite water running into fed water is absorbed (WaterPlan step 3).
 //
 // The generated sea (WaterPlan 3.2, step 4; core/terrain_gen.h SEA_LEVEL): water as a function, stored
@@ -220,8 +224,14 @@ struct WaterConfig {
 	int column_vox = 4;            // 2, 4, 8 or 16 voxels (10, 20, 40, 80 cm)
 	int budget_columns = 100000;   // columns processed a tick at most (0: no limit): a valley flood at 20 cm
 	int fall_vox = 0;              // voxels a falling span drops a tick (0: one column width)
-	int reach_cm = 200;            // fed water's reach on the level
-	int fed_max_depth = 4;         // voxels: depth of flowing water at full strength
+	int reach_cm = 320;            // how far water on the level feels a drop (drop_dirs)
+	// Section 24: the way down.
+	int drop_visits = 20000;       // columns the searches for drops look at in a tick, at most
+	int drop_keep_ticks = 60;      // a search's answer is used this long
+	int drop_pull = 3;             // voxels deeper water must be to spread over dry ground away from the drop
+	int spring_units = 6;          // units a spring gives a tick (12 litres at 20 cm: 7 m^3 a minute)
+	int sea_units = 8;             // ... the sea, over each open side of a column under its level
+	int64_t spring_cap = 500000;   // no more is given while this much finite water is held (1000 m^3 at 20 cm)
 	int dry_ticks_min = 150;       // a film dries after 15-45 s at 10 Hz
 	int dry_ticks_max = 450;
 	int level_max_columns = 200000;  // a body bigger than this is not levelled as one
@@ -246,6 +256,7 @@ struct WaterConfig {
 struct WaterStats {
 	int64_t units_added = 0;       // finite units put in
 	int64_t units_finite = 0;      // finite units held now (kept as they change)
+	int64_t units_sprung = 0;      // finite units springs and the sea gave
 	int64_t units_dried = 0;       // films that dried
 	int64_t units_displaced = 0;   // finite water ground was filled into
 	int64_t units_absorbed = 0;    // finite water fed water took over (a source placed on it, a spill into a stream)
@@ -257,7 +268,7 @@ struct WaterStats {
 	uint32_t carried_last = 0;     // columns over the budget, carried to the next tick
 	uint32_t changed_last = 0;     // columns whose water changed in the last tick
 	uint32_t ground_waits_last = 0;  // wet columns whose ground was not available (kept active)
-	uint32_t drop_searches_last = 0;  // flow_dirs searches run in the last tick (fed water on the level)
+	uint32_t drop_searches_last = 0;  // drop_dirs searches run in the last tick
 	uint32_t sea_filled_last = 0;  // columns made (or made again) sea in the last tick
 	int64_t sea_filled = 0;        // ... in all
 	uint64_t sea_cut_checks = 0;   // dug sea columns' searches for the open sea (section 22)
@@ -427,6 +438,10 @@ private:
 		uint8_t frac = 0;                     // the span's volume past its depth, in 1/256 of a unit
 		uint8_t pad[3] = { 0, 0, 0 };
 	};
+	struct Drop { int32_t floor = 0; uint32_t tick = 0; uint8_t dirs = 0; };  // drop_dirs' last answer (tick 0: none)
+	// Water the pipes did not bring that came into a column lately (films, a source's): over which edges, which
+	// of them down a fall and from how high, and until when it is drawn moving.
+	struct Fell { uint32_t tick = 0; int32_t top = INT32_MIN; uint8_t mask = 0, falls = 0; };
 	struct Tile {
 		int32_t tx, tz;
 		std::vector<WaterSpan> spans;   // n*n*WATER_SPANS, empty until water comes
@@ -434,6 +449,8 @@ private:
 		std::vector<uint32_t> changed;  // per column: the tick it last changed
 		std::vector<uint32_t> visit;    // per column: levelling fill stamp
 		std::vector<uint8_t> edist;     // per column: columns to the spill's dry edge (relax_edge)
+		std::vector<Fell> fell;         // per column (empty until a film came down)
+		std::vector<Drop> drop;         // per column (empty until asked)
 		std::vector<uint8_t> sea;       // per column: generated sea (empty until first asked)
 		std::vector<Ground> ground;     // a few sector layers
 		int32_t mask_sy = INT32_MIN;    // the layer masks() found last (its buffer survives the vector growing)
@@ -469,8 +486,9 @@ private:
 	};
 	// Phase 1 decisions.
 	struct Fall { Col c; int32_t from, to; };
-	struct Move { Col a, b; int32_t a_bottom, b_floor, b_ceil; int units; bool thin; };
-	struct Fed { Col c; int32_t floor, ceil; uint8_t strength; };  // strength 0: clear FLOWING at floor
+	struct Move { Col a, b; int32_t a_bottom, b_floor, b_ceil; int units; bool thin; bool film = false; };
+	struct Old { Col c; int32_t floor; };  // a stream from an old save, to take away
+	struct Give { Col a, b; int32_t floor, ceil, top; int units; };  // a source's water into b, up to `top`
 	struct Displace { Col c; int32_t bottom, new_bottom; };
 
 	WaterConfig cfg_;
@@ -499,7 +517,8 @@ private:
 	bool sea_near_ = false;        // set by decide() when a neighbour is the sea (a dry column waits for its ground)
 	std::vector<Fall> falls_;
 	std::vector<Move> moves_;
-	std::vector<Fed> feds_;
+	std::vector<Old> olds_;
+	std::vector<Give> gives_;
 	std::vector<Displace> displaces_;
 	std::vector<Col> seas_;  // columns joining the sea (ground open at the level beside it)
 	std::vector<Col> sea_bfs_;  // sea_cut_check's search
@@ -518,6 +537,8 @@ private:
 		int32_t floor;        // the run (water from floor up, under ceil)
 		uint8_t sink;         // fed water (a stream, a spring, the sea): a fixed top that takes water in
 		uint8_t wait;         // a neighbour was not known (ground) or over the cap: look again next tick
+		uint8_t dry;          // no water when the tick began
+		uint8_t dirs;         // the ways to its nearest drop (drop_dirs), where it has dry ground beside it
 		int32_t nb[4];        // the neighbour's node, FN_WALL or FN_UNRES
 		float out[4];         // outflow a substep toward each neighbour
 		// Cold: the tick's set-up and write-back.
@@ -558,9 +579,8 @@ private:
 	void flow_release(const Col &c, const WaterSpan *s);  // a span goes: its fraction to the pool
 	bool flow_moving(const Col &c) const;
 	void normalize(const Col &c);
-	// Fed water on the level (Minecraft): the directions toward the nearest drop within reach, per
-	// (column, floor), worked out once a tick (flow_dirs).
-	std::unordered_map<uint64_t, uint8_t> dirs_;
+	// drop_dirs' search.
+	int drop_left_ = 0;  // columns the searches may still look at this tick
 	struct Probe { Col c; uint8_t first; };
 	std::vector<Probe> bfs_a_, bfs_b_;
 	std::vector<uint16_t> bfs_dist_;
@@ -598,8 +618,15 @@ private:
 	// The highest blocked voxel in [lo, hi); INT32_MIN when none.
 	int32_t highest_blocked(const Col &c, int32_t lo, int32_t hi);
 
-	// Bit d set: fed water at floor f in c flows to nbr(c, d) on the level (the drop directions, or all).
-	uint8_t flow_dirs(const Col &c, int32_t f);
+	// Bit d set: from floor f in c the nearest drop within reach is that way. 0: none, or not known yet.
+	uint8_t drop_dirs(const Col &c, int32_t f);
+	void note_came(const Col &from, const Col &to, int32_t top);
+	std::vector<Col> falling_;  // columns whose Fell is still drawn
+	static constexpr uint32_t FELL_TICKS = 5;
+	// Is water still falling in the run over `floor`, under `ceil`? Nothing is put under it (the pipes take such a run for a wall).
+	bool falling_in(const Col &c, int32_t floor, int32_t ceil) const;
+	void film_down(const Col &c, const WaterSpan &a);
+	void source_gives(const Col &c, const WaterSpan &a);
 	// The sea (set_sea): is this column generated sea (cached per tile)? Make its run at the level a sea
 	// source (true when it changed; never wakes anything). Does it hold a sea span?
 	bool gen_sea(const Col &c);
@@ -624,7 +651,6 @@ private:
 	WaterSpan *add_span(const Col &c, const WaterSpan &s);  // nullptr when the column is full
 	void remove_span(const Col &c, WaterSpan *s);
 	uint32_t hash_col(int32_t cx, int32_t cz) const;
-	int fed_depth(int strength) const;
 
 	// Does the column's water at `top` border dry ground it could spill onto?
 	bool is_edge(const Col &c, int32_t top);
