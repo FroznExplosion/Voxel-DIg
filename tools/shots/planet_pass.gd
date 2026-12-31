@@ -242,7 +242,8 @@ func _cross() -> void:
 		await get_tree().process_frame
 	var switches := scene.recentres
 	var rebuilds := scene.recentre_rebuilds
-	var gap := 0
+	var gap := 0  # frames a ring is not drawn around the camera (a full ring left behind it is no use)
+	var partial := 0  # frames a ring is not full: catching up by several layers
 	var frames := 0
 	var worst_ms := 0.0
 	var slow := 0
@@ -270,13 +271,14 @@ func _cross() -> void:
 		var q := (p + fwd * speed * dt).normalized()
 		var at := q * (maxf(scene.planet.surface_radius(q), scene.planet.get_radius()) + 3.0)
 		cam.look_from(at, at + fwd * 20.0 - q * 2.0)
-		if int(scene.world.get_frame_stats().get("rings_ready", 0)) < scene.RINGS:
-			gap += 1
+		var rs: Dictionary = scene.world.get_frame_stats()
+		gap += 1 if int(rs.rings_near) < scene.RINGS else 0
+		partial += 1 if int(rs.rings_ready) < scene.RINGS else 0
 	await _shot_here("crossed")
-	check("flying 900 m into the next area, its rings built out of sight, no frame lacking rings",
+	check("flying 900 m into the next area, its rings built out of sight, no frame lacking rings around the camera",
 			scene.recentres >= switches + 1 and scene.recentre_rebuilds == rebuilds and gap == 0,
-			"%d re-centre(s), %d rebuilt not ready; %d of %d frames with incomplete rings; worst frame %.1f ms, %d over 25 ms" % [
-				scene.recentres - switches, scene.recentre_rebuilds - rebuilds, gap, frames, worst_ms, slow])
+			"%d re-centre(s), %d rebuilt not ready; %d of %d frames lacking, %d catching up; worst frame %.1f ms, %d over 25 ms" % [
+				scene.recentres - switches, scene.recentre_rebuilds - rebuilds, gap, frames, partial, worst_ms, slow])
 
 
 ## Walking into the next area (over the gentlest of T's cube edges, which are area boundaries; the sea

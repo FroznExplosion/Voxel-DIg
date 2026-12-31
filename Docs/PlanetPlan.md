@@ -536,3 +536,34 @@ then felled still stood there from afar.
 **Limits.** The map looks at one column every ~3 m, so most small pieces fall between. A piece still falling is not on it.
 
 **Left:** nothing planned here.
+
+## 22. Walking where ring 0 is not yet; rings that catch up (2026-12-30)
+
+The walker held still wherever ring 0 did not hold the ground: after a fast flight, for seconds.
+
+- **The true ground everywhere.** `VoxelRings::walk_box` asks ring 0, then the simulation region, then works the sector
+  out from the generator and the log on a worker (`walk_far_`, a `FarSectors`). All three hold the same 5 cm voxels, so
+  it is not the coarse ring's ground: the walker may stand a little in or over what is drawn until ring 0 is there. It
+  waits only for a sector none of them has (a frame or so), and while new rings' edits are still being gathered.
+- **Catching up.** A ring moved one 3.2 m layer a round of the workers, however far behind. Now it moves as many layers
+  as it is behind, in one round, keeping what still overlaps; with nothing left to keep it is built anew around the
+  camera. Never while a build is under way: a flight faster than the builds would throw each one away.
+- `rings_ready` counted full windows, also of a ring far behind the camera. New: `rings_near` (drawn 3 sectors past the
+  camera's, every way), which the flight check uses now, and `rings_built` (whole once), which an area switch waits for.
+- **Checked.** `walk_ground_probe` 7 (new): 240 steps with ring 0 away and with it, over a dug hole: the same places to the
+  last bit. `gpu_ring_probe` 60: a 250 m cut, no voxel off the generator. The planet pass, all parts but the three below.
+- **Measured** (the PC was busy with other programs in all of it, so compare within a row only):
+
+| | before | now |
+|---|---|---|
+| 60 m/s, ring 0 under the camera (both probes at once) | 7% of frames, 1.8 s after stopping | 92%, 0 s |
+| the same, one probe alone | 90% | 97-100% |
+| 100 m/s (both at once) | 7%, 4.9 s after | 14%, 0.55 s after |
+| the flight pass, frames lacking a ring near the camera, of ~850 | 359, 626 | 5 to 140 (8 runs) |
+| the same pass, frames over 25 ms | 82, 91, 81 | 57, 93, 102 |
+
+**Limits.** Ring 0 costs about 5 of the CPU's cores at 60 m/s; at 100 it is more than the workers can make. The flight
+check (`--part=cross` 1) asks for no lacking frame and FAILS: 12 and 14 on a nearly quiet PC (the old check passed: its full ring was far behind). Failing on main before this too:
+`--part=keep` 1 and 3 (1.2% and 5% of the picture differs on coming back), `--part=caves` 5 (the dry pit's colour).
+
+**Left:** ring 7 (6.4 m voxels, 3.3 km each way) is wider than the planet and coarser than the far map (~3 m): try 7 or 6 rings.

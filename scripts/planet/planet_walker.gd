@@ -5,7 +5,8 @@ extends Node
 ## 0.6 m wide and 1.8 m tall moved through ring 0's voxels in the rings' grid (VoxelRings.move_box),
 ## where "down" is simply -y: each frame's move is worked out in metres in the world, turned into grid
 ## units through the face's grid (so its cells' 3.6..5.4 cm widths are accounted for), and the box is
-## stopped by solid voxels and climbs ledges up to STEP. The camera (PlanetCamera, look only) sits at
+## stopped by solid voxels and climbs ledges up to STEP. Where ring 0 is not built yet the same voxels are
+## worked out by themselves, so it walks on the true ground while coarser rings are still drawn there. The camera (PlanetCamera, look only) sits at
 ## eye height. WASD: walk, Shift: run, Space: jump. In water it wades, floats and swims (Space: up, C:
 ## down), carried by the current and the waves.
 
@@ -28,12 +29,13 @@ var scene: PlanetScene
 var feet := Vector3.ZERO  ## the bottom centre of the body (world metres)
 var velocity := Vector3.ZERO  ## world m/s
 var grounded := false
-var waiting := false  ## ring 0 does not hold the ground here yet: the body waits
+var waiting := false  ## the ground here is not known yet (a few frames after a jump): the body waits
 var active := false
 var swims := true  ## off: water is not there for it (a pass walks the sea floor)
 var in_water := 0.0  ## the share of the body under water
 ## Frames counted (for passes): waiting for the ground, stopped sideways, climbed a ledge.
 var frames_waiting := 0
+var frames_far := 0  ## walked on ground ring 0 does not hold yet
 var frames_blocked := 0
 var frames_stepped := 0
 var frames_inside := 0  ## in a loose piece with no way out
@@ -109,13 +111,14 @@ func _physics_process(delta: float) -> void:
 	var half := Vector3(HALF_WIDTH / m_a, HEIGHT * 0.5 / vs, HALF_WIDTH / m_b)
 	var r: Dictionary = scene.physics.walk_box(g0, half, g1 - g0, STEP / vs, delta)  # the ground and the loose pieces
 	if r.is_empty() or bool(r.unknown):
-		# The ground here is not built yet (ring 0 rebuilt, or just arrived): hold still.
+		# The ground here is not known yet (just arrived; worked out on a worker): hold still.
 		waiting = true
 		frames_waiting += 1
 		velocity = Vector3.ZERO
 		_put_camera()
 		return
 	waiting = false
+	frames_far += 1 if r.far else 0
 	frames_inside += 1 if r.has("inside") else 0
 	var c := world.grid_to_world(r.position)
 	var new_up := c.normalized()

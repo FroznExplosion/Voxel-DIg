@@ -11,6 +11,9 @@ const LIMIT_MS := 13.0
 const EVERY := 0.1
 ## Looks it is judged on (their median): 8 s of play. A stall, a view into the ground or a window dragged is not enough.
 const LOOKS := 80
+const HALF_LOOKS := 40
+## The autoload's script: its static functions are called on the script, not the autoload node.
+const TEST_WINDOW := preload("res://scripts/core/test_window.gd")
 const PASSES := ["march", "objects", "sky", "ambient", "shadow", "lamp", "water", "planet", "composite"]
 
 var scene: Node  ## the RingScene or PlanetScene
@@ -19,7 +22,7 @@ var _ms: Array[float] = []
 
 
 func _ready() -> void:
-	if DisplayServer.get_name() == "headless" or TestWindow.is_test_window():
+	if DisplayServer.get_name() == "headless" or TEST_WINDOW.is_test_window():
 		set_process(false)
 
 
@@ -51,5 +54,5 @@ func look(ms: float) -> bool:
 		return false
 	var a := _ms.duplicate()
 	a.sort()
-	_ms = _ms.slice(LOOKS / 2)
-	return a[a.size() / 2] > LIMIT_MS
+	_ms = _ms.slice(HALF_LOOKS)
+	return a[HALF_LOOKS] > LIMIT_MS
