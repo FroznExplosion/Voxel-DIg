@@ -567,3 +567,28 @@ check (`--part=cross` 1) asks for no lacking frame and FAILS: 12 and 14 on a nea
 `--part=keep` 1 and 3 (1.2% and 5% of the picture differs on coming back), `--part=caves` 5 (the dry pit's colour).
 
 **Left:** ring 7 (6.4 m voxels, 3.3 km each way) is wider than the planet and coarser than the far map (~3 m): try 7 or 6 rings.
+
+## 23. Six rings, smooth far ground, no gaps in flight (2026-12-30)
+
+- **6 rings, not 8.** Voxels to ~820 m, then the height map. Its hills shade each other now (`sun_over_hills`) and it is lit as the voxels are, so
+  the change-over is not seen. From 1.5 km up only the map is drawn.
+- **Smooth light on far voxels** (`voxel_planet_march.glsl`, `VoxelRenderer.far_smooth`): from 30 m away, wholly from 140 m, ground is lit by the
+  map's slope instead of each voxel's face. The shapes stay voxels; the grain of dark lines goes. Not in caves, under overhangs or on dug walls (where the
+  voxel is not at the map's height). Its sun rays start over the voxel's top.
+- **Rings rest in one place.** A ring moved only when the camera was two sectors off its centre, so where it rested depended on the way there, and far
+  hills came back in other detail. A camera that stands still has its rings centred: `--part=keep` 1 and 3, failing since before section 22 with 1.2% and 5.6%, are at 0.000%.
+- **Rings lead the camera** by up to 3 sectors in flight. `is_settled` asks for them centred.
+- **The next area** is built by workers of the lowest priority, and swapped in once its rings are around the camera, not just whole once.
+- **Ring 0 costs the workers 2.7 times less**, voxel for voxel the same (8.4 M samples over six rings, old library and new): the noises' corners hashed once a
+  brick, the ground's colour once a column, and bricks a cave only might have crossed settled by the cave noise's own samples: 72% of the
+  bricks filled voxel by voxel were plain rock.
+
+| | before | now |
+|---|---|---|
+| ring 0 built around a place, worker time (`gen_cost_probe`, new, mean of 3) | 3702 ms | 1379 ms |
+| flight at 60 m/s, frames lacking the ground near the camera (PC with room) | 1-2% | 0 of 3581, 4993 and 4837 |
+| march, 2 m / 150 m / 1.5 km up | 1.40 / 0.65 / 0.40 ms | 1.22 / 0.64 / 0.02 ms |
+| planet pass, the same | 0.05 / 0.04 / 0.03 ms | 0.06 / 0.11 / 0.20 ms |
+
+**Limits.** With other programs taking 90% of the CPU the flight still had gaps (701 of 3202 frames). Hills past 820 m throw no shadow onto the voxels. The height
+map's texels are 3 m: digs under ~2 m vanish past 820 m. Still failing, as before: `--part=caves` 5 (the dry pit's colour).

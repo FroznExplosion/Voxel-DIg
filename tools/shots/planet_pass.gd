@@ -245,6 +245,8 @@ func _cross() -> void:
 	var switches := scene.recentres
 	var rebuilds := scene.recentre_rebuilds
 	var gap := 0  # frames a ring is not drawn around the camera (a full ring left behind it is no use)
+	var lack := {}  # ... of them, by ring
+	var lack_at := []
 	var partial := 0  # frames a ring is not full: catching up by several layers
 	var frames := 0
 	var worst_ms := 0.0
@@ -275,7 +277,13 @@ func _cross() -> void:
 		cam.look_from(at, at + fwd * 20.0 - q * 2.0)
 		var rs: Dictionary = scene.world.get_frame_stats()
 		gap += 1 if int(rs.rings_near) < scene.RINGS else 0
+		for ring in scene.RINGS:
+			if not (int(rs.near_mask) >> ring) & 1:
+				lack[ring] = lack.get(ring, 0) + 1
+				if lack_at.size() < 24:
+					lack_at.append("%d@%.0f" % [ring, travelled])
 		partial += 1 if int(rs.rings_ready) < scene.RINGS else 0
+	print("[planet]    frames lacking, by ring: %s; ring@metres %s" % [lack, lack_at])
 	await _shot_here("crossed")
 	check("flying 900 m into the next area, its rings built out of sight, no frame lacking rings around the camera",
 			scene.recentres >= switches + 1 and scene.recentre_rebuilds == rebuilds and gap == 0,
@@ -420,6 +428,7 @@ func _kept() -> void:
 		var d := (land * 2000.0 + east * (50.0 + 12.0 * k) + land.cross(east) * (14.0 * (k % 3 - 1))).normalized()
 		scene.edit_sphere(d * scene.planet.surface_radius(d), 7.0, k % 2, dirt)
 	var before: PackedFloat32Array = await _picture(eye, at)
+	await _shot_here("kept_0")
 	var again: PackedFloat32Array = await _picture(eye, at)
 	var still := _blocks_apart(before, again)
 	var seen := _blocks_apart(before, bare)
@@ -439,6 +448,7 @@ func _kept() -> void:
 		var away := scene.area
 		var back: PackedFloat32Array = await _picture(eye, at)
 		var off := _blocks_apart(before, back)
+		await _shot_here("kept_%d" % (2 if compacted else 1))
 		check("left%s and come back to, the edits are drawn as before" % (" with the log compacted" if compacted else ""),
 				away != area0 and scene.area == area0 and (done > 0) == compacted and seen > 0.02 and off <= seen / 20.0 and still <= seen / 20.0,
 				"%.3f%% of the picture differs (%.3f%% without leaving, %.1f%% without the edits); %s" % [off * 100.0, still * 100.0, seen * 100.0, scene.world.get_start_stats()])

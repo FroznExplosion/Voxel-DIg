@@ -97,13 +97,22 @@ void WorkerTeam::run(size_t n, size_t chunk, const std::function<void(size_t, si
 	fn_ = nullptr;
 }
 
-JobPool::JobPool(int threads, bool lowest) {
+JobPool::JobPool(int threads, bool lowest) :
+		lowest_(lowest) {
 	threads = std::max(1, threads);
 	for (int i = 0; i < threads; ++i) {
-		threads_.emplace_back([this, lowest]() {
+		threads_.emplace_back([this]() {
+			int is_low = -1;
+			auto priority = [&]() {
+				const int low = lowest_ ? 1 : 0;
+				if (low != is_low) {
+					is_low = low;
 #ifdef _WIN32
-			SetThreadPriority(GetCurrentThread(), lowest ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
+					SetThreadPriority(GetCurrentThread(), low ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
 #endif
+				}
+			};
+			priority();
 			for (;;) {
 				std::function<void()> job;
 				{
@@ -122,6 +131,7 @@ JobPool::JobPool(int threads, bool lowest) {
 					queued_--;
 					running_++;
 				}
+				priority();
 				job();
 				running_--;
 			}
@@ -245,7 +255,33 @@ IVec3s RingSet::camera_sector(const Ring &r) const {
 	return c;
 }
 
+IVec3s RingSet::aim_sector(const Ring &r) const {
+	const double size = double(int64_t(SECTOR_VOX) << r.level);
+	IVec3s c;
+	for (int a = 0; a < 3; ++a) {
+		c[a] = int32_t(std::floor(cam_[a] / size + std::clamp(cam_vel_[a] * LEAD_S / size, -LEAD_SECTORS, LEAD_SECTORS)));
+	}
+	return c;
+}
+
 void RingSet::set_camera(double x, double y, double z) {
+	const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	const double dt = cam_ns_ != 0 ? double(now - cam_ns_) * 1e-9 : 0.0;
+	const double to[3] = { x, y, z };
+	double moved = 0.0;
+	for (int a = 0; a < 3; ++a) {
+		moved = std::max(moved, std::abs(to[a] - cam_[a]));
+	}
+	still_ = moved < 0.02 ? still_ + 1 : 0;
+	for (int a = 0; a < 3; ++a) {
+		// A jump is no speed.
+		const double v = dt > 1e-6 && moved < 64.0 * double(SECTOR_VOX) ? (to[a] - cam_[a]) / dt : 0.0;
+		cam_vel_[a] += (v - cam_vel_[a]) * std::min(1.0, dt / 0.15);
+		if (still_ >= STILL_CALLS || cam_ns_ == 0) {
+			cam_vel_[a] = 0.0;
+		}
+	}
+	cam_ns_ = now;
 	cam_[0] = x;
 	cam_[1] = y;
 	cam_[2] = z;
@@ -423,7 +459,7 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 }
 
 void RingSet::try_move(Ring &r) {
-	const IVec3s cs = camera_sector(r);
+	const IVec3s cs = aim_sector(r);
 	// The axis it is furthest behind on.
 	int a = 0;
 	int32_t diff = 0;
@@ -434,12 +470,15 @@ void RingSet::try_move(Ring &r) {
 			diff = d;
 		}
 	}
-	if (std::abs(diff) < 2) {
-		return;  // hysteresis: more than one sector past centre
+	// Hysteresis: more than one sector past centre. Once the camera stands still, none: where a ring rests, and
+	// with it which ground is drawn how coarsely, then depends on the place alone, not on the way there.
+	const int32_t slack = still_ >= STILL_CALLS ? 0 : 1;
+	if (std::abs(diff) <= slack) {
+		return;
 	}
 	// Behind by several sectors (a fast flight): as many layers in one move, so it takes one round of the
 	// workers and not one a layer. The rest of the ring stays drawn meanwhile.
-	const int32_t n = std::min<int32_t>(std::abs(diff) - 1, RING_SECTORS - 1);
+	const int32_t n = std::min<int32_t>(std::abs(diff) - slack, RING_SECTORS - 1);
 	r.move_id++;
 	moves_++;
 	r.grow_pending = true;
@@ -819,6 +858,12 @@ RingSet::Stats RingSet::stats() const {
 		}
 		s.rings_built += r->built ? 1 : 0;
 		s.rings_near += around ? 1 : 0;
+		bool centred = true;
+		for (int a = 0; a < 3; ++a) {
+			centred = centred && std::abs(cs[a] - (r->storage_lo[a] + RING_SECTORS / 2)) <= 1;
+		}
+		s.rings_centred += centred ? 1 : 0;
+		s.near_mask |= around ? 1u << r->level : 0u;
 	}
 	return s;
 }

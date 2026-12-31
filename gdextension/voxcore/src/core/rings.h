@@ -47,8 +47,11 @@ public:
 	~JobPool();
 	void push(int priority, std::function<void()> job);
 	size_t pending() const;
+	// From each thread's next job on.
+	void set_lowest(bool lowest) { lowest_ = lowest; }
 
 private:
+	std::atomic<bool> lowest_{ false };
 	std::vector<std::thread> threads_;
 	mutable std::mutex mutex_;
 	std::condition_variable cv_;
@@ -113,6 +116,8 @@ public:
 	~RingSet();
 
 	int ring_count() const { return int(rings_.size()); }
+	// Being built out of sight (the next area's): the workers yield to those of the rings in play.
+	void set_background(bool on) { pool_->set_lowest(on); }
 	World &world(int r) { return *rings_[r]->world; }
 	const TerrainGen &generator() const { return gen_; }
 
@@ -149,6 +154,8 @@ public:
 		int rings_ready = 0;       // rings with a full render window (wherever the camera is)
 		int rings_built = 0;       // rings that have been whole at least once
 		int rings_near = 0;        // rings drawn at least NEAR_SECTORS past the camera's sector, every way
+		uint32_t near_mask = 0;  // bit r: ring r is one of them
+		int rings_centred = 0;     // within a sector of the camera's (in flight they are ahead of it: aim_sector)
 	};
 	Stats stats() const;
 	// The occupancy of absolute sector `sector` of ring r, when it is inside the ring's render window
@@ -324,6 +331,13 @@ private:
 	bool track_commits_ = false;
 	std::vector<IVec3s> committed_ring0_;
 	double cam_[3] = { 0, 0, 0 };
+	// Where the camera is going (level-0 voxels a second, smoothed), and for how many calls it has stood still.
+	double cam_vel_[3] = { 0, 0, 0 };
+	int64_t cam_ns_ = 0;
+	int still_ = 0;
+	static constexpr int STILL_CALLS = 4;
+	static constexpr double LEAD_S = 0.5;
+	static constexpr double LEAD_SECTORS = 3.0;
 	std::atomic<uint64_t> gen_ns_{ 0 };
 	uint64_t committed_ = 0, moves_ = 0, restarts_ = 0;
 
@@ -338,6 +352,8 @@ private:
 	void schedule_all(Ring &r);
 	void schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int32_t y_hi);
 	IVec3s camera_sector(const Ring &r) const;
+	// The sector a ring is moved to be centred on: the camera's, or up to LEAD_SECTORS ahead of it in flight.
+	IVec3s aim_sector(const Ring &r) const;
 	EditLog edits_;
 	IslandResult last_islands_;
 	struct PendingApply {

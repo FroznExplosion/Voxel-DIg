@@ -28,6 +28,9 @@ layout(set = 0, binding = 5, std430) restrict buffer Stats { uint stats[]; };
 // The sun's part, apart from out_color, while FLAG_SUN_SPLIT is set (voxel_shadow.glsl adds it).
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D out_sun;
 
+// The planet's height map (planet_map.glslinc): far ground is lit by it.
+layout(set = 0, binding = 8, std430) restrict readonly buffer Map { uint map[]; };
+
 #define VOXEL_SET 1
 #include "voxel_layout.glslinc"
 
@@ -47,9 +50,16 @@ layout(push_constant, std430) uniform Params {
 	vec4 ground_color;   // ambient from below; w = ring boundary jitter (sectors, R17)
 	ivec2 size;
 	uint frame;
-	uint flags;          // bit 0: ring edge dither (R17); bit 1: FLAG_SUN_SPLIT
+	uint flags;          // bit 0: ring edge dither (R17); bit 1: FLAG_SUN_SPLIT; bits 8-23: MAP_S (0: no smooth shading)
 	vec4 chart;          // the rings' chart: a rotation quaternion (core/planet.h)
 } pc;
+
+#define MAP_S int((pc.flags >> 8u) & 0xFFFFu)
+#include "planet_map.glslinc"
+// Voxels are lit face by face up to SMOOTH_FROM metres away, as the smooth ground they are the steps of from SMOOTH_TO on.
+#define SMOOTH_FROM 30.0
+#define SMOOTH_TO 140.0
+#define SMOOTH_CODE 64u  // in out_normal's alpha: the sun's ray starts over the voxel's top (light_ray.glslinc)
 
 #define FLAG_SUN_SPLIT 2u  // the direct sun goes to out_sun, not into out_color
 
@@ -229,8 +239,20 @@ void main() {
 			vec3 albedo = srgb_to_linear(value_rgb(h.value));
 			float var = (float(hash3(h.cell * 3 + h.level) & 0xFFFFu) / 65535.0 * 2.0 - 1.0) * material_variation(mat);
 			albedo = clamp(albedo * (1.0 + var), 0.0, 1.0);
-			float ndl = max(dot(n, normalize(pc.sun_dir.xyz)), 0.0);
-			vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, up) * 0.5 + 0.5);
+			// Far away a voxel is a pixel or two, and its faces' light a grain of dark and bright lines: the slope's own
+			// light instead. Only where this is the map's ground (not in a cave, under an overhang, on a wall dug).
+			vec3 ns = n;
+			float smoothed = MAP_S > 0 ? smoothstep(SMOOTH_FROM, SMOOTH_TO, h.t) : 0.0;
+			if (smoothed > 0.0) {
+				float off = abs(length(cam_now + rel) - ground_radius(up));
+				float near = 1.5 + PL_VOXEL_M * 1.5 * float(1 << h.level);
+				smoothed *= 1.0 - smoothstep(near, 2.0 * near, off);
+				if (smoothed > 0.0) {
+					ns = normalize(mix(n, ground_normal(up), smoothed));
+				}
+			}
+			float ndl = max(dot(ns, normalize(pc.sun_dir.xyz)), 0.0);
+			vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(ns, up) * 0.5 + 0.5);
 			// Night: the sun under the horizon here (the planet's shadow), the sky's light with it.
 			float day = smoothstep(-0.12, 0.05, dot(up, normalize(pc.sun_dir.xyz)));
 			ndl *= day;
@@ -242,7 +264,7 @@ void main() {
 			}
 			color = vec4(albedo * (sun + ambient), 1.0);
 			// a: the ring level, the face's grid axis and its side (the sun pass starts there).
-			normal_out = vec4(n * 0.5 + 0.5, float(h.level | (h.axis << 3) | (h.side > 0 ? 32 : 0)) / 255.0);
+			normal_out = vec4(n * 0.5 + 0.5, float(h.level | (h.axis << 3) | (h.side > 0 ? 32 : 0) | (smoothed > 0.4 ? int(SMOOTH_CODE) : 0)) / 255.0);
 			// Haze: the planet pass (voxel_planet.glsl), along the ray through the atmosphere.
 			if (debug_view == DEBUG_NORMALS) {
 				color = vec4(n * 0.5 + 0.5, 1.0);

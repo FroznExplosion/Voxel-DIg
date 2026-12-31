@@ -32,6 +32,7 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("grid_to_world", "g"), &VoxelRings::grid_to_world_v);
 	ClassDB::bind_method(D_METHOD("create", "rings", "seed", "threads"), &VoxelRings::create);
 	ClassDB::bind_method(D_METHOD("get_ring_count"), &VoxelRings::get_ring_count);
+	ClassDB::bind_method(D_METHOD("set_background", "on"), &VoxelRings::set_background);
 	ClassDB::bind_method(D_METHOD("get_voxel_size"), &VoxelRings::get_voxel_size);
 	ClassDB::bind_method(D_METHOD("get_seed"), &VoxelRings::get_seed);
 	ClassDB::bind_method(D_METHOD("terrain_height", "x", "z"), &VoxelRings::terrain_height);
@@ -896,6 +897,7 @@ Dictionary VoxelRings::get_frame_stats() const {
 	d["rings"] = s.rings;
 	d["rings_ready"] = s.rings_ready;
 	d["rings_near"] = s.rings_near;
+	d["near_mask"] = s.near_mask;
 	d["rings_built"] = s.rings_built;
 	d["jobs_pending"] = s.jobs_pending;
 	d["builds_waiting"] = s.builds_waiting;
@@ -1578,7 +1580,7 @@ bool VoxelRings::is_settled() const {
 	for (int r = 0; r < s.rings; ++r) {
 		dirty += set_->world(r).dirty_slot_count();
 	}
-	return s.jobs_pending == 0 && s.builds_waiting == 0 && dirty == 0 && s.rings_ready == s.rings && set_->edits_queued() == 0 &&
+	return s.jobs_pending == 0 && s.builds_waiting == 0 && dirty == 0 && s.rings_ready == s.rings && s.rings_centred == s.rings && set_->edits_queued() == 0 &&
 			detach_waiting_.empty() && set_->far_islands_pending() == 0;
 }
 

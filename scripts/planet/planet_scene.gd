@@ -39,7 +39,9 @@ const SUN_DIR := Vector3(0.62, 0.45, 0.64)
 const SUN_COLOR := Color(1.0, 0.96, 0.9)
 const SKY_COLOR := Color(0.38, 0.46, 0.6)
 const GROUND_COLOR := Color(0.22, 0.2, 0.18)
-const RINGS := 8
+## Voxels to ~820 m; past them the smooth height map (its texels are ~3 m: rings 6 and 7, 3.2 and 6.4 m voxels, showed no
+## more than it does and reached round the planet).
+const RINGS := 6
 ## The areas (Docs/PlanetPlan.md section 13): AREAS_PER_SIDE x AREAS_PER_SIDE centres on each cube face
 ## (~630 m apart on the sea's sphere), each with a fixed chart. The rings use the area whose centre is
 ## nearest the camera, switching once another's is `switch_margin_m` nearer (walking along a boundary
@@ -454,6 +456,7 @@ func _check_area() -> void:
 		_warm = null
 		pending_area = best
 		pending = _new_rings(best)
+		pending.set_background(true)  # its 4096 sectors of ring 0 kept the workers from the ground flown over
 		pending.gpu_sectors_per_frame = GPU_SECTORS_PLAY
 		pending.gpu_gen_ms = GPU_GEN_MS_PLAY
 		pending_physics = _new_physics(pending)
@@ -484,6 +487,7 @@ func _check_area() -> void:
 		renderer = r
 		_retire(physics, water, world)
 		world = pending
+		world.set_background(false)
 		physics = pending_physics
 		water = pending_water
 		_put_in_play()
@@ -700,8 +704,11 @@ func _process(delta: float) -> void:
 		pending.update(camera.global_position, COMMIT_MS_PENDING, UPLOAD_CAP_PENDING)
 		pending_water.frame(camera.global_position, WATER_UPLOAD_CAP_PENDING)
 		# Ready: every ring has been whole (moving, new sectors are always on the way, so is_settled is
-		# seldom true, nor in a fast flight a full window).
-		if int(pending.get_frame_stats().get("rings_built", 0)) == RINGS:
+		# seldom true, nor in a fast flight a full window), and is around the camera now: swapped in while
+		# ring 0 was still behind it, the 5 cm ground was missing for a second. (Far past the boundary: whole is enough.)
+		var ps: Dictionary = pending.get_frame_stats()
+		var there := int(ps.get("rings_near", 0)) == RINGS or _arc_m(camera.global_position.normalized(), chart_centre) > AREA_HARD_M * 0.85
+		if int(ps.get("rings_built", 0)) == RINGS and there:
 			if _pending_settled == 0:
 				_built_ready_ms = Time.get_ticks_msec() - _pending_ms
 			_pending_settled += 1
