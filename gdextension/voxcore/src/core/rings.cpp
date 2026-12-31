@@ -285,12 +285,16 @@ void RingSet::set_camera(double x, double y, double z) {
 	cam_[0] = x;
 	cam_[1] = y;
 	cam_[2] = z;
+	const double speed = std::sqrt(cam_vel_[0] * cam_vel_[0] + cam_vel_[1] * cam_vel_[1] + cam_vel_[2] * cam_vel_[2]);
+	narrow_ = speed > (narrow_ ? NARROW_UNTIL : NARROW_FROM);
 	for (auto &rp : rings_) {
 		Ring &r = *rp;
 		if (!r.started) {
 			start_ring(r, camera_sector(r));
 		} else if (r.jobs_left > 0 || r.grow_pending) {
 			continue;  // one move at a time
+		} else if (r.level == 0 && (narrow_ || !whole(r))) {
+			try_reshape(r);
 		} else if (left_behind(r)) {
 			restart_ring(r);
 		} else {
@@ -300,20 +304,122 @@ void RingSet::set_camera(double x, double y, double z) {
 }
 
 void RingSet::start_ring(Ring &r, const IVec3s &centre) {
-	r.started = true;
+	IVec3s lo, hi;
 	for (int a = 0; a < 3; ++a) {
-		r.storage_lo[a] = centre[a] - RING_SECTORS / 2;
+		lo[a] = centre[a] - RING_SECTORS / 2;
+		hi[a] = lo[a] + RING_SECTORS;
 	}
-	r.render_lo = r.storage_lo;
-	r.render_hi = r.storage_lo;  // empty until the whole ring is built
+	start_box(r, lo, hi);
+}
+
+void RingSet::start_box(Ring &r, const IVec3s &lo, const IVec3s &hi) {
+	r.started = true;
+	r.storage_lo = lo;
+	r.render_lo = lo;
+	r.render_hi = lo;  // empty until all of it is built
 	r.move_id++;
 	r.grow_pending = true;
-	r.grow_lo = r.storage_lo;
-	for (int a = 0; a < 3; ++a) {
-		r.grow_hi[a] = r.storage_lo[a] + RING_SECTORS;
-	}
+	r.grow_lo = lo;
+	r.grow_hi = hi;
 	window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
-	schedule_all(r);
+	schedule_box(r, lo, hi);
+}
+
+bool RingSet::whole(const Ring &r) {
+	for (int a = 0; a < 3; ++a) {
+		if (r.render_hi[a] - r.render_lo[a] < RING_SECTORS) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// NEAR_SECTORS and one more to every side of the camera, and as far ahead as LEAD_S takes it.
+void RingSet::flight_box(const Ring &r, IVec3s &lo, IVec3s &hi) const {
+	const double size = double(int64_t(SECTOR_VOX) << r.level);
+	const IVec3s cs = camera_sector(r);
+	const int side = 2 * (NEAR_SECTORS + 1) + 1;
+	for (int a = 0; a < 3; ++a) {
+		const int ahead = std::min(RING_SECTORS - side, int(std::ceil(std::abs(cam_vel_[a]) * LEAD_S / size)));
+		lo[a] = cs[a] - (NEAR_SECTORS + 1) - (cam_vel_[a] < 0.0 ? ahead : 0);
+		hi[a] = cs[a] + (NEAR_SECTORS + 1) + 1 + (cam_vel_[a] > 0.0 ? ahead : 0);
+	}
+}
+
+void RingSet::evict_outside(int ring, const IVec3s &lo, const IVec3s &hi) {
+	std::lock_guard<std::mutex> lock(cache_mutex_);
+	auto &m = cache_[ring];
+	for (auto it = m.begin(); it != m.end();) {
+		const int32_t sx = int32_t(uint32_t(it->first >> 32)), sz = int32_t(uint32_t(it->first));
+		it = sx < lo[0] || sx >= hi[0] || sz < lo[2] || sz >= hi[2] ? m.erase(it) : std::next(it);
+	}
+}
+
+void RingSet::try_reshape(Ring &r) {
+	IVec3s want_lo, want_hi;
+	if (narrow_) {
+		flight_box(r, want_lo, want_hi);
+	} else {
+		const IVec3s c = aim_sector(r);
+		for (int a = 0; a < 3; ++a) {
+			want_lo[a] = c[a] - RING_SECTORS / 2;
+			want_hi[a] = want_lo[a] + RING_SECTORS;
+		}
+	}
+	// What is kept: the box and a layer around it (weaving over a sector's edge builds nothing twice). Any box of up to
+	// 16 sectors a side has a slot for each.
+	IVec3s lo = r.render_lo, hi = r.render_hi;
+	const int32_t spare = still_ >= STILL_CALLS ? 0 : 1;
+	int axis = -1;
+	bool up = false;
+	int32_t most = 0;
+	for (int a = 0; a < 3; ++a) {
+		lo[a] = std::max(lo[a], want_lo[a] - spare);
+		hi[a] = std::min(hi[a], want_hi[a] + spare);
+		if (lo[a] >= hi[a]) {  // nothing it holds is of use
+			restarts_++;
+			evict_outside(r.level, want_lo, want_hi);
+			start_box(r, want_lo, want_hi);
+			return;
+		}
+		if (want_hi[a] - hi[a] > most) {
+			most = want_hi[a] - hi[a];
+			axis = a;
+			up = true;
+		}
+		if (lo[a] - want_lo[a] > most) {
+			most = lo[a] - want_lo[a];
+			axis = a;
+			up = false;
+		}
+	}
+	if (axis < 0) {
+		return;
+	}
+	IVec3s new_lo = lo, new_hi = hi, slab_lo, slab_hi;
+	if (up) {
+		new_hi[axis] = want_hi[axis];
+		lo[axis] = new_lo[axis] = std::max(lo[axis], new_hi[axis] - RING_SECTORS);
+	} else {
+		new_lo[axis] = want_lo[axis];
+		hi[axis] = new_hi[axis] = std::min(hi[axis], new_lo[axis] + RING_SECTORS);
+	}
+	slab_lo = new_lo;
+	slab_hi = new_hi;
+	(up ? slab_lo : slab_hi)[axis] = up ? hi[axis] : lo[axis];
+	r.move_id++;
+	moves_++;
+	for (int a = 0; a < 3; ++a) {
+		r.storage_lo[a] = std::clamp(r.storage_lo[a], new_hi[a] - RING_SECTORS, new_lo[a]);
+	}
+	r.render_lo = lo;
+	r.render_hi = hi;
+	r.grow_pending = true;
+	r.grow_lo = new_lo;
+	r.grow_hi = new_hi;
+	evict_outside(r.level, new_lo, new_hi);
+	window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
+	schedule_box(r, slab_lo, slab_hi);
 }
 
 bool RingSet::left_behind(const Ring &r) const {
@@ -335,32 +441,23 @@ void RingSet::restart_ring(Ring &r) {
 	start_ring(r, camera_sector(r));
 }
 
-void RingSet::schedule_all(Ring &r) {
-	r.jobs_left = RING_SECTORS * RING_SECTORS * RING_SECTORS;
-	for (int z = 0; z < RING_SECTORS; ++z) {
-		for (int x = 0; x < RING_SECTORS; ++x) {
-			schedule_column(r, r.storage_lo[0] + x, r.storage_lo[2] + z, r.storage_lo[1], r.storage_lo[1] + RING_SECTORS);
+void RingSet::schedule_box(Ring &r, const IVec3s &lo, const IVec3s &hi) {
+	r.jobs_left = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
+	for (int32_t sz = lo[2]; sz < hi[2]; ++sz) {
+		for (int32_t sx = lo[0]; sx < hi[0]; ++sx) {
+			schedule_column(r, sx, sz, lo[1], hi[1]);
 		}
 	}
 }
 
 void RingSet::schedule_slab(Ring &r, int axis, int32_t from, int32_t n) {
-	r.jobs_left = RING_SECTORS * RING_SECTORS * n;
-	if (axis == 1) {
-		for (int z = 0; z < RING_SECTORS; ++z) {
-			for (int x = 0; x < RING_SECTORS; ++x) {
-				schedule_column(r, r.storage_lo[0] + x, r.storage_lo[2] + z, from, from + n);
-			}
-		}
-		return;
+	IVec3s lo = r.storage_lo, hi;
+	for (int a = 0; a < 3; ++a) {
+		hi[a] = lo[a] + RING_SECTORS;
 	}
-	for (int32_t fixed = from; fixed < from + n; ++fixed) {
-		for (int i = 0; i < RING_SECTORS; ++i) {
-			const int32_t sx = axis == 0 ? fixed : r.storage_lo[0] + i;
-			const int32_t sz = axis == 2 ? fixed : r.storage_lo[2] + i;
-			schedule_column(r, sx, sz, r.storage_lo[1], r.storage_lo[1] + RING_SECTORS);
-		}
-	}
+	lo[axis] = from;
+	hi[axis] = from + n;
+	schedule_box(r, lo, hi);
 }
 
 void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int32_t y_hi) {
@@ -850,12 +947,12 @@ RingSet::Stats RingSet::stats() const {
 		for (int a = 0; a < 3; ++a) {
 			full = full && (r->render_hi[a] - r->render_lo[a] >= RING_SECTORS - 1);
 		}
-		s.rings_ready += full ? 1 : 0;
 		const IVec3s cs = camera_sector(*r);
 		bool around = r->started;
 		for (int a = 0; a < 3; ++a) {
 			around = around && r->render_lo[a] <= cs[a] - NEAR_SECTORS && r->render_hi[a] > cs[a] + NEAR_SECTORS;
 		}
+		s.rings_ready += full || (narrow_ && r->level == 0 && around) ? 1 : 0;
 		s.rings_built += r->built ? 1 : 0;
 		s.rings_near += around ? 1 : 0;
 		bool centred = true;

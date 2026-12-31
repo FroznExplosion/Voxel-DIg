@@ -102,7 +102,12 @@ func _hold(place: String) -> void:
 	p.scene.set_process(false)
 	p._exact(true)
 	p._view(false)
-	# Some of the ground can still be on its way after a jump, the scene settled or not: until three pictures are the same.
+	# Some of the ground can still be on its way after a jump, the scene settled or not.
+	await _rest(place)
+
+
+## Until three pictures, ten frames apart, are the same.
+func _rest(place: String) -> void:
 	var was: PackedByteArray = await _picture()
 	var same := 0
 	for i in 60:
@@ -183,6 +188,7 @@ func _apart_part() -> void:
 		var water: VoxelWater = p.scene.renderer.get_water()
 		var planet: VoxelPlanet = p.scene.renderer.get_planet()
 		_each(func(r: VoxelRenderer) -> void: r.set_water(null); r.set_planet(null))
+		await _rest(place)  # (a pixel on a voxel's edge went over to the next voxel some frames after, with the pass or without)
 		for mode in 3:
 			var name := "%s, shadows %s" % [place, ["Off", "Hard", "Soft"][mode]]
 			_shadows(mode)

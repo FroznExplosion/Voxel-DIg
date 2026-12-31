@@ -382,14 +382,21 @@ func _run() -> void:
 	var crop := img3.get_region(Rect2i(img3.get_width() / 2 - 40, img3.get_height() / 2 - 25, 80, 50))
 	crop.resize(640, 400, Image.INTERPOLATE_NEAREST)
 	crop.save_png("res://shots/water_pond_700m_crop_%dcm.png" % _cm)
-	var far3 := _centre(img3)
 	var gpu_far3 := await _measure(120)
 	r = scene.renderer.get_stats()
 	# The same view without the water pass: the ground the pond lies in.
 	scene.renderer.set_water(null)
 	for i in 60:  # (FSR2 keeps what was there for some 20 frames)
 		await _frame()
-	var dry3 := _centre(_shot("pond_700m_dry"))
+	var dry_img := _shot("pond_700m_dry")
+	# The pond is some 25 by 5 pixels, more or less clear along it: all of it, not its middle pixel.
+	var wet := 0
+	for y in range(-12, 13):
+		for x in range(-30, 31):
+			var q := Vector2i(img3.get_width() / 2 + x, img3.get_height() / 2 + y)
+			var a := img3.get_pixelv(q)
+			var b := dry_img.get_pixelv(q)
+			wet += 1 if (a.b - a.r) - (b.b - b.r) > 0.05 else 0
 	Settings.set_value(&"fog", 2)
 	Settings.set_value(&"ambient_shade", Settings.default_of(&"ambient_shade"))
 	scene.renderer.set_water(water)
@@ -397,9 +404,8 @@ func _run() -> void:
 		await _frame()
 	print("[water] from 700 m: %d distant entries, %d far tiles, %d near tiles; GPU ms march %.2f, water %.3f" % [
 			int(r.get("water_dist_entries", 0)), int(r.get("water_far_tiles", 0)), int(r.get("water_slots", 0)), gpu_far3.x, gpu_far3.y])
-	var d3 := absf(far3.r - dry3.r) + absf(far3.g - dry3.g) + absf(far3.b - dry3.b)
-	_check("the pond is drawn from 700 m, past the far table (its tiles' distant spans)", int(r.get("water_dist_entries", 0)) >= 1 and d3 > 0.08,
-			"%d distant entries, %s with water, %s without" % [int(r.get("water_dist_entries", 0)), far3, dry3])
+	_check("the pond is drawn from 700 m, past the far table (its tiles' distant spans)", int(r.get("water_dist_entries", 0)) >= 1 and wet >= 25,
+			"%d distant entries, %d pixels bluer than without water" % [int(r.get("water_dist_entries", 0)), wet])
 	_check("distant water costs under 0.5 ms", gpu_far3.y < 0.5, "%.3f ms" % gpu_far3.y)
 	await _sea()
 	print("[water] %d checks, %d failed: %s" % [_checks, _failed, "PASS" if _failed == 0 else "FAIL"])
