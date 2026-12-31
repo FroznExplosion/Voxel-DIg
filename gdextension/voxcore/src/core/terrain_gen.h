@@ -27,6 +27,7 @@ enum GenMaterial : uint32_t {
 	GMAT_IRON = 10,
 	GMAT_COPPER = 11,
 	GMAT_GOLD = 12,
+	GMAT_GLASS = 13,  // built, never generated: rays go through it, in its colour (shaders/planet_walk.glslinc GLASS)
 };
 // What a material is called ("" for one the generator does not make).
 const char *material_name(uint32_t m);

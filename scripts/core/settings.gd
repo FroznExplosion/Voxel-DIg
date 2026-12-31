@@ -14,6 +14,8 @@ extends Node
 signal changed(id: StringName, value: Variant)
 
 const CAVE_LIGHT := [0.15, 0.0]  ## cave_dark: VoxelRenderer.sky_floor
+const CLOUDS := [0.0, 0.34, 0.55, 0.85]  ## clouds: VoxelRenderer.clouds
+const GROUND_FOG := [0.0, 0.6, 1.3]  ## ground_fog: VoxelRenderer.ground_fog
 const MAX_FPS := [0, 30, 45, 60, 90, 120, 144]
 
 const PATH := "user://settings.cfg"
@@ -42,6 +44,10 @@ const DEFS := [
 		"doc": "What is left of the sky's light where no sky is seen: 15%, or none, the default (light the lantern with L). Needs Ambient Shade at Corners and sky; without it caves are as light as open shade."},
 	{"id": &"bounce_light", "default": 1, "no_rays": 0, "options": ["Off", "On"],
 		"doc": "The planet: ground in the sun throws its light, in its colour, on what is around it: pits, overhangs and cave mouths are lit by the sunlit side. The rays of Ambient Shade look on to the sun where they meet ground, so it needs that at Corners and sky. By default on where the graphics card can run ray-traced lighting."},
+	{"id": &"clouds", "default": 1, "no_rays": 0, "options": ["Off", "A few", "Many", "Overcast"],
+		"doc": "The planet: clouds that drift with the wind, seen from the ground, from among them and from space. Their shadows run over the ground, on voxels where Sun Shadows are on. By default a few where the graphics card can run ray-traced lighting, else none."},
+	{"id": &"ground_fog", "default": 1, "no_rays": 0, "options": ["Off", "Thin", "Thick"],
+		"doc": "The planet: banks of fog that lie on the ground, more of it low down and by the sea. By default thin where the graphics card can run ray-traced lighting, else none."},
 	{"id": &"lamp", "default": 2, "no_rays": 1, "options": ["Off", "Light", "Light and shadows"],
 		"doc": "The lantern you carry (L lights it and puts it out). Light: it shines through what is in its way. Light and shadows: voxels and loose pieces cast shadows in its light, by a ray from each pixel it reaches. Unlit it costs nothing. By default Light and shadows where the graphics card can run ray-traced lighting, else Light."},
 	{"id": &"terrain_gen", "default": 1, "options": ["CPU", "GPU"],

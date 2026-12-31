@@ -620,3 +620,29 @@ Two ideas from Svet ([SvetNotes.md](SvetNotes.md)), built our own way, and what 
 
 **Not settled: the fastest flight.** With other programs taking 20-75% of the CPU, `walk_ground_probe` had ring 0 under the camera at 60 m/s in 100 and 95% of frames (the build before: 85 and 71%), at 100 m/s in
 24 and 7% (52 and 10%). `--part=cross` was not rerun. Both want a quiet PC.
+
+## 25. Clouds, fog on the ground, glass (2026-12-31)
+
+- **Clouds** (`shaders/clouds.glslinc`, `voxel_air.glsl`): a shell of air 290 to 430 m over the sea, its density from a small 3D noise that repeats (`core/cloud_noise.h`, 64^3, 0.5 MB) at points of the
+  world: no seam, no pole. Marched at half the width and height after everything else, averaged over the frames. Seen from the ground, from among them and from space. They drift once round in an hour. Their
+  shadows fall on voxels (the sun pass), far land and the sea. Setting `clouds`: Off, A few (default), Many, Overcast.
+- **Ground fog**: banks up to 14 m deep over the height map's ground, more low down and over the sea, lit by the sun through the clouds. None under the ground. Setting `ground_fog`: Off, Thin (default), Thick.
+- Godot draws the sky after us, only where nothing is; before the sky a cloud or glass has the same sky drawn under it here (`sky_behind`: change it with `planet_sky.gdshader`).
+- **Glass** (material 13, keys 3 to 8 when building: clear, red, amber, green, blue, violet; 1 and 2 dirt and rock): solid to walk on and dig, but rays go through it and lose light by its colour and the length of
+  the way (`planet_walk.glslinc` GLASS). The eye's, the sun's, the lantern's, the open sky's and the thrown back light's: the sun lays a pane's colour on the floor. The sky is mirrored in its first face.
+  These are passes of their own, made on a thread when the first glass is built (~2 s, until then it looks like stone); a planet without glass never uses them.
+
+| GPU, ms | |
+|---|---|
+| clouds and fog, from the ground / above / space (Off: 0.000) | 0.16-0.25 / 0.14 / 0.15 |
+| their shadows in the sun pass | 0.41 -> 0.41-0.42 |
+| a hut with four panes: march / sky pass, glass seen through and as stone | 0.30 against 0.28 / 0.83 against 0.70 |
+| passes with all of it off, against the build before | the same to 0.01 |
+
+**Checked.** `--planet-shots --part=air` 4 and `--part=glass` 3 (new). As before: `keep` 3, `water` 8, `bodies` 6, `save` 3, `load` 7, `--shadow --part=check` 10, `ambient-sky` 9, `ambient-bounce` 3, `lamp-check` 8,
+`ring`, `edit`, `planet_store`, `planet_save`, `planet_map`, `planet_far`, `water_hole`, `dig_count`, `options`. `--part=caves` 5 passes now (it failed for a while, on the dry pit's colour).
+`--part=cross`, builds in turn with other programs at 60-97% of the CPU: 0 of 3822 frames lacking at best, 931 of 2119 at worst (the builds before: 0 and 15). At 100 m/s ring 0 is under the camera in 41-52% of frames (48% before).
+
+**Limits.** Loose pieces of glass are drawn as stone, and glass has no bending of light. Water seen through glass is tinted, but glass under water is not mirrored rightly. No clouds in the flat world. The sun lights the fog through the clouds
+but not past voxels: no shafts of light through a cave's mouth. The moving clouds do not change the ambient light below them. Once in some twenty runs the graphics driver crashed in a test, with 1.4 GB of memory free
+and 14 other Godots running; not seen again.

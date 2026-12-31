@@ -15,8 +15,8 @@ source was its Episode 1 video. No code was taken.
 | Edits | bits cleared in place, exact counts per material | a log of edits, replayed into any sector built later; exact counts per material (since 2026-12-31) |
 | Falling pieces | an integer flood over 0.8 m cells, capped; fixed-point bodies | voxel-exact pieces, Jolt bodies, breaking on impact, water |
 | Water | wave and optics shaders | flowing columns with conserved volume, and the sea |
-| Light | baked and probe bounce light, coloured glass, fog volumes, clouds, night sky | sun shadows, corner and sky shade, a lantern, one bounce of the sun (since 2026-12-31) |
-| The rest | sound with occlusion, network play, an editor | none yet |
+| Light | baked and probe bounce light, coloured glass, fog volumes, clouds, night sky | sun shadows, corner and sky shade, a lantern, one bounce of the sun, clouds, ground fog, coloured glass (since 2026-12-31) |
+| The rest | sound with occlusion, network play, an editor | none yet (network play: groundwork) |
 
 **Speed.** Not one test on one machine, so only the size of it: Svet's primary rays 1.4-2.2 ms (RTX 3080 Laptop, from 960 x 540) and
 10-11 ms for a whole frame with all its light; ours 0.6-1.4 ms (RTX 3070 Ti, from 857 x 536), far fewer effects. Its streaming misses its own limit
@@ -31,6 +31,8 @@ On a planet the ground curves away and the height map takes over at 820 m, so th
 
 - (2026-12-31, PlanetPlan section 24) Counts per material from a dig; bounce light, one bounce of the sun by the rays the sky pass already has.
 
-**Left, for when it is wanted:** sound with occlusion, clouds and fog volumes, coloured glass, network play.
+- (2026-12-31, PlanetPlan section 25) Clouds, fog on the ground, coloured glass. Groundwork for network play: [MultiplayerPlan.md](MultiplayerPlan.md).
+
+**Left, for when it is wanted:** sound with occlusion, fog volumes put in a place, network play itself.
 
 **Not worth it here:** 8^3 bricks and two levels (our three levels skip 64 voxels at a time and are measured), rasterised far levels.

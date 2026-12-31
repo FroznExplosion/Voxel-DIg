@@ -684,6 +684,7 @@ const char *material_name(uint32_t m) {
 		case GMAT_IRON: return "iron ore";
 		case GMAT_COPPER: return "copper ore";
 		case GMAT_GOLD: return "gold ore";
+		case GMAT_GLASS: return "glass";
 		default: return "";
 	}
 }

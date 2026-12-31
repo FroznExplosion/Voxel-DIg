@@ -60,7 +60,7 @@ const PENDING_SETTLED_FRAMES := 3
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
 ## The settings used here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"cave_dark", &"bounce_light", &"lamp", &"debug_view", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"cave_dark", &"bounce_light", &"clouds", &"ground_fog", &"lamp", &"debug_view", &"vsync", &"max_fps"]
 const MENU_KEYS := [
 	["Esc", "this menu (opening frees the mouse)"],
 	["Left click", "capture the mouse (look with it)"],
@@ -71,6 +71,7 @@ const MENU_KEYS := [
 	["Mouse wheel", "speed (flying), dig size (mouse captured)"],
 	["V", "walk / fly"],
 	["Left / right button", "dig / build (mouse captured)"],
+	["1 to 8", "build with dirt, rock, or clear, red, amber, green, blue, violet glass"],
 	["B", "bucket: scoop up water, press again to pour it"],
 	["L", "light the lantern, or put it out"],
 	["N", "put (or take away) a spring where you aim"],
@@ -138,6 +139,9 @@ var walker: PlanetWalker
 var tool: PlanetTool
 var lantern: Lantern
 var saver: PlanetSaver
+## Every edit goes through here: alone it is made at once; with others the host makes it (Docs/MultiplayerPlan.md).
+var link := WorldLink.new()
+var has_glass := false
 ## What was dug so far: material -> voxels (VoxelRings.take_dug), kept in the save.
 var mined := {}
 var options: OptionsMenu
@@ -178,12 +182,15 @@ func _ready() -> void:
 	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
 	camera.look_from(from, Vector3.ZERO)
 	_make_areas()
+	link.world = self
 	saver = PlanetSaver.new()
 	saver.name = "Saver"
 	saver.scene = self
 	saver.read()
 	if saver.loaded != null:
 		saver.loaded.give_edits(edits, planet)
+		if edits.has_material(GLASS):
+			_see_glass()
 		saver.give_view()
 	_build_rings(camera.global_position, saver.saved_area())
 	saver.give_world()
@@ -255,6 +262,10 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			r.set_sky_floor(Settings.CAVE_LIGHT[int(value)])
 		elif id == &"bounce_light":
 			r.set_bounce_light(int(value) == 1)
+		elif id == &"clouds":
+			r.set_clouds(Settings.CLOUDS[int(value)])
+		elif id == &"ground_fog":
+			r.set_ground_fog(Settings.GROUND_FOG[int(value)])
 		elif id == &"debug_view":
 			r.set_debug_view(int(value))
 
@@ -560,9 +571,35 @@ func _handed_over() -> bool:
 	return (world.are_islands_idle() and pending_water.is_packed()) or _handover_frames > HANDOVER_MAX_FRAMES
 
 
+const GLASS := 13  ## terrain_gen.h GMAT_GLASS
+
+
+## From the first glass on the planet's rays go through it (VoxelRenderer.glass).
+func _see_glass() -> void:
+	has_glass = true
+	for r in renderers:
+		r.set_glass(true)
+
+
+## An edit of the list all copies of the planet share (WorldLink): [centre, radius, mode, value], or a piece's.
+func make_edit(e: Variant) -> void:
+	if e is VoxelMaskEdits:
+		_sync_masks()
+		edits.add_masks(e)
+		planet.edit_pieces(e)
+		world.play_mask_edits(e)
+		if pending != null:
+			pending.play_mask_edits(e)
+		saver.changed()
+	else:
+		edit_sphere(e[0], e[1], e[2], e[3])
+
+
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
 func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
 	_sync_masks()  # those before it first
+	if not has_glass and mode > 0 and (value >> 16) == GLASS:
+		_see_glass()
 	saver.changed()
 	edits.add_sphere(centre, radius, mode, value)
 	planet.edit_sphere(centre, radius, mode)  # the map drawn past the rings
@@ -762,10 +799,10 @@ func _process(delta: float) -> void:
 	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position
 	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring, L lantern, F8 save%s" % [
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s, building with %s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring, L lantern, F8 save%s" % [
 			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
 			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), tool.radius(),
-			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance,
+			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance, PlanetTool.MATERIALS[tool.material_index][0],
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0)),
 			"" if int(physics.get_body_stats().get("bodies", 0)) == 0 else ", %d loose pieces" % int(physics.get_body_stats().bodies),

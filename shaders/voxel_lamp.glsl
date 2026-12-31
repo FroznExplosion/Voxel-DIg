@@ -117,6 +117,7 @@ void main() {
 	const float edge = 1.0 - far * far * far * far;
 	const float strong = pc.sky_color.w * edge * edge / (1.0 + dist * dist / (HALF_AT_M * HALF_AT_M));
 	float lit = max(slope, 0.0);
+	vec3 through = vec3(1.0);  // glass in between
 	if (lit > 0.0 && (pc.flags & FLAG_SHADOWS) != 0u) {
 		const uint code = uint(round(normal.a * 255.0));
 #ifdef PLANET
@@ -129,6 +130,9 @@ void main() {
 		if (g_ray_end > 0.0 && (ground_in_the_way(rel, n, code, way) || piece_in_the_way(rel, n, way))) {
 			lit = 0.0;
 		}
+#ifdef GLASS
+		through = g_ray_end > 0.0 ? glass_left() : through;
+#endif
 	}
 	const float falls = strong * mix(lit, slope * 0.5 + 0.5, FILL);
 
@@ -150,5 +154,5 @@ void main() {
 		color -= scene.data.fog_light_color * (1.0 - clear);
 	}
 	const vec3 albedo = clamp(color / max(ambient * clear, vec3(1e-4)), 0.0, 1.0);
-	imageStore(lamp_image, px, vec4(albedo * LAMP_TINT * falls * clear, falls));
+	imageStore(lamp_image, px, vec4(albedo * LAMP_TINT * through * falls * clear, falls));
 }

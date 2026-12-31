@@ -82,6 +82,9 @@ bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
 #ifdef PLANET
 // The ground between the point and the sun, on the planet. `code`: the normal image's alpha.
 bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
+#ifdef GLASS
+	g_glass_tau = vec3(0.0);
+#endif
 #ifdef RAY_KEEP
 	g_hit.hit = false;
 #endif

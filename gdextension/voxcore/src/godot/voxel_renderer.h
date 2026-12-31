@@ -23,6 +23,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -110,6 +111,16 @@ public:
 	// The planet: sunlit ground throws its light on what is around it (voxel_sky.glsl BOUNCE). With ambient_shade 2 only.
 	void set_bounce_light(bool on) { bounce_light_ = on; }
 	bool get_bounce_light() const { return bounce_light_; }
+	// The planet's air (shaders/voxel_air.glsl, clouds.glslinc): how much of the sky is clouded, 0 to 1; fog on the ground, 0 none,
+	// 1 plenty. set_cloud_turn: how far the wind has turned the clouds, held there (tests); under 0: by the clock.
+	void set_clouds(float v) { clouds_ = v; }
+	float get_clouds() const { return clouds_; }
+	void set_ground_fog(float v) { ground_fog_ = v; }
+	float get_ground_fog() const { return ground_fog_; }
+	void set_cloud_turn(float v) { cloud_turn_ = v; }
+	// There is glass among the voxels (GMAT_GLASS): the planet's rays go through it. Off, they stop there, and nothing is paid.
+	void set_glass(bool on) { glass_ = on; }
+	bool get_glass() const { return glass_; }
 	void set_ambient_shade(int v) { ambient_shade_ = v; }
 	int get_ambient_shade() const { return ambient_shade_; }
 	void set_corner_dark(float v) { corner_dark_ = v; }
@@ -182,6 +193,14 @@ private:
 	std::atomic<float> sky_floor_{ 0.15f };
 	std::atomic<int> sky_rays_{ 48 };
 	std::atomic<bool> bounce_light_{ false };
+	std::atomic<float> clouds_{ 0.0f }, ground_fog_{ 0.0f }, cloud_turn_{ -1.0f };
+	std::atomic<bool> glass_{ false };
+	bool glass_seen_ = false;  // this frame's rays go through glass
+	std::thread glass_thread_;
+	std::atomic<bool> glass_made_{ false };
+	bool prev_air_ok_ = false;
+	std::atomic<double> glass_ms_{ 0.0 };
+	double air_gpu_ms_ = 0.0;
 	bool bounce_seen_ = false;  // the last sky pass had it
 	std::atomic<float> eye_open_{ 1.0f };
 	std::atomic<float> ambient_share_{ -1.0f };
@@ -205,6 +224,8 @@ private:
 		RID shader, pipeline;
 	};
 	std::map<uint32_t, MarchVariant> variants_;
+	MarchVariant glass_march_, glass_shadow_, glass_sky_, glass_bounce_, glass_lamp_;
+	bool make_glass();
 	const MarchVariant *variant(uint32_t flags, int debug_view, bool stats);
 	RID comp_shader_, comp_pipeline_;
 	// The objects pass: an Object row per body and a pool of uints holding the grids (core/body_grid.h: dir,
@@ -258,6 +279,7 @@ private:
 	// The sky pass, before it: open sky over each face at half the width and height, averaged in img_sky_ (this frame's)
 	// and img_prev_sky_, and smoothed into img_sky_soft_.
 	RID sky_shader_, sky_pipeline_, planet_sky_shader_, planet_sky_pipeline_;
+	RID air_shader_, air_pipeline_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_;
 	RID planet_bounce_shader_, planet_bounce_pipeline_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_;
 	RID img_sky_, img_prev_sky_, img_sky_soft_;
 	int32_t changed_lo_[3] = {}, changed_hi_[3] = {};  // what was dug or built last, level-0 voxels
@@ -274,6 +296,8 @@ private:
 	double planet_gpu_ms_ = 0.0;
 	// The planet pass over the images (keep_voxels: the march drew first). Push: sun, sky, ground.
 	void update_planet_map(const Ref<VoxelPlanet> &planet);
+	void run_air(RenderSceneDataRD *sd, Vector2i size, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], float highest, float map_size);
+	float cloud_turn() const;
 	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart = nullptr);
 	// Into Godot's framebuffer: the images' colour, velocity and depth. False without a velocity buffer.
 	bool run_composite(const Ref<RenderSceneBuffersRD> &rb, RenderSceneDataRD *sd, Vector2i size);
