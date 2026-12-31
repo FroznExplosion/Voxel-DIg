@@ -332,6 +332,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_debug_view"), &VoxelRenderer::get_debug_view);
 	ClassDB::bind_method(D_METHOD("set_march_flags", "flags"), &VoxelRenderer::set_march_flags);
 	ClassDB::bind_method(D_METHOD("get_march_flags"), &VoxelRenderer::get_march_flags);
+	ClassDB::bind_method(D_METHOD("set_far_smooth", "on"), &VoxelRenderer::set_far_smooth);
+	ClassDB::bind_method(D_METHOD("get_far_smooth"), &VoxelRenderer::get_far_smooth);
 	ClassDB::bind_method(D_METHOD("set_sun_shadows", "mode"), &VoxelRenderer::set_sun_shadows);
 	ClassDB::bind_method(D_METHOD("get_sun_shadows"), &VoxelRenderer::get_sun_shadows);
 	ClassDB::bind_method(D_METHOD("set_ambient_shade", "mode"), &VoxelRenderer::set_ambient_shade);
@@ -1401,6 +1403,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	PackedByteArray push;
 	PackedByteArray march_push;  // what the march gets (the planet's: push and the chart)
 	RID shader, pipeline;
+	RID map_buf;  // the planet's height map, for its march
 	int nbufs = vox::BUF_RINGS;  // the Phase 0 march has no ring windows
 	if (rings_mode) {
 		RingsPush rp{};
@@ -1448,6 +1451,18 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 			PlanetRingsPush pp{};
 			pp.r = rp;
 			std::memcpy(pp.chart, rg->planet_chart_q(), sizeof(pp.chart));
+			Ref<VoxelPlanet> on;
+			{
+				std::lock_guard<std::mutex> lock(settings_mutex_);
+				on = planet_;
+			}
+			if (on.is_valid() && on->get_map_size() > 0) {
+				update_planet_map(on);
+				if (far_smooth_ && planet_map_buf_.is_valid()) {
+					pp.r.flags |= uint32_t(on->get_map_size()) << 8;  // bits 8-23: the map's size, 0: no smooth shading
+				}
+			}
+			map_buf = planet_map_buf_.is_valid() ? planet_map_buf_ : water_tiles_buf_;
 			march_push.resize(sizeof(PlanetRingsPush));
 			std::memcpy(march_push.ptrw(), &pp, sizeof(PlanetRingsPush));
 			shader = planet_march_shader_;
@@ -1499,6 +1514,9 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, stats_buf_));
 	if (rings_mode) {
 		frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_sun_));
+	}
+	if (map_buf.is_valid()) {
+		frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 8, map_buf));
 	}
 	TypedArray<Ref<RDUniform>> world_uniforms;
 	for (int b = 0; b < nbufs; ++b) {
@@ -1643,16 +1661,9 @@ bool VoxelRenderer::run_composite(const Ref<RenderSceneBuffersRD> &rb, RenderSce
 	return velocity.is_valid();
 }
 
-bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart) {
-	Ref<VoxelPlanet> planet;
-	{
-		std::lock_guard<std::mutex> lock(settings_mutex_);
-		planet = planet_;
-	}
-	if (planet.is_null() || !planet_pipeline_.is_valid() || planet->get_map_size() <= 0 || !water_tiles_buf_.is_valid()) {
-		return false;
-	}
-	// The height map: whole the first time, then only the stretches edits changed (section 15).
+// The planet's height map brought up to date in this renderer's buffer: the march reads it (the smooth shading of
+// far ground), then the planet pass.
+void VoxelRenderer::update_planet_map(const Ref<VoxelPlanet> &planet) {
 	bool full = false;
 	std::vector<VoxelPlanet::MapUpload> ups;
 	if (!planet_map_buf_.is_valid()) {
@@ -1672,6 +1683,19 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 			rd_->buffer_update(planet_map_buf_, m.offset * 4u, uint32_t(b.size()), b);
 		}
 	}
+}
+
+bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart) {
+	Ref<VoxelPlanet> planet;
+	{
+		std::lock_guard<std::mutex> lock(settings_mutex_);
+		planet = planet_;
+	}
+	if (planet.is_null() || !planet_pipeline_.is_valid() || planet->get_map_size() <= 0 || !water_tiles_buf_.is_valid()) {
+		return false;
+	}
+	// The height map: whole the first time, then only the stretches edits changed (section 15).
+	update_planet_map(planet);
 	struct PlanetPush {
 		float sun_dir[4], sun_color[4], sky_color[4], ground_color[4];
 		int32_t size[2];

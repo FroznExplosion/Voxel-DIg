@@ -3,6 +3,12 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-30: Six rings, smooth far ground, no gaps in flight
+
+[PlanetPlan.md](PlanetPlan.md) section 23. Voxels to 820 m, then the smooth map; far voxels are lit by the slope. Edits look the same on coming back (`--part=keep` 3/3),
+a 60 m/s flight lacks no frame when the PC has room (`--part=cross` 2/2), and ring 0 costs 2.7 times less. Every `--planet-shots` part passes but `caves` 5.
+Probes: `gen_cost` 1 (new), `ring` 16, `gpu_ring` 60, `gpu_gen` 12, `walk_ground` 7, `edit` 14, `sim` 12. [SvetNotes.md](SvetNotes.md): another voxel engine compared.
+
 ## 2026-12-30: Water runs into holes and fills them; tints that move with it
 
 [WaterPlan.md](WaterPlan.md) section 24. Water heads for the nearest drop and leaves no film behind; springs and the sea give real water, so what they run

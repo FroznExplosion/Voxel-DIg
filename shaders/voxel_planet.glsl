@@ -57,15 +57,8 @@ vec3 g_N, g_U, g_V;  // the chart's axes
 const vec3 ATM_BETA = vec3(1.1e-4, 2.6e-4, 6.2e-4);  // per metre at the sea (Rayleigh-like ratios)
 #define ATM_SUN 35.0  // the sun's strength in the scattering
 
-uint map_raw(int f, int i, int j) {
-	int S = int(pc.sky_color.w);
-	uint k = uint(f * S * S + j * S + i);
-	return (map[k >> 1u] >> (16u * (k & 1u))) & 0xFFFFu;
-}
-
-int map_h(int f, int i, int j) {
-	return bitfieldExtract(int(map_raw(f, i, j)), 0, 15);
-}
+#define MAP_S int(pc.sky_color.w)
+#include "planet_map.glslinc"
 
 // Is there sea at unit direction d: is the generated ground there under the sea's level (Docs/
 // PlanetPlan.md section 16; terrain_gen.h)? What was dug, and a cave, under the level inland is dry. From
@@ -119,25 +112,6 @@ bool sim_sea(vec3 d, bool swash, inout float bed) {
 		}
 	}
 	return false;
-}
-
-// The ground's y (level-0 voxels) under unit direction d, bilinear within its face.
-float height_y(vec3 d) {
-	int S = int(pc.sky_color.w);
-	int f = pl_face_of(d);
-	vec2 ts = pl_ts(f, d);
-	vec2 uv = clamp((ts * 0.5 + 0.5) * float(S) - 0.5, vec2(0.0), vec2(float(S) - 1.001));
-	ivec2 i0 = ivec2(floor(uv));
-	vec2 w = uv - vec2(i0);
-	float h00 = float(map_h(f, i0.x, i0.y));
-	float h10 = float(map_h(f, i0.x + 1, i0.y));
-	float h01 = float(map_h(f, i0.x, i0.y + 1));
-	float h11 = float(map_h(f, i0.x + 1, i0.y + 1));
-	return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
-}
-
-float ground_radius(vec3 d) {
-	return pl_radius_at(height_y(d));
 }
 
 // The ray o + t d against a sphere of radius r: (near, far), or (-1, -1) when it misses.
@@ -214,19 +188,6 @@ vec3 ground_albedo(vec3 p, float y, vec3 n, vec3 up) {
 	return mix(srgb(vec3(86, 140, 60)), srgb(vec3(104, 146, 70)), k);
 }
 
-vec3 ground_normal(vec3 d) {
-	vec3 t1 = normalize(cross(d, abs(d.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
-	vec3 t2 = cross(d, t1);
-	float eps = 2.0 / pc.sky_color.w;  // about a texel's angle
-	vec3 p0 = d * ground_radius(d);
-	vec3 d1 = normalize(d + t1 * eps);
-	vec3 d2 = normalize(d + t2 * eps);
-	vec3 p1 = d1 * ground_radius(d1);
-	vec3 p2 = d2 * ground_radius(d2);
-	vec3 n = normalize(cross(p1 - p0, p2 - p0));
-	return dot(n, d) < 0.0 ? -n : n;
-}
-
 // Light reaching a point at radius r from the sun: the atmosphere's optical depth towards it (a
 // Chapman-like fit) and the planet's shadow.
 vec3 sun_transmit(vec3 p) {
@@ -263,6 +224,27 @@ void atmosphere(vec3 o, vec3 d, float t_end, out vec3 inscatter, out vec3 transm
 		transmit *= exp(-ext);
 	}
 	inscatter *= pc.sun_color.rgb;
+}
+
+// The sun over the map's hills from p, 0 to 1 (its edge as wide as the sun's disc makes it, and more: the texels are 3 m).
+float sun_over_hills(vec3 p, vec3 up, vec3 sun) {
+	float open = 1.0;
+	p += up * 1.5;
+	float t = 6.0;
+	for (int i = 0; i < 28 && t < 1500.0; i++) {
+		vec3 q = p + sun * t;
+		float r = length(q);
+		if (r > pc.ground_color.w) {
+			break;
+		}
+		float alt = r - ground_radius(q / r);
+		open = min(open, 0.5 + alt / (0.05 * t + 1.0));
+		if (open <= 0.0) {
+			return 0.0;
+		}
+		t += clamp(alt * 0.7, 5.0 + t * 0.04, 120.0);
+	}
+	return clamp(open, 0.0, 1.0);
 }
 
 // How much of the swell stands up from the sphere at t metres: past ~300 m it is in the normals only.
@@ -387,7 +369,14 @@ void main() {
 		vec3 albedo = ground_albedo(p, y, n, d);
 		float ndl = max(dot(n, sun), 0.0);
 		vec3 ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * smoothstep(-0.25, 0.1, dot(d, sun));
-		color = albedo * (sun_transmit(p) * pc.sun_color.rgb * ndl + ambient);
+		// Lit as the voxels it goes on from are (voxel_planet_march.glsl): the haze is laid over both.
+		float day = smoothstep(-0.12, 0.05, dot(d, sun));
+		float lit = ndl * day;
+		if (lit > 0.0 && length(cam) < pc.ground_color.w + 1500.0) {
+			lit *= sun_over_hills(p, d, sun);
+		}
+		ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * (0.15 + 0.85 * day);
+		color = albedo * (pc.sun_color.rgb * lit + ambient);
 	}
 	bool drawn = t_solid < 1e29;
 	// The sky's and the sun's light as it comes to a voxel here: in a cave neither water nor haze shines.

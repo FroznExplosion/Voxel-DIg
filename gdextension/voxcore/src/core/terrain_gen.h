@@ -116,6 +116,10 @@ private:
 	PlanetFace chart_ = {};
 	bool blocks(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, struct CaveBlocks &out) const;
 	// The planet's cave noise bits of a brick (as fill_brick's `hit`): bit 0 tunnel, bit 1 chamber.
+	using CaveLattice = int32_t[4][5 * 5 * 5];  // CAVE_LAT samples an axis of the four noises
+	void planet_cave_lattice(int32_t bx, int32_t by, int32_t bz, const struct CaveBlocks &cv, CaveLattice &lat) const;
+	bool planet_cave_here(int32_t bx, int32_t by, int32_t bz, const struct CaveBlocks &cv) const;
+	bool planet_brick_heights(int level, int32_t bx, int32_t bz, BrickColumn &out) const;
 	void planet_cave_hits(int level, int32_t bx, int32_t by, int32_t bz, const struct CaveBlocks &cv, uint8_t *hit) const;
 	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
 	// value_for on the planet near the surface (top: the surface layer; else dirt).

@@ -142,6 +142,11 @@ public:
 	// Most GPU sectors sent per frame (each chunk at most vox::GEN_MAX_SECTORS). Larger while loading.
 	void set_gpu_sectors_per_frame(int n) { gpu_sectors_per_frame_ = n; }
 	int get_gpu_sectors_per_frame() const { return gpu_sectors_per_frame_; }
+	void set_background(bool on) {
+		if (set_) {
+			set_->set_background(on);
+		}
+	}
 	int get_ring_count() const { return set_? set_->ring_count() : 0; }
 	float get_voxel_size() const { return vox::VOXEL_SIZE_M; }
 	int get_seed() const { return seed_; }

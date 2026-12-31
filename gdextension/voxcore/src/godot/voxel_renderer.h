@@ -86,6 +86,9 @@ public:
 	// pipelines (switches, debug view and stats compiled in; one compile per combination).
 	void set_march_flags(int v) { march_flags_ = v; }
 	int get_march_flags() const { return march_flags_; }
+	// The planet: ground far from the camera is lit as the smooth hill it is, not voxel face by voxel face.
+	void set_far_smooth(bool on) { far_smooth_ = on; }
+	bool get_far_smooth() const { return far_smooth_; }
 	// Sun shadows (Docs/Handoff-SunShadows.md), rings only: 0 off, the march and the objects pass light
 	// everything themselves; 1 they keep the sun's part apart (img_sun_) and the sun pass
 	// (shaders/voxel_shadow.glsl) adds it where a ray towards the sun meets nothing; 2 soft: the rays spread over the sun's
@@ -168,6 +171,7 @@ private:
 	std::atomic<bool> gather_stats_{ false };
 	std::atomic<bool> hidden_{ false };
 	std::atomic<int> march_flags_{ 0 };
+	std::atomic<bool> far_smooth_{ true };
 	std::atomic<int> sun_shadows_{ 0 };
 	std::atomic<float> new_reactive_{ 0.9f };
 	std::atomic<int> ambient_shade_{ 0 };
@@ -263,6 +267,7 @@ private:
 	uint64_t planet_map_version_ = 0;
 	double planet_gpu_ms_ = 0.0;
 	// The planet pass over the images (keep_voxels: the march drew first). Push: sun, sky, ground.
+	void update_planet_map(const Ref<VoxelPlanet> &planet);
 	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart = nullptr);
 	// Into Godot's framebuffer: the images' colour, velocity and depth. False without a velocity buffer.
 	bool run_composite(const Ref<RenderSceneBuffersRD> &rb, RenderSceneDataRD *sd, Vector2i size);

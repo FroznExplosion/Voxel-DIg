@@ -1,0 +1,45 @@
+// The planet's height map (VoxelPlanet), shared by the planet pass (voxel_planet.glsl), which draws the far land from it,
+// and the march (voxel_planet_march.glsl), which lights far voxels by it. The includer has planet.glslinc, the buffer
+// map[] and MAP_S, the texels across a face.
+
+uint map_raw(int f, int i, int j) {
+	int S = MAP_S;
+	uint k = uint(f * S * S + j * S + i);
+	return (map[k >> 1u] >> (16u * (k & 1u))) & 0xFFFFu;
+}
+
+int map_h(int f, int i, int j) {
+	return bitfieldExtract(int(map_raw(f, i, j)), 0, 15);
+}
+
+// The ground's y (level-0 voxels) under unit direction d, bilinear within its face.
+float height_y(vec3 d) {
+	int S = MAP_S;
+	int f = pl_face_of(d);
+	vec2 ts = pl_ts(f, d);
+	vec2 uv = clamp((ts * 0.5 + 0.5) * float(S) - 0.5, vec2(0.0), vec2(float(S) - 1.001));
+	ivec2 i0 = ivec2(floor(uv));
+	vec2 w = uv - vec2(i0);
+	float h00 = float(map_h(f, i0.x, i0.y));
+	float h10 = float(map_h(f, i0.x + 1, i0.y));
+	float h01 = float(map_h(f, i0.x, i0.y + 1));
+	float h11 = float(map_h(f, i0.x + 1, i0.y + 1));
+	return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
+}
+
+float ground_radius(vec3 d) {
+	return pl_radius_at(height_y(d));
+}
+
+vec3 ground_normal(vec3 d) {
+	vec3 t1 = normalize(cross(d, abs(d.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0)));
+	vec3 t2 = cross(d, t1);
+	float eps = 2.0 / float(MAP_S);  // about a texel's angle
+	vec3 p0 = d * ground_radius(d);
+	vec3 d1 = normalize(d + t1 * eps);
+	vec3 d2 = normalize(d + t2 * eps);
+	vec3 p1 = d1 * ground_radius(d1);
+	vec3 p2 = d2 * ground_radius(d2);
+	vec3 n = normalize(cross(p1 - p0, p2 - p0));
+	return dot(n, d) < 0.0 ? -n : n;
+}

@@ -3,6 +3,7 @@
 
 #include "core/planet.h"
 
+#include <cstring>
 #include <algorithm>
 #include <cstdlib>
 
@@ -320,7 +321,14 @@ bool TerrainGen::cave_possible(int level, int32_t bx, int32_t by, int32_t bz, in
 }
 
 bool TerrainGen::blocks(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, CaveBlocks &out) const {
-	return cave_blocks(seed_, cave_max_level_, planet_ ? &chart_ : nullptr, level, bx, by, bz, hmin, hmax, out);
+	if (!cave_blocks(seed_, cave_max_level_, planet_ ? &chart_ : nullptr, level, bx, by, bz, hmin, hmax, out)) {
+		return false;
+	}
+	if (planet_ && level == 0 && !planet_cave_here(bx, by, bz, out)) {
+		out.tunnels = out.chambers = false;
+		return false;
+	}
+	return true;
 }
 
 // The planet's cave noises (Docs/PlanetPlan.md section 16), sampled at world points. Ring 0 (this side
@@ -329,6 +337,61 @@ bool TerrainGen::blocks(int level, int32_t bx, int32_t by, int32_t bz, int32_t h
 // a noise bends by far less than a tunnel's width. Rings 1+ (the GPU's) sample every voxel.
 constexpr int CAVE_STEP_LOG2 = 2;
 constexpr int CAVE_LAT = (16 >> CAVE_STEP_LOG2) + 1;
+
+// Ring 0's samples of a brick (planet_cave_hits blends between them).
+void TerrainGen::planet_cave_lattice(int32_t bx, int32_t by, int32_t bz, const CaveBlocks &cv, CaveLattice &lat) const {
+	constexpr int L = CAVE_LAT, STEP = 1 << CAVE_STEP_LOG2;
+	std::memset(lat, 0, sizeof(lat));
+	for (int z = 0; z < L; ++z) {
+		for (int x = 0; x < L; ++x) {
+			double d[3];
+			planet_dir(chart_, bx * 16.0 + x * STEP, bz * 16.0 + z * STEP, d);
+			for (int y = 0; y < L; ++y) {
+				int32_t p[3];
+				planet_cave_point(d, by * 16.0 + y * STEP, p);
+				const int i = x + L * (y + L * z);
+				if (cv.tunnels) {
+					lat[0][i] = cv.t1.at(p[0], p[1], p[2]);
+					lat[1][i] = cv.t2.at(p[0], p[1], p[2]);
+				}
+				if (cv.chambers) {
+					lat[2][i] = cv.ca.at(p[0], p[1], p[2]);
+					lat[3][i] = cv.cb.at(p[0], p[1], p[2]);
+				}
+			}
+		}
+	}
+}
+
+// May a voxel of a ring 0 brick be carved, by the samples around it? Every blend lies between the samples it is made
+// of (mix rounds towards the lower one, never past it), so where no box of eight samples can, no voxel is: most
+// bricks the noises' bounds (cave_blocks) could not clear are solid rock, and were filled voxel by voxel to find out.
+bool TerrainGen::planet_cave_here(int32_t bx, int32_t by, int32_t bz, const CaveBlocks &cv) const {
+	constexpr int L = CAVE_LAT;
+	CaveLattice lat;
+	planet_cave_lattice(bx, by, bz, cv, lat);
+	for (int z = 0; z + 1 < L; ++z) {
+		for (int y = 0; y + 1 < L; ++y) {
+			for (int x = 0; x + 1 < L; ++x) {
+				int32_t mn[4], mx[4];
+				for (int k = 0; k < 4; ++k) {
+					mn[k] = INT32_MAX;
+					mx[k] = INT32_MIN;
+					for (int c = 0; c < 8; ++c) {
+						const int32_t v = lat[k][(x + (c & 1)) + L * ((y + ((c >> 1) & 1)) + L * (z + (c >> 2)))];
+						mn[k] = std::min(mn[k], v);
+						mx[k] = std::max(mx[k], v);
+					}
+				}
+				auto around = [&](int k) { return mn[k] - 32768 < TUNNEL_WIDTH && mx[k] - 32768 > -TUNNEL_WIDTH; };
+				if ((cv.tunnels && around(0) && around(1)) || (cv.chambers && (2 * mx[2] + mx[3]) / 3 > CHAMBER_THRESHOLD)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
 
 void TerrainGen::planet_cave_hits(int level, int32_t bx, int32_t by, int32_t bz, const CaveBlocks &cv, uint8_t *hit) const {
 	const int32_t s = 1 << level;
@@ -351,26 +414,8 @@ void TerrainGen::planet_cave_hits(int level, int32_t bx, int32_t by, int32_t bz,
 		return;
 	}
 	constexpr int L = CAVE_LAT, STEP = 1 << CAVE_STEP_LOG2;
-	int32_t lat[4][L * L * L] = {};
-	for (int z = 0; z < L; ++z) {
-		for (int x = 0; x < L; ++x) {
-			double d[3];
-			planet_dir(chart_, bx * 16.0 + x * STEP, bz * 16.0 + z * STEP, d);
-			for (int y = 0; y < L; ++y) {
-				int32_t p[3];
-				planet_cave_point(d, by * 16.0 + y * STEP, p);
-				const int i = x + L * (y + L * z);
-				if (cv.tunnels) {
-					lat[0][i] = cv.t1.at(p[0], p[1], p[2]);
-					lat[1][i] = cv.t2.at(p[0], p[1], p[2]);
-				}
-				if (cv.chambers) {
-					lat[2][i] = cv.ca.at(p[0], p[1], p[2]);
-					lat[3][i] = cv.cb.at(p[0], p[1], p[2]);
-				}
-			}
-		}
-	}
+	CaveLattice lat;
+	planet_cave_lattice(bx, by, bz, cv, lat);
 	// Blended along z, then y, then x, at the voxels' centres (odd eighths of a step).
 	constexpr int SH = CAVE_STEP_LOG2 + 1;
 	auto mix = [](int32_t a, int32_t b, int32_t w) { return a + (((b - a) * w) >> SH); };
@@ -453,6 +498,88 @@ int32_t TerrainGen::planet_height(const int32_t p[3], int level) const {
 	return int32_t(h);
 }
 
+// brick_column's heights on the planet, the same bits as height() a column at a time: the noises' corners are
+// hashed once for the brick (eight noises of eight corners each at every one of 324 columns before), and the
+// grid's tangents once a row. False where a noise's cells are too many for it (coarse levels).
+bool TerrainGen::planet_brick_heights(int level, int32_t bx, int32_t bz, BrickColumn &out) const {
+	const int32_t s = 1 << level;
+	const double half = level == 0 ? 0.5 : double(s >> 1);
+	double wa[18], wb[18];
+	for (int i = 0; i < 18; ++i) {
+		const double a = double((bx * 16 + i - 1) * s) + half, b = double((bz * 16 + i - 1) * s) + half;
+		if (std::abs(a) > PLANET_T_MAX * PLANET_FACE_HALF || std::abs(b) > PLANET_T_MAX * PLANET_FACE_HALF) {
+			return false;
+		}
+		wa[i] = planet_warp(a / PLANET_FACE_HALF);
+		wb[i] = planet_warp(b / PLANET_FACE_HALF);
+	}
+	int32_t p[324][3];
+	int32_t lo[3] = { INT32_MAX, INT32_MAX, INT32_MAX }, hi[3] = { INT32_MIN, INT32_MIN, INT32_MIN };
+	for (int z = 0; z < 18; ++z) {
+		for (int x = 0; x < 18; ++x) {
+			double d[3], len2 = 0;  // planet_dir
+			for (int c = 0; c < 3; ++c) {
+				d[c] = chart_.n[c] + wa[x] * chart_.u[c] + wb[z] * chart_.v[c];
+				len2 += d[c] * d[c];
+			}
+			const double inv = 1.0 / std::sqrt(len2);
+			for (int c = 0; c < 3; ++c) {
+				d[c] *= inv;
+			}
+			int32_t *q = p[z * 18 + x];
+			planet_noise_point(d, q);
+			for (int c = 0; c < 3; ++c) {
+				lo[c] = std::min(lo[c], q[c]);
+				hi[c] = std::max(hi[c], q[c]);
+			}
+		}
+	}
+	constexpr int N = int(std::size(PLANET_OCTAVES));
+	NoiseBlock oct[N], mask, ridge;
+	auto fits = [&](int cl) {
+		for (int c = 0; c < 3; ++c) {
+			if ((hi[c] >> cl) - (lo[c] >> cl) > 2) {
+				return false;  // a NoiseBlock holds four corners an axis
+			}
+		}
+		return true;
+	};
+	for (int o = 0; o < N; ++o) {
+		if (PLANET_OCTAVES[o].cell_log2 >= level + 1) {
+			if (!fits(PLANET_OCTAVES[o].cell_log2 + PLANET_NOISE_SHIFT)) {
+				return false;
+			}
+			oct[o].init(seed_, lo, hi, PLANET_OCTAVES[o].cell_log2 + PLANET_NOISE_SHIFT, uint32_t(o + 1));
+		}
+	}
+	mask.init(seed_, lo, hi, 14 + PLANET_NOISE_SHIFT, 100);
+	bool have_ridge = false;
+	for (int i = 0; i < 324; ++i) {
+		const int32_t *q = p[i];
+		int64_t h = PLANET_BASE_HEIGHT;  // planet_height
+		for (int o = 0; o < N; ++o) {
+			if (PLANET_OCTAVES[o].cell_log2 >= level + 1) {
+				h += (int64_t(oct[o].at(q[0], q[1], q[2]) - 32768) * PLANET_OCTAVES[o].amp) >> 15;
+			}
+		}
+		const int64_t m = mask.at(q[0], q[1], q[2]);
+		if (m > 34000) {
+			if (!have_ridge) {
+				have_ridge = true;
+				ridge.init(seed_, lo, hi, 12 + PLANET_NOISE_SHIFT, 101);
+			}
+			h += ((m - 34000) * PLANET_MOUNTAIN_AMP / (65535 - 34000)) * (32768 + int64_t(ridge.at(q[0], q[1], q[2]))) >> 16;
+		}
+		out.h[i] = int32_t(h);
+		const int x = i % 18, z = i / 18;
+		if (x > 0 && x < 17 && z > 0 && z < 17) {
+			out.hmin = std::min(out.hmin, int32_t(h));
+			out.hmax = std::max(out.hmax, int32_t(h));
+		}
+	}
+	return true;
+}
+
 void TerrainGen::brick_column(int level, int32_t bx, int32_t bz, BrickColumn &out) const {
 	out.level = level;
 	out.bx = bx;
@@ -460,6 +587,9 @@ void TerrainGen::brick_column(int level, int32_t bx, int32_t bz, BrickColumn &ou
 	const int32_t s = 1 << level, half = s >> 1;
 	out.hmin = INT32_MAX;
 	out.hmax = INT32_MIN;
+	if (planet_ && planet_brick_heights(level, bx, bz, out)) {
+		return;
+	}
 	for (int z = -1; z <= 16; ++z) {
 		for (int x = -1; x <= 16; ++x) {
 			const int32_t cx = (bx * 16 + x) * s + half, cz = (bz * 16 + z) * s + half;
@@ -612,6 +742,9 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 			const int32_t h = col.at(x, z);
 			const int32_t slope = std::max({ std::abs(col.at(x + 1, z) - h), std::abs(col.at(x - 1, z) - h), std::abs(col.at(x, z + 1) - h), std::abs(col.at(x, z - 1) - h) });
 			const int32_t wx = (col.bx * 16 + x) * s, wz = (col.bz * 16 + z) * s;
+			// The planet's surface and dirt have one value a column (several noises each): worked out once.
+			Value top_v = 0, dirt_v = 0;
+			bool have_top = false, have_dirt = false;
 			for (int y = 0; y < 16; ++y) {
 				const int32_t y_lo = (by * 16 + y) * s;
 				Value v = 0;
@@ -619,7 +752,16 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 					const bool surface = h < y_lo + s + th;  // the voxel above is air
 					// A cave voxel is air, judged at the voxel's centre.
 					if (!caves || !cave(x, y, z, h - (y_lo + half))) {
-						v = value_for(col.level, wx, wz, y_lo, h, slope, surface);
+						const bool top = surface || 2 * h - (2 * y_lo + s) <= 4;  // as value_for
+						if (planet_ && top) {
+							v = have_top ? top_v : (top_v = planet_value_for(col.level, wx, wz, h, slope, true));
+							have_top = true;
+						} else if (planet_ && y_lo + s > h - DIRT_DEPTH) {
+							v = have_dirt ? dirt_v : (dirt_v = planet_value_for(col.level, wx, wz, h, slope, false));
+							have_dirt = true;
+						} else {
+							v = value_for(col.level, wx, wz, y_lo, h, slope, surface);
+						}
 					}
 				}
 				dense[dense_index(x, y, z)] = v;

@@ -80,8 +80,13 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 	pl_chart(pc.chart, g_N, g_U, g_V);
 	const vec3 cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
 	const bool piece = code == 255u;
+	// Far ground lit as a smooth slope (voxel_planet_march.glsl SMOOTH_CODE): from over its voxel's top, or the steps of
+	// the slope would shade each other.
+	const bool slope = !piece && (code & 64u) != 0u;
 	if (piece) {
 		rel += n * (0.5 * pc.cam_frac.w);
+	} else if (slope) {
+		rel += normalize(cam + rel) * (1.5 * pc.cam_frac.w * float(1u << (code & 7u)));
 	}
 	// The point's grid position, by the ray from the camera to it (float32 world positions are too coarse).
 	g_cam = pc.cam.xyz;
@@ -90,7 +95,7 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 	vec3 g = grid_rel(pray_make(cam, rel / dist), dist);
 	int L = 0;
 	ivec3 cell;
-	if (piece) {
+	if (piece || slope) {
 		const ivec3 f = ivec3(floor(g));
 		g_cam = pc.cam.xyz + f;
 		g_frac = g - vec3(f);
@@ -133,7 +138,7 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 #else
 	const float t_end = -ray.od + sqrt(disc);
 #endif
-	return ray_hit(march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece));
+	return ray_hit(march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece || slope));
 }
 #else
 bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
