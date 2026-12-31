@@ -891,6 +891,40 @@ void RingSet::detach_islands_far(const EditOp &op, const IslandLimits &limits) {
 	start_detect(op, limits, false);
 }
 
+void RingSet::count_dig(const EditOp &op) {
+	const std::shared_ptr<const EditList> before = edits_.snapshot();
+	const int layers = dig_layers(op);
+	for (int first = 0; first < layers; first += DIG_JOB_LAYERS) {
+		digs_counting_++;
+		pool_->push(2, [this, op, before, first]() {  // after the rings' builds and what the dig cut loose
+			const auto t0 = std::chrono::steady_clock::now();
+			std::array<uint64_t, 256> n{};
+			vox::count_dig(gen_, before.get(), op, first, first + DIG_JOB_LAYERS, n);
+			std::lock_guard<std::mutex> lock(results_mutex_);
+			dig_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			for (size_t m = 0; m < n.size(); ++m) {
+				dug_[m] += n[m];
+			}
+			dug_n_++;
+		});
+	}
+}
+
+bool RingSet::take_dug(std::array<uint64_t, 256> &out) {
+	if (digs_counting_.load() == 0) {
+		return false;
+	}
+	std::lock_guard<std::mutex> lock(results_mutex_);
+	if (dug_n_ == 0) {
+		return false;
+	}
+	out = dug_;
+	dug_.fill(0);
+	digs_counting_ -= dug_n_;
+	dug_n_ = 0;
+	return true;
+}
+
 struct RingSet::DetectSource {
 	RingSet *set;
 	std::shared_ptr<const EditList> ops;

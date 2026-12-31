@@ -118,6 +118,81 @@ void generate_brick_values(const TerrainGen &gen, const EditList *ops, int32_t b
 	}
 }
 
+int dig_layers(const EditOp &op) {
+	int32_t lo[3], hi[3];
+	op.bounds(lo, hi);
+	return hi[2] <= lo[2] ? 0 : ((hi[2] - 1) >> 4) - (lo[2] >> 4) + 1;
+}
+
+void count_dig(const TerrainGen &gen, const EditList *before, const EditOp &op, int first, int end, DigCount &out) {
+	int32_t lo[3], hi[3];
+	op.bounds(lo, hi);
+	if (hi[0] <= lo[0] || hi[1] <= lo[1] || hi[2] <= lo[2]) {
+		return;
+	}
+	std::vector<uint32_t> near;  // the ops before it that touch it at all
+	if (before) {
+		before->touching(0, 0, lo, hi, near);
+	}
+	Value dense[BRICK_VOXELS];
+	std::vector<uint32_t> which;
+	for (int32_t bz = (lo[2] >> 4) + first; bz < (lo[2] >> 4) + end && bz <= (hi[2] - 1) >> 4; ++bz) {
+		for (int32_t bx = lo[0] >> 4; bx <= (hi[0] - 1) >> 4; ++bx) {
+			TerrainGen::BrickColumn col;
+			bool have = false;
+			for (int32_t by = lo[1] >> 4; by <= (hi[1] - 1) >> 4; ++by) {
+				const int32_t o[3] = { bx * BRICK_VOX, by * BRICK_VOX, bz * BRICK_VOX };
+				const int32_t oh[3] = { o[0] + BRICK_VOX, o[1] + BRICK_VOX, o[2] + BRICK_VOX };
+				if (!op.touches(0, o, oh)) {
+					continue;
+				}
+				if (!have) {
+					gen.brick_column(0, bx, bz, col);
+					have = true;
+				}
+				which.clear();
+				for (uint32_t i : near) {
+					if ((*before)[i].touches(0, o, oh)) {
+						which.push_back(i);
+					}
+				}
+				Value u = 0;
+				const NodeKind kind = gen.classify_brick(col, by, u);
+				if (which.empty() && kind == NodeKind::Empty) {
+					continue;
+				}
+				// All of a brick of one value: a ball or a box holds it when it holds its corners.
+				bool whole = which.empty() && kind == NodeKind::Uniform && op.shape != EditShape::Delta;
+				for (int c = 0; c < 8 && whole; ++c) {
+					whole = op.contains(0, o[0] + (c & 1) * 15, o[1] + ((c >> 1) & 1) * 15, o[2] + (c >> 2) * 15);
+				}
+				if (whole) {
+					out[value_material(u)] += BRICK_VOXELS;
+					continue;
+				}
+				if (kind == NodeKind::Mixed) {
+					gen.fill_brick(col, by, dense);
+				} else {
+					std::fill(dense, dense + BRICK_VOXELS, kind == NodeKind::Uniform ? u : Value(0));
+				}
+				if (!which.empty()) {
+					apply_ops_brick(*before, which, 0, o, dense);
+				}
+				for (int z = 0; z < BRICK_VOX; ++z) {
+					for (int y = 0; y < BRICK_VOX; ++y) {
+						for (int x = 0; x < BRICK_VOX; ++x) {
+							const Value v = dense[dense_index(x, y, z)];
+							if (v != 0 && op.contains(0, o[0] + x, o[1] + y, o[2] + z)) {
+								out[value_material(v)]++;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 bool build_delta(const TerrainGen &gen, const EditList &ops, size_t n, size_t max_uints, DeltaBuild &out) {
 	const auto t0 = std::chrono::steady_clock::now();
 	n = std::min(n, ops.size());

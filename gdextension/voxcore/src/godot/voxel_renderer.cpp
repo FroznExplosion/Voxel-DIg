@@ -132,7 +132,8 @@ struct AmbientPush {
 	float sky[4];        // x: the light left where no sky is seen; y: eye_open
 };
 static_assert(sizeof(AmbientPush) == 112, "push constant layout");
-constexpr uint32_t AMBIENT_ADD_SUN = 1u, AMBIENT_FOGGED = 2u, AMBIENT_VIEW = 4u, AMBIENT_SKY = 8u;  // FLAG_* there
+constexpr uint32_t AMBIENT_ADD_SUN = 1u, AMBIENT_FOGGED = 2u, AMBIENT_VIEW = 4u, AMBIENT_SKY = 8u, AMBIENT_BOUNCE = 16u, AMBIENT_VIEW_BOUNCE = 32u;  // FLAG_* there
+constexpr int DEBUG_VIEW_BOUNCE = 9;   // "Bounce light": the light thrown back, alone
 constexpr int DEBUG_VIEW_AMBIENT = 8;  // setting debug_view "Ambient": the ambient pass draws the share it leaves
 
 // Push constants of voxel_lamp.glsl (std430, 112 bytes).
@@ -346,6 +347,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_eye_open"), &VoxelRenderer::get_eye_open);
 	ClassDB::bind_method(D_METHOD("set_sky_rays", "rays"), &VoxelRenderer::set_sky_rays);
 	ClassDB::bind_method(D_METHOD("get_sky_rays"), &VoxelRenderer::get_sky_rays);
+	ClassDB::bind_method(D_METHOD("set_bounce_light", "on"), &VoxelRenderer::set_bounce_light);
+	ClassDB::bind_method(D_METHOD("get_bounce_light"), &VoxelRenderer::get_bounce_light);
 	ClassDB::bind_method(D_METHOD("set_lamp", "mode", "offset", "strength", "reach_m"), &VoxelRenderer::set_lamp);
 	ClassDB::bind_method(D_METHOD("get_lamp_mode"), &VoxelRenderer::get_lamp_mode);
 	ClassDB::bind_method(D_METHOD("set_ambient_share", "share"), &VoxelRenderer::set_ambient_share);
@@ -379,7 +382,7 @@ void VoxelRenderer::_notification(int p_what) {
 		return;
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_prev_depth_, img_normal_, img_velocity_, img_sun_, img_lamp_, lamp_pipeline_, lamp_shader_, planet_lamp_pipeline_, planet_lamp_shader_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, sky_pipeline_, sky_shader_, planet_sky_pipeline_, planet_sky_shader_, img_sky_, img_prev_sky_, img_sky_soft_, stats_buf_,
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_prev_depth_, img_normal_, img_velocity_, img_sun_, img_lamp_, lamp_pipeline_, lamp_shader_, planet_lamp_pipeline_, planet_lamp_shader_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, sky_pipeline_, sky_shader_, planet_sky_pipeline_, planet_sky_shader_, img_sky_, img_prev_sky_, img_sky_soft_, planet_bounce_pipeline_, planet_bounce_shader_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
 				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_, planet_water_pipeline_, planet_water_shader_ }) {
@@ -734,9 +737,14 @@ bool VoxelRenderer::ensure_init() {
 	if (pool_buf_.is_valid()) {
 		sky_shader_ = compile("res://shaders/voxel_sky.glsl", "VoxelSky");
 		planet_sky_shader_ = compile("res://shaders/voxel_sky.glsl", "VoxelSkyPlanet", "#define PLANET\n");
+		planet_bounce_shader_ = compile("res://shaders/voxel_sky.glsl", "VoxelSkyBouncePlanet", "#define PLANET\n#define BOUNCE\n");
 	}
 	if (sky_shader_.is_valid()) {
 		sky_pipeline_ = rd_->compute_pipeline_create(sky_shader_);
+	}
+	if (planet_bounce_shader_.is_valid()) {
+		planet_bounce_pipeline_ = rd_->compute_pipeline_create(planet_bounce_shader_);
+		bounce_light_buf_ = rd_->uniform_buffer_create(64);
 	}
 	if (planet_sky_shader_.is_valid()) {
 		planet_sky_pipeline_ = rd_->compute_pipeline_create(planet_sky_shader_);
@@ -790,7 +798,7 @@ bool VoxelRenderer::ensure_init() {
 void VoxelRenderer::free_images() {
 	prev_sky_ok_ = false;
 	prev_depth_ok_ = false;
-	for (RID *r : { &img_sky_, &img_prev_sky_, &img_sky_soft_, &img_color_, &img_depth_, &img_prev_depth_, &img_normal_, &img_velocity_, &img_sun_, &img_lamp_ }) {
+	for (RID *r : { &img_sky_, &img_prev_sky_, &img_sky_soft_, &img_bounce_, &img_prev_bounce_, &img_bounce_soft_, &img_color_, &img_depth_, &img_prev_depth_, &img_normal_, &img_velocity_, &img_sun_, &img_lamp_ }) {
 		if (r->is_valid()) {
 			rd_->free_rid(*r);
 			*r = RID();
@@ -825,6 +833,9 @@ void VoxelRenderer::ensure_images(Vector2i size) {
 	img_sky_ = make(RenderingDevice::DATA_FORMAT_R32G32B32A32_SFLOAT, true);
 	img_prev_sky_ = make(RenderingDevice::DATA_FORMAT_R32G32B32A32_SFLOAT, true);
 	img_sky_soft_ = make(RenderingDevice::DATA_FORMAT_R16G16_SFLOAT, true);
+	img_bounce_ = make(RenderingDevice::DATA_FORMAT_R32G32B32A32_SFLOAT, true);
+	img_prev_bounce_ = make(RenderingDevice::DATA_FORMAT_R32G32B32A32_SFLOAT, true);
+	img_bounce_soft_ = make(RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT, true);
 	img_size_ = size;
 }
 
@@ -1433,7 +1444,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		// The other debug views draw what they show whole: nothing is kept apart for them.
 		const int view = int(rp.sky_color[3]);
 		shadows = sun_shadows_ != 0 && (view == 0 || view == DEBUG_VIEW_SHADOW) && (planet ? planet_shadow_pipeline_ : shadow_pipeline_).is_valid();
-		ambient = (ambient_shade_ != 0 || ambient_share_ >= 0.0f) && (view == 0 || view == DEBUG_VIEW_AMBIENT) && (planet ? planet_ambient_pipeline_ : ambient_pipeline_).is_valid();
+		ambient = (ambient_shade_ != 0 || ambient_share_ >= 0.0f) && (view == 0 || view == DEBUG_VIEW_AMBIENT || view == DEBUG_VIEW_BOUNCE) && (planet ? planet_ambient_pipeline_ : ambient_pipeline_).is_valid();
 		lamp_lit_ = lamp.mode != 0 && lamp.strength > 0.0f && lamp.reach > 0.0f && view == 0 && (planet ? planet_lamp_pipeline_ : lamp_pipeline_).is_valid();
 		sun_split = shadows || ambient || lamp_lit_;
 		rp.flags = (uint32_t(int(march_flags_)) & ~RINGS_FLAG_SUN_SPLIT) | (sun_split ? RINGS_FLAG_SUN_SPLIT : 0u);
@@ -1976,8 +1987,13 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 
 // The sky pass (Docs/Handoff-Lighting.md step 3): how much open sky each face sees, into img_sky_soft_. False: no pipeline.
 bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const float *chart) {
-	const RID shader = chart ? planet_sky_shader_ : sky_shader_;
-	const RID pipeline = chart ? planet_sky_pipeline_ : sky_pipeline_;
+	const bool bounce = chart && bounce_light_ && planet_bounce_pipeline_.is_valid();
+	if (bounce != bounce_seen_) {
+		prev_sky_ok_ = false;  // (nothing thrown back is known for what the sky's average knows)
+	}
+	bounce_seen_ = bounce;
+	const RID shader = bounce ? planet_bounce_shader_ : (chart ? planet_sky_shader_ : sky_shader_);
+	const RID pipeline = bounce ? planet_bounce_pipeline_ : (chart ? planet_sky_pipeline_ : sky_pipeline_);
 	if (!pipeline.is_valid()) {
 		return false;
 	}
@@ -2005,6 +2021,7 @@ bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_
 		sp.changed[3] = float(half + SKY_CHANGE_REACH_M / vox::VOXEL_SIZE_M);
 	}
 	std::swap(img_sky_, img_prev_sky_);
+	std::swap(img_bounce_, img_prev_bounce_);
 	TypedArray<Ref<RDUniform>> u;
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_depth_));
@@ -2016,6 +2033,23 @@ bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_prev_sky_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_sky_soft_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 9, img_prev_depth_));
+	if (bounce) {
+		PackedByteArray l;
+		l.resize(64);
+		float *v = reinterpret_cast<float *>(l.ptrw());
+		const float len = std::max(1e-6f, std::sqrt(rp.sun_dir[0] * rp.sun_dir[0] + rp.sun_dir[1] * rp.sun_dir[1] + rp.sun_dir[2] * rp.sun_dir[2]));
+		for (int k = 0; k < 4; ++k) {
+			v[k] = k < 3 ? rp.sun_dir[k] / len : 0.0f;
+			v[4 + k] = rp.sun_color[k];
+			v[8 + k] = rp.sky_color[k];
+			v[12 + k] = rp.ground_color[k];
+		}
+		rd_->buffer_update(bounce_light_buf_, 0, 64, l);
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 10, img_bounce_));
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 11, img_prev_bounce_));
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 12, img_bounce_soft_));
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 13, bounce_light_buf_));
+	}
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	for (uint32_t soft = 0; soft < 2; ++soft) {
@@ -2050,7 +2084,8 @@ void VoxelRenderer::run_ambient(RenderSceneDataRD *sd, const PackedByteArray &ri
 	ap.sun_color[3] = ambient_shade_ != 0 ? corner_dark_.load() : 0.0f;
 	ap.size[0] = size.x;
 	ap.size[1] = size.y;
-	ap.flags = (add_sun ? AMBIENT_ADD_SUN : 0u) | (chart ? 0u : AMBIENT_FOGGED) | (view ? AMBIENT_VIEW : 0u) | (sky ? AMBIENT_SKY : 0u);
+	ap.flags = (add_sun ? AMBIENT_ADD_SUN : 0u) | (chart ? 0u : AMBIENT_FOGGED) | (view ? AMBIENT_VIEW : 0u) | (sky ? AMBIENT_SKY : 0u) |
+			(sky && bounce_seen_ ? AMBIENT_BOUNCE | (int(rp.sky_color[3]) == DEBUG_VIEW_BOUNCE ? AMBIENT_VIEW_BOUNCE : 0u) : 0u);
 	ap.sky[0] = sky_floor_;
 	ap.sky[1] = eye_open_;
 	ap.objects = objects;
@@ -2070,6 +2105,7 @@ void VoxelRenderer::run_ambient(RenderSceneDataRD *sd, const PackedByteArray &ri
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, objects_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_sky_soft_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_bounce_soft_));
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	const int64_t cl = rd_->compute_list_begin();

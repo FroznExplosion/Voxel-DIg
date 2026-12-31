@@ -19,6 +19,7 @@
 #include "core/terrain_gen.h"
 #include "core/world.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -207,6 +208,12 @@ public:
 	// Look for the islands of an op that may cut terrain loose (a carve), on a worker, from the generator and
 	// the log (core/far_terrain), as FarSectors wakes sectors for collision. Main thread.
 	void detach_islands_far(const EditOp &op, const IslandLimits &limits = IslandLimits());
+	// Count what a carve about to be added takes, by material, on a worker (core/far_terrain.h count_dig). Main thread.
+	void count_dig(const EditOp &op);
+	// What the counts finished since the last call came to, added up; false when none has.
+	bool take_dug(std::array<uint64_t, 256> &out);
+	int digs_counting() const { return digs_counting_.load(); }  // jobs: on the workers, or finished and not taken
+	double dig_count_ms() const { std::lock_guard<std::mutex> lock(results_mutex_); return dig_ms_; }  // of the workers, all digs so far
 	// Finished far detections: each piece leaves the world (one carve op, every ring) and is appended to `out`.
 	// A detection whose pieces a later op touches is run again. Main thread.
 	void take_far_islands(std::vector<Detached> &out);
@@ -320,6 +327,11 @@ private:
 	std::vector<std::unordered_map<uint64_t, std::shared_ptr<const ColumnHeights>>> cache_;
 	std::shared_ptr<const ColumnHeights> column_heights(int ring, int32_t sx, int32_t sz);
 	void evict_columns(int ring, int axis, int32_t from, int32_t n);
+	std::atomic<int> digs_counting_{ 0 };
+	static constexpr int DIG_JOB_LAYERS = 8;  // of bricks: a big dig is counted by several workers
+	double dig_ms_ = 0;                // under results_mutex_
+	std::array<uint64_t, 256> dug_{};  // under results_mutex_
+	int dug_n_ = 0;                    // ... digs in it
 	std::unique_ptr<JobPool> pool_;
 	mutable std::mutex results_mutex_;
 	std::vector<std::unique_ptr<Build>> results_;

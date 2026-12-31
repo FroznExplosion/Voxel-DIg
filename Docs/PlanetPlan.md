@@ -592,3 +592,31 @@ check (`--part=cross` 1) asks for no lacking frame and FAILS: 12 and 14 on a nea
 
 **Limits.** With other programs taking 90% of the CPU the flight still had gaps (701 of 3202 frames). Hills past 820 m throw no shadow onto the voxels. The height
 map's texels are 3 m: digs under ~2 m vanish past 820 m. Still failing, as before: `--part=caves` 5 (the dry pit's colour).
+
+## 24. What digs take, ore, and light thrown back (2026-12-31)
+
+Two ideas from Svet ([SvetNotes.md](SvetNotes.md)), built our own way, and what the first is for.
+
+- **Digs are counted** (`core/far_terrain.h count_dig`, `VoxelRings.count_digs`, `take_dug`): the solid voxels inside each carve, by material, in the world the generator and the
+  log before it make. On workers, so the main thread pays nothing, and the same whatever the rings hold: far digs, digs while ring 0 is still built, digs just before the rings are
+  left. Shown under the crosshair, kept as totals (`PlanetScene.mined`) in the save. A voxel is taken as 5 cm cubed (0.125 L), though the grid's are 3.6 to 5.4 cm wide.
+  Not counted: pieces that break off and fall. Building costs nothing yet, so dirt can be made and dug again.
+- **Ore** (`core/terrain_gen.cpp ore_*`, `shaders/terrain_gen.glslinc tg_ore_*`): coal, iron, copper and gold, lumps of up to 2.7 m in reach in the planet's rock (gold half that, and only below 40 m over
+  the sea). The world is cut into cells of 12.8 m; a third hold one, wholly inside, so a voxel asks its own cell alone. It lies at points of the world, so every area's
+  grid has the same. Rock only: it shows on cliffs, in caves and in digs, never through soil. 0.39% of deep rock. Rings 1 and 2 show it in the top 10 m, coarser ones not.
+  Old saves load: a dig stays a dig, untouched rock may be ore now. Not in the flat world.
+- **Light thrown back** (`voxel_sky.glsl` BOUNCE, setting `bounce_light`): the sky pass's rays, where they meet ground, look on to the sun; what is lit sends its colour
+  back. One bounce, of the sun alone (not the lantern's, not the sky's), averaged with the open sky. The planet only, with Ambient Shade at Corners and sky. Off, the old shader runs.
+
+| | before | now |
+|---|---|---|
+| ring 0 built, worker time (`gen_cost_probe`, two runs each, in turn) | 1457, 1443 ms | 1530, 1517 ms |
+| ring 0's voxel pool at its fullest (`planet_pool_probe`, limit 85%) | 73% | 76% |
+| sky pass, open ground / pit / overhang | 0.42 / 0.35 / 0.36 ms | 0.91 / 0.56 / 0.66 ms |
+| a 20 m dig counted, to the last voxel | - | 0.6 s (2.8 s of the workers') |
+
+**Checked.** `dig_count_probe` 7 (new: the count is what a walk over the ground finds, to the voxel; nothing twice; two grids take the same ore to 2%), `gpu_gen_probe` 12, `gpu_ring_probe` 60,
+`--planet-shots --part=ore` 4 (new), `--shadow --part=ambient-bounce` 3 (new: within 0.010 of exact CPU rays on average, of 0.054-0.060). Known to fail, on the build before too: `ambient-apart` 25 (the cube edge, shadows Off).
+
+**Not settled: the fastest flight.** With other programs taking 20-75% of the CPU, `walk_ground_probe` had ring 0 under the camera at 60 m/s in 100 and 95% of frames (the build before: 85 and 71%), at 100 m/s in
+24 and 7% (52 and 10%). `--part=cross` was not rerun. Both want a quiet PC.

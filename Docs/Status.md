@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-31: Digs are counted, ore in the rock, light thrown back
+
+[PlanetPlan.md](PlanetPlan.md) section 24. On the planet every dig says what it took, by material, and the save keeps the totals; coal, iron, copper and gold lie in the rock;
+ground in the sun lights what is around it (setting `bounce_light`, 0.2-0.5 ms). New: `dig_count_probe` 7, `--planet-shots --part=ore` 4, `--shadow --part=ambient-bounce` 3.
+
 ## 2026-12-30: Six rings, smooth far ground, no gaps in flight
 
 [PlanetPlan.md](PlanetPlan.md) section 23. Voxels to 820 m, then the smooth map; far voxels are lit by the slope. Edits look the same on coming back (`--part=keep` 3/3),

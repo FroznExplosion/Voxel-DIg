@@ -10,7 +10,7 @@ extends Node
 ## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
 ## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|ore` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -127,6 +127,8 @@ func _run() -> void:
 		await _spring()
 	if part == "" or part == "flow":
 		await _flow_look()
+	if part == "" or part == "ore":
+		await _ore()
 	if part == "save":
 		await _save_part()
 	if part == "load":
@@ -1706,3 +1708,70 @@ func _hill() -> Array:
 			if ok:
 				return [d, down]
 	return [Vector3.UP, Vector3.RIGHT]
+
+
+## Ore (section 24): the nearest deposits to a spot on land found by asking the voxels, dug open and looked at from near and from
+## further than ring 0 reaches; what those digs took in the scene's count, on the screen and, saved and read back, in a save.
+func _ore() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var land := _find(15.0, 60.0, true)
+	var ground := scene.planet.surface_radius(land)
+	var side := land.cross(Vector3.RIGHT).normalized()
+	cam.look_from(land * (ground + 2.0), land * ground + side * 10.0)
+	await _settled()
+	# Ring 0's rock under the spot, every 40 cm down to 12 m: the middle of the shallowest lump of each kind.
+	var g: Vector3 = scene.world.world_to_grid(land * ground)
+	var best := {}
+	for y in range(20, 240, 8):
+		for z in range(-440, 440, 8):
+			for x in range(-440, 440, 8):
+				var c := Vector3i(int(g.x) + x, int(g.y) - y, int(g.z) + z)
+				var m: int = (scene.world.debug_voxel(0, c) >> 16) & 255
+				if m in PlanetTool.ORES and not best.has(m):
+					best[m] = c
+	check("ore within 22 m of a spot, in the top 12 m", best.size() >= 1, "%s" % [best.keys().map(VoxelRings.material_name)])
+	var had := scene.mined.duplicate()
+	var n := 0
+	for m: int in best:
+		var p: Vector3 = scene.world.grid_to_world(Vector3(best[m]))
+		var up := p.normalized()
+		var top := scene.planet.surface_radius(up)
+		for h in range(0, int(top - p.length()) + 1, 1):
+			scene.edit_sphere(up * (top - h), 1.6 if h < 2 else 1.3, 0, 0)
+			await _frames(3)
+		await _settled()
+		var way := up.cross(Vector3.RIGHT).normalized()
+		cam.look_from(up * (top + 1.7) + way * 1.2, p)
+		await _settled()
+		tool_shown(true)
+		await _shot_here("ore_%s" % VoxelRings.material_name(m).replace(" ", "_"))
+		tool_shown(false)
+		n += 1
+		if n == 1:
+			cam.look_from(up * (top + 45.0) + way * 20.0, p)
+			await _settled()
+			await _shot_here("ore_from_50_m")
+	await _wait(func() -> bool: return not scene.world.is_counting_digs(), 5000)
+	await _frames(3)
+	var ores := 0
+	for m: int in best:
+		ores += 1 if int(scene.mined.get(m, 0)) > int(had.get(m, 0)) else 0
+	check("what was dug is counted, ore by ore", ores == best.size() and int(scene.mined.get(3, 0)) > 0, ", ".join(PlanetTool.volumes(scene.mined)))
+	# Just after a dig the rings are thrown away: its count still comes.
+	var before := int(scene.mined.get(2, 0)) + int(scene.mined.get(3, 0))
+	var away := (land + side * 0.02).normalized()
+	scene.edit_sphere(away * scene.planet.surface_radius(away), 6.0, 0, 0)
+	scene._build_rings(cam.global_position)
+	await _wait(func() -> bool: return int(scene.mined.get(2, 0)) + int(scene.mined.get(3, 0)) > before, 8000)
+	await _frames(90)  # (several workers count it)
+	var got := (int(scene.mined.get(2, 0)) + int(scene.mined.get(3, 0)) - before) * PlanetTool.VOXEL_M3
+	check("a dig just before the rings are left is counted", got > 200.0, "%.0f m³ of a half ball of 452" % got)
+	var state: Dictionary = bytes_to_var(scene.saver._state())
+	check("the save keeps it", state.get("mined", {}) == scene.mined, "%d materials" % scene.mined.size())
+	await _settled()
+
+
+## The label of what a dig took, in a picture without the mouse captured.
+func tool_shown(on: bool) -> void:
+	scene.tool.shown = on

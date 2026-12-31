@@ -100,6 +100,7 @@ func give_world() -> void:
 func give_player() -> void:
 	scene.tool.size_index = clampi(int(state.get("size_index", scene.tool.size_index)), 0, PlanetTool.SIZES.size() - 1)
 	scene.tool.bucket_units = maxi(0, int(state.get("bucket_units", 0)))
+	scene.mined = state.get("mined", {})
 	if state.get("walking", false):
 		scene.walker.place(state.feet)
 		scene.camera.move_enabled = false
@@ -117,6 +118,7 @@ func _state() -> PackedByteArray:
 		"feet": scene.walker.feet,
 		"size_index": scene.tool.size_index,
 		"bucket_units": scene.tool.bucket_units,
+		"mined": scene.mined,
 	})
 
 
@@ -203,6 +205,7 @@ func save_now() -> bool:
 	if _task >= 0:
 		_land_task()
 	scene._finish_import()
+	scene.finish_digs()
 	scene._sync_masks()
 	scene.water.finish_save()
 	_water = null

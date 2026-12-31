@@ -323,6 +323,7 @@ void brick_pass(const bool write) {
 		cflags = cv_flags(level, bx, by, bz, hmin, hmax);
 	}
 #endif
+	cflags |= tg_ore_flag(pc.seed, level, bx, by, bz, hmin, hmax);
 	uint u;
 	const uint kind = tg_classify_flags(pc.seed, level, bx, by, bz, hmin, hmax, cflags, u);
 
@@ -379,9 +380,9 @@ void brick_pass(const bool write) {
 		const int h = s_hs[(z + 1) * 18 + (x + 1)];
 		const int slope = max(max(abs(s_hs[(z + 1) * 18 + (x + 2)] - h), abs(s_hs[(z + 1) * 18 + x] - h)),
 				max(abs(s_hs[(z + 2) * 18 + (x + 1)] - h), abs(s_hs[z * 18 + (x + 1)] - h)));
-		v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope, 0u) : (kind == 1u ? u : 0u);
+		v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope, cflags & TG_ORE_FLAG) : (kind == 1u ? u : 0u);
 #if TG_CAVE_MAX_LEVEL > 0
-		if (cflags != 0u && kind == 2u && v[i] != 0u) {
+		if ((cflags & 3u) != 0u && kind == 2u && v[i] != 0u) {
 			const int hs2 = s >> 1, ylo = (by * 16 + y) * s;
 			if (cv_cave(cflags, ivec3((bx * 16 + x) * s + hs2, ylo + hs2, (bz * 16 + z) * s + hs2), h - (ylo + hs2))) {
 				v[i] = 0u;

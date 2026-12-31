@@ -60,7 +60,7 @@ const PENDING_SETTLED_FRAMES := 3
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
 ## The settings used here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"cave_dark", &"lamp", &"debug_view", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"cave_dark", &"bounce_light", &"lamp", &"debug_view", &"vsync", &"max_fps"]
 const MENU_KEYS := [
 	["Esc", "this menu (opening frees the mouse)"],
 	["Left click", "capture the mouse (look with it)"],
@@ -138,6 +138,8 @@ var walker: PlanetWalker
 var tool: PlanetTool
 var lantern: Lantern
 var saver: PlanetSaver
+## What was dug so far: material -> voxels (VoxelRings.take_dug), kept in the save.
+var mined := {}
 var options: OptionsMenu
 var _hud: Label
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
@@ -251,6 +253,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			r.set_ambient_shade(int(value))
 		elif id == &"cave_dark":
 			r.set_sky_floor(Settings.CAVE_LIGHT[int(value)])
+		elif id == &"bounce_light":
+			r.set_bounce_light(int(value) == 1)
 		elif id == &"debug_view":
 			r.set_debug_view(int(value))
 
@@ -287,8 +291,40 @@ func _new_water(r: VoxelRings) -> VoxelWater:
 func _put_in_play() -> void:
 	world.islands_enabled = true
 	world.set_mask_journal(true)
+	world.count_digs = true
 	physics.set_water(water)
 	water.set_paused(false)
+
+
+## What digs came to, as the workers finish counting: of the rings in play, and of those just left.
+func _take_dug() -> void:
+	var from: Array[VoxelRings] = [world]
+	for box: Array in _retired:
+		if box[2].is_counting_digs():
+			box[3] = RETIRE_FRAMES  # not freed before it is done
+		from.append(box[2])
+	if not _import_from.is_empty():
+		from.append(_import_from[2])
+	for r in from:
+		var got := r.take_dug()
+		if got.is_empty():
+			continue
+		for m: int in got:
+			mined[m] = int(mined.get(m, 0)) + int(got[m])
+		saver.changed()
+		tool.dug(got)
+
+
+## Every dig made so far is in `mined` (the scene ends: a few ms waited for).
+func finish_digs() -> void:
+	while true:
+		_take_dug()
+		var busy := world.is_counting_digs()
+		for box: Array in _retired:
+			busy = busy or box[2].is_counting_digs()
+		if not busy or world.is_waiting_for_edits():
+			return
+		OS.delay_msec(1)
 
 
 ## Edits the simulations made (pieces cut loose, pieces settled) into the list and the next area's rings.
@@ -694,6 +730,7 @@ func _process(delta: float) -> void:
 	physics.update(Vector3.ZERO, false, 1.0)
 	physics.step_bodies(delta)
 	_sync_masks()
+	_take_dug()
 	saver.frame()
 	if _warm != null:
 		_warm.update(camera.global_position, 0.5, 1 << 16)
@@ -732,4 +769,4 @@ func _process(delta: float) -> void:
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0)),
 			"" if int(physics.get_body_stats().get("bodies", 0)) == 0 else ", %d loose pieces" % int(physics.get_body_stats().bodies),
-			tool.bucket_units * water.get_unit_m3(), ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble) + ("" if saver.note == "" else "\n" + saver.note)]
+			tool.bucket_units * water.get_unit_m3(), ("" if mined.is_empty() else "\ndug: " + ", ".join(PlanetTool.volumes(mined))) + ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble) + ("" if saver.note == "" else "\n" + saver.note)]

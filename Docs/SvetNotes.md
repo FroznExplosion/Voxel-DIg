@@ -12,10 +12,10 @@ source was its Episode 1 video. No code was taken.
 | Near drawing | compute ray march, two levels of skipping | compute ray march, three levels, and a height pyramid over the ground; curved cells |
 | Far drawing | **triangles**: five coarser levels (2-4 km) greedy-meshed and rasterised (ADR-0095), then a height field to 20 km | the same march through 6 rings (820 m), then a height map of the whole planet |
 | Generation | CPU workers | ring 0 on the CPU, rings 1-5 on the GPU |
-| Edits | bits cleared in place, exact counts per material | a log of edits, replayed into any sector built later; no counts per material |
+| Edits | bits cleared in place, exact counts per material | a log of edits, replayed into any sector built later; exact counts per material (since 2026-12-31) |
 | Falling pieces | an integer flood over 0.8 m cells, capped; fixed-point bodies | voxel-exact pieces, Jolt bodies, breaking on impact, water |
 | Water | wave and optics shaders | flowing columns with conserved volume, and the sea |
-| Light | baked and probe bounce light, coloured glass, fog volumes, clouds, night sky | sun shadows, corner and sky shade, a lantern; no bounce light |
+| Light | baked and probe bounce light, coloured glass, fog volumes, clouds, night sky | sun shadows, corner and sky shade, a lantern, one bounce of the sun (since 2026-12-31) |
 | The rest | sound with occlusion, network play, an editor | none yet |
 
 **Speed.** Not one test on one machine, so only the size of it: Svet's primary rays 1.4-2.2 ms (RTX 3080 Laptop, from 960 x 540) and
@@ -29,8 +29,8 @@ On a planet the ground curves away and the height map takes over at 820 m, so th
 - Far voxels lit by the slope's normal instead of the face's (its ADR-0042): PlanetPlan section 23.
 - What is in front of the player is built first: rings that lead the camera, the next area's build at low priority.
 
-**Worth taking next**
-- **Counts per material from a dig.** An `AND` and a bit count over the masks. Mining ore needs exactly this, and our leaf masks suit it.
-- Bounce light, once caves and bases matter for the look.
+- (2026-12-31, PlanetPlan section 24) Counts per material from a dig; bounce light, one bounce of the sun by the rays the sky pass already has.
+
+**Left, for when it is wanted:** sound with occlusion, clouds and fog volumes, coloured glass, network play.
 
 **Not worth it here:** 8^3 bricks and two levels (our three levels skip 64 voxels at a time and are measured), rasterised far levels.

@@ -187,6 +187,13 @@ constexpr int32_t CHAMBER_THRESHOLD = 50000;
 // brick uniform when both are false). The GLSL port computes the same flags.
 } // namespace
 
+// An ore deposit (below): its middle and how far it reaches at most, in quarter voxels.
+struct Deposit {
+	int32_t c[3] = { 0, 0, 0 };
+	int32_t r = 0;  // 0: none
+	Value v = 0;
+};
+
 struct CaveBlocks {
 	NoiseBlock t1, t2, ca, cb;
 	bool tunnels = false, chambers = false;
@@ -278,6 +285,47 @@ constexpr uint32_t CLIFF = rgb565(128, 124, 118);
 constexpr uint32_t SNOW[2] = { rgb565(236, 240, 246), rgb565(222, 228, 238) };
 constexpr uint32_t SAND[2] = { rgb565(204, 186, 140), rgb565(190, 172, 128) };
 
+// Ore (Docs/PlanetPlan.md section 24; mirrored in shaders/terrain_gen.glslinc tg_ore_*). The planet's space (quarter
+// voxels, planet_cave_point) is cut into cells of 12.8 m; some hold one deposit, wholly inside the cell, so a point
+// asks its own cell only. A deposit is a lump: solid in its middle, ragged by a noise towards its rim. It takes the
+// place of rock alone (a cliff's too), never of soil or a cave's air.
+constexpr int ORE_CELL_LOG2 = 10;
+constexpr uint32_t ORE_SHARE = 88;         // of 256 cells
+constexpr int32_t ORE_REACH = 256;         // the most a deposit reaches from its middle: 3.2 m
+constexpr int ORE_MAX_LEVEL = 2;           // coarser rings (from ~100 m away) show plain rock
+constexpr int32_t ORE_DEPTH_FAR = 200;     // rings 1+: the top 10 m only (as the caves: deep down nothing is seen from there)
+// (Where the noise would have to be over 0.73 there is as good as none: a deposit ends there, at 0.85 of its radius.)
+inline int32_t ore_end(int32_t r) { return (r * 218) >> 8; }
+constexpr int ORE_NOISE_LOG2 = 5;          // 40 cm
+constexpr int32_t ORE_GOLD_Y = 4400;       // gold only below 40 m over the sea
+constexpr uint32_t ORE_COLOURS[4] = { rgb565(44, 42, 46), rgb565(168, 84, 52), rgb565(64, 156, 126), rgb565(236, 188, 52) };
+
+Deposit ore_deposit(uint32_t seed, int32_t x, int32_t y, int32_t z) {
+	Deposit d;
+	const uint32_t h = hash5(seed, x, y, z, 300);
+	if ((h & 255u) >= ORE_SHARE) {
+		return d;
+	}
+	const uint32_t p = hash5(seed, x, y, z, 301);
+	constexpr int32_t ROOM = (1 << ORE_CELL_LOG2) - 2 * ORE_REACH;
+	const int32_t cell[3] = { x, y, z };
+	int64_t far2 = 0;
+	for (int k = 0; k < 3; ++k) {
+		d.c[k] = cell[k] * (1 << ORE_CELL_LOG2) + ORE_REACH + int32_t((p >> (10 * k)) & 1023u) * ROOM / 1024;
+		far2 += int64_t(d.c[k]) * d.c[k];
+	}
+	const uint32_t kind = (h >> 8) & 255u;
+	int ore = kind < 96 ? 0 : (kind < 176 ? 1 : (kind < 224 ? 2 : 3));
+	constexpr int64_t GOLD_R = (int64_t(PLANET_R0_M / PLANET_VOXEL_M + 0.5) + ORE_GOLD_Y) * (1 << PLANET_NOISE_SHIFT);
+	if (ore == 3 && far2 > GOLD_R * GOLD_R) {
+		ore = 1;
+	}
+	d.r = 128 + int32_t((h >> 16) & 127u);  // 1.6 to 3.2 m
+	d.r = ore == 3 ? d.r / 2 : d.r;
+	d.v = make_value(ORE_COLOURS[ore], GMAT_COAL + uint32_t(ore));
+	return d;
+}
+
 inline int32_t solid_threshold(int32_t s) {
 	return (3 * s + 7) / 8;  // a coarse voxel is ground when >= 3/8 of its height span is
 }
@@ -321,14 +369,36 @@ bool TerrainGen::cave_possible(int level, int32_t bx, int32_t by, int32_t bz, in
 }
 
 bool TerrainGen::blocks(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, CaveBlocks &out) const {
-	if (!cave_blocks(seed_, cave_max_level_, planet_ ? &chart_ : nullptr, level, bx, by, bz, hmin, hmax, out)) {
-		return false;
+	if (!planet_ || level != 0) {
+		return cave_blocks(seed_, cave_max_level_, planet_ ? &chart_ : nullptr, level, bx, by, bz, hmin, hmax, out);
 	}
-	if (planet_ && level == 0 && !planet_cave_here(bx, by, bz, out)) {
+	// Ring 0 on the planet: classify_brick asks, then fill_brick of the same brick, on the same thread. The answer is
+	// kept, for it is the dear part of a brick of plain rock (the noises' samples: planet_cave_here).
+	struct Last {
+		uint32_t seed = 0;
+		int32_t at[5] = { 0, 0, 0, 0, 0 };
+		float q[4] = { 0, 0, 0, 0 };
+		bool have = false, caves = false;
+		CaveBlocks cv;
+	};
+	thread_local Last last;
+	const int32_t at[5] = { bx, by, bz, hmin, hmax };
+	if (!last.have || last.seed != seed_ || !std::equal(at, at + 5, last.at) || !std::equal(chart_q_, chart_q_ + 4, last.q)) {
+		last.have = true;
+		last.seed = seed_;
+		std::copy(at, at + 5, last.at);
+		std::copy(chart_q_, chart_q_ + 4, last.q);
+		last.caves = cave_blocks(seed_, cave_max_level_, &chart_, 0, bx, by, bz, hmin, hmax, last.cv) && planet_cave_here(bx, by, bz, last.cv);
+		if (!last.caves) {
+			last.cv.tunnels = last.cv.chambers = false;
+		}
+	}
+	if (last.caves) {
+		out = last.cv;
+	} else {
 		out.tunnels = out.chambers = false;
-		return false;
 	}
-	return true;
+	return last.caves;
 }
 
 // The planet's cave noises (Docs/PlanetPlan.md section 16), sampled at world points. Ring 0 (this side
@@ -603,6 +673,111 @@ void TerrainGen::brick_column(int level, int32_t bx, int32_t bz, BrickColumn &ou
 	}
 }
 
+const char *material_name(uint32_t m) {
+	switch (m) {
+		case GMAT_GRASS: return "turf";
+		case GMAT_DIRT: return "dirt";
+		case GMAT_ROCK: return "rock";
+		case GMAT_SAND: return "sand";
+		case GMAT_SNOW: return "snow";
+		case GMAT_COAL: return "coal";
+		case GMAT_IRON: return "iron ore";
+		case GMAT_COPPER: return "copper ore";
+		case GMAT_GOLD: return "gold ore";
+		default: return "";
+	}
+}
+
+// The ball around the brick (its cells are up to 1.1 times as wide as high, and skewed) against the deposits of the
+// cells it reaches into.
+bool TerrainGen::ore_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const {
+	Deposit found[8];
+	return ore_near(level, bx, by, bz, hmin, hmax, found) > 0;
+}
+
+int TerrainGen::ore_near(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, Deposit found[8]) const {
+	if (!planet_ || level > ORE_MAX_LEVEL) {
+		return 0;
+	}
+	const int32_t s = 1 << level;
+	if (hmax < by * 16 * s || (level > 0 && hmin - (by * 16 + 16) * s > ORE_DEPTH_FAR)) {
+		return 0;
+	}
+	double d[3];
+	int32_t c[3];
+	planet_dir(chart_, (bx * 16.0 + 8.0) * s, (bz * 16.0 + 8.0) * s, d);
+	planet_cave_point(d, (by * 16.0 + 8.0) * s, c);
+	const int32_t reach = 60 * s + 4;  // from its middle to its corners: 32 * s along each axis, a tenth more across
+	int32_t lo[3], hi[3];
+	for (int k = 0; k < 3; ++k) {
+		lo[k] = (c[k] - reach) >> ORE_CELL_LOG2;
+		hi[k] = (c[k] + reach) >> ORE_CELL_LOG2;
+	}
+	int n = 0;  // (two cells an axis at most: 2 * reach is under a cell)
+	for (int32_t z = lo[2]; z <= hi[2]; ++z) {
+		for (int32_t y = lo[1]; y <= hi[1]; ++y) {
+			for (int32_t x = lo[0]; x <= hi[0]; ++x) {
+				const Deposit o = ore_deposit(seed_, x, y, z);
+				const int64_t dx = c[0] - o.c[0], dy = c[1] - o.c[1], dz = c[2] - o.c[2], r = ore_end(o.r) + reach;
+				if (o.r > 0 && dx * dx + dy * dy + dz * dz <= r * r) {
+					found[n++] = o;
+				}
+			}
+		}
+	}
+	return n;
+}
+
+// The brick's rock that is ore, once it is filled. Deposits never touch one another (each is inside its cell).
+void TerrainGen::add_ore(const BrickColumn &col, int32_t by, Value *dense) const {
+	const int32_t s = 1 << col.level, half = s >> 1;
+	Deposit near[8];
+	const int n = ore_near(col.level, col.bx, by, col.bz, col.hmin, col.hmax, near);
+	if (n == 0) {
+		return;
+	}
+	const int64_t along = 32 * s + 4;  // half a column, in quarter voxels
+	double wa[16], wb[16];  // planet_dir, its tangents once a row
+	for (int i = 0; i < 16; ++i) {
+		wa[i] = planet_warp((col.bx * 16.0 + i + 0.5) * s / PLANET_FACE_HALF);
+		wb[i] = planet_warp((col.bz * 16.0 + i + 0.5) * s / PLANET_FACE_HALF);
+	}
+	for (int z = 0; z < 16; ++z) {
+		for (int x = 0; x < 16; ++x) {
+			double d[3], len2 = 0;
+			int32_t mid[3];
+			for (int k = 0; k < 3; ++k) {
+				d[k] = chart_.n[k] + wa[x] * chart_.u[k] + wb[z] * chart_.v[k];
+				len2 += d[k] * d[k];
+			}
+			const double inv = 1.0 / std::sqrt(len2);
+			for (int k = 0; k < 3; ++k) {
+				d[k] *= inv;
+			}
+			planet_cave_point(d, (by * 16.0 + 8.0) * s, mid);
+			for (int i = 0; i < n; ++i) {
+				const Deposit &o = near[i];
+				const int64_t mx = mid[0] - o.c[0], my = mid[1] - o.c[1], mz = mid[2] - o.c[2], r2 = int64_t(o.r) * o.r, end = ore_end(o.r);
+				if (mx * mx + my * my + mz * mz >= (end + along) * (end + along)) {
+					continue;
+				}
+				for (int y = 0; y < 16; ++y) {
+					Value &v = dense[dense_index(x, y, z)];
+					if (value_material(v) != GMAT_ROCK || (col.level > 0 && col.at(x, z) - ((by * 16 + y) * s + half) > ORE_DEPTH_FAR)) {
+						continue;
+					}
+					int32_t p[3];
+					planet_cave_point(d, (by * 16.0 + y + 0.5) * s, p);
+					const int64_t dx = p[0] - o.c[0], dy = p[1] - o.c[1], dz = p[2] - o.c[2], d2 = dx * dx + dy * dy + dz * dz;
+					if (d2 < end * end && int64_t(value_noise3(seed_, p[0], p[1], p[2], ORE_NOISE_LOG2, 302)) * r2 > d2 * 65536) {
+						v = o.v;
+					}
+				}
+			}
+		}
+	}
+}
+
 Value TerrainGen::value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const {
 	const int32_t s = 1 << level;
 	// Depth of the voxel centre under the surface, in half level-0 voxels.
@@ -669,7 +844,7 @@ NodeKind TerrainGen::classify_brick(const BrickColumn &col, int32_t by, Value &u
 	const int32_t top = y0 + 16 * s;
 	// Every voxel solid, none at the surface, none in the dirt layer, no cave: one rock band.
 	if (col.hmin >= top + th && top <= col.hmin - DIRT_DEPTH && 2 * col.hmin - (2 * (top - s) + s) > 4 &&
-			!cave_possible(col.level, col.bx, by, col.bz, col.hmin, col.hmax)) {
+			!cave_possible(col.level, col.bx, by, col.bz, col.hmin, col.hmax) && !ore_possible(col.level, col.bx, by, col.bz, col.hmin, col.hmax)) {
 		uniform = value_for(col.level, col.bx * 16 * s, col.bz * 16 * s, y0, col.hmin, 0, false);
 		return NodeKind::Uniform;
 	}
@@ -680,6 +855,13 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 	const int32_t s = 1 << col.level, th = solid_threshold(s), half = s >> 1;
 	CaveBlocks cv;
 	const bool caves = blocks(col.level, col.bx, by, col.bz, col.hmin, col.hmax, cv);
+	const int32_t top_y = (by * 16 + 16) * s;
+	if (planet_ && !caves && col.hmin >= top_y + th && top_y <= col.hmin - DIRT_DEPTH && 2 * col.hmin - (2 * (top_y - s) + s) > 4) {
+		// One rock band (classify_brick) but for the ore: most of the bricks a deposit may reach into.
+		std::fill(dense, dense + BRICK_VOXELS, value_for(col.level, col.bx * 16 * s, col.bz * 16 * s, by * 16 * s, col.hmin, 0, false));
+		add_ore(col, by, dense);
+		return;
+	}
 	// Where the cave noises carve (before the depth band), row by row along x: one blend per voxel
 	// and noise. Bit 0: a tunnel; bit 1: a chamber. As cave_at.
 	uint8_t hit[BRICK_VOXELS];
@@ -768,6 +950,7 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 			}
 		}
 	}
+	add_ore(col, by, dense);
 }
 
 Value TerrainGen::voxel(int level, int32_t x, int32_t y, int32_t z) const {

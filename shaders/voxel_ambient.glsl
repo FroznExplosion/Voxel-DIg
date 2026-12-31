@@ -51,6 +51,7 @@ struct Object {  // as voxel_objects.glsl
 layout(set = 0, binding = 5, std430) restrict readonly buffer Objects { Object objects[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Pool { uint pool[]; };
 layout(rg16f, set = 0, binding = 7) uniform restrict readonly image2D in_sky;  // half as wide and high: open sky, surface_id
+layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_bounce;  // the same size: FLAG_BOUNCE
 
 #define VOXEL_SET 1
 #include "voxel_layout.glslinc"
@@ -77,6 +78,8 @@ layout(push_constant, std430) uniform Params {
 #define FLAG_ADD_SUN 1u  // add the sun's part (its shadows are off)
 #define FLAG_FOGGED 2u   // the flat world, whose march puts Godot's fog over the colour
 #define FLAG_SKY 8u      // darken by the sky seen (voxel_sky.glsl)
+#define FLAG_BOUNCE 16u  // add the sun's light other ground throws back (voxel_sky.glsl BOUNCE)
+#define FLAG_VIEW_BOUNCE 32u  // the debug view "Bounce light": it alone, as a share of the ambient light in the open
 #define FLAG_VIEW 4u     // the debug view "Ambient": the share itself, grey
 
 #define SLOTS_PER_RING 4096u
@@ -143,6 +146,12 @@ float corner_dark(int piece, int L, ivec3 c, vec3 at, int axis) {
 
 // The sky's light: the share of the half dome over the point's face that is open (voxel_sky.glsl worked it out for one
 // pixel in four), from the texels around that are on the same face.
+vec3 g_thrown = vec3(0.0);  // sky_share's other answer: the light thrown back, a share of the ambient light in the open
+
+vec3 thrown_at(ivec2 q) {
+	return (pc.flags & FLAG_BOUNCE) != 0u ? imageLoad(in_bounce, q).rgb : vec3(0.0);
+}
+
 float sky_share(ivec2 px, float id, float wide) {
 	const vec2 at = (vec2(px) + 0.5) * 0.5 - 0.5;
 	const ivec2 base = ivec2(floor(at)), last = (pc.size + 1) / 2 - 1;
@@ -150,26 +159,33 @@ float sky_share(ivec2 px, float id, float wide) {
 	float sum = 0.0, weights = 0.0;
 	for (int j = 0; j < 2; j++) {
 		for (int i = 0; i < 2; i++) {
-			const vec2 t = imageLoad(in_sky, clamp(base + ivec2(i, j), ivec2(0), last)).rg;
+			const ivec2 q = clamp(base + ivec2(i, j), ivec2(0), last);
+			const vec2 t = imageLoad(in_sky, q).rg;
 			const float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * same_surface(id, t.g, wide);
+			g_thrown += w * thrown_at(q);
 			sum += w * t.r;
 			weights += w;
 		}
 	}
 	if (weights > 0.02) {
+		g_thrown /= weights;
 		return sum / weights;
 	}
 	// None of the four: a face a pixel or two wide. Any near it, and the nearest in height most.
 	sum = 0.0;
 	weights = 0.0;
+	g_thrown = vec3(0.0);
 	for (int j = -2; j <= 3; j++) {
 		for (int i = -2; i <= 3; i++) {
-			const vec2 t = imageLoad(in_sky, clamp(base + ivec2(i, j), ivec2(0), last)).rg;
+			const ivec2 q = clamp(base + ivec2(i, j), ivec2(0), last);
+			const vec2 t = imageLoad(in_sky, q).rg;
 			const float w = t.g < 0.0 ? 0.0 : same_surface(id, t.g, wide) + 1e-4;
+			g_thrown += w * thrown_at(q);
 			sum += w * t.r;
 			weights += w;
 		}
 	}
+	g_thrown = weights > 0.0 ? g_thrown / weights : vec3(0.0);
 	return weights > 0.0 ? sum / weights : 1.0;
 }
 
@@ -186,6 +202,7 @@ void main() {
 	vec4 v = scene.data.inv_projection_matrix * vec4(ndc, depth, 1.0);
 	vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);  // metres from the camera
 	float share = pc.sun_dir.w;
+	float corner = 1.0;
 	float air = 1.0;  // the fog's light: it is the sky's too
 	const bool sky = (pc.flags & FLAG_SKY) != 0u;
 	const float wide = voxel_wide(length(rel));
@@ -197,10 +214,12 @@ void main() {
 		const vec4 normal = imageLoad(in_normal, px);
 		const Surface s = surface_at(rel, normalize(normal.xyz * 2.0 - 1.0), uint(round(normal.a * 255.0)));
 		if (s.found && corners > 0.0) {
-			share *= 1.0 - corners * corner_dark(s.piece, s.L, s.cell, s.at, s.axis);
+			corner = 1.0 - corners * corner_dark(s.piece, s.L, s.cell, s.at, s.axis);
+			share *= corner;
 		}
 		if (sky) {
 			const float open = sky_share(px, surface_id(s), wide);
+			g_thrown *= corner;
 			share *= mix(pc.sky.x, 1.0, open);
 			air = (pc.flags & FLAG_FOGGED) == 0u ? 1.0 : air_light(open_around(px, open), pc.sky.y, pc.sky.x);
 		}
@@ -209,8 +228,12 @@ void main() {
 		imageStore(out_color, px, vec4(vec3(share), 1.0));
 		return;
 	}
+	if ((pc.flags & FLAG_VIEW_BOUNCE) != 0u) {
+		imageStore(out_color, px, vec4(g_thrown, 1.0));
+		return;
+	}
 	bool add_sun = (pc.flags & FLAG_ADD_SUN) != 0u;
-	if (share >= 1.0 && !add_sun) {
+	if (share >= 1.0 && !add_sun && g_thrown == vec3(0.0)) {
 		return;  // nothing is hidden
 	}
 	vec4 color = imageLoad(out_color, px);
@@ -218,7 +241,7 @@ void main() {
 	if ((pc.flags & FLAG_FOGGED) != 0u && (scene.data.flags & 16u) != 0u) {  // SCENE_DATA_FLAGS_USE_FOG
 		fog = fog_part(rel);
 	}
-	color.rgb -= (1.0 - share) * max(color.rgb - fog, vec3(0.0)) + (1.0 - air) * fog;
+	color.rgb -= (1.0 - share - g_thrown) * max(color.rgb - fog, vec3(0.0)) + (1.0 - air) * fog;
 	if (add_sun) {
 		color.rgb += imageLoad(in_sun, px).rgb;
 	}

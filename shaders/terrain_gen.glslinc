@@ -13,6 +13,8 @@
 #define TG_SAND 7u
 #define TG_SNOW 8u
 
+#define TG_COAL 9u  // iron 10, copper 11, gold 12
+
 #define TG_BASE_HEIGHT 1600
 #define TG_MOUNTAIN_AMP 7000
 #define TG_SNOW_LINE 8400
@@ -261,6 +263,82 @@ ivec2 tg_noise3_range(uint seed, ivec3 lo, ivec3 hi, ivec3 c, ivec3 ext, int cl,
 	return ivec2(int(max(int64_t(mn), vc - b)), int(min(int64_t(mx), vc + b)));
 }
 
+// ---- Ore (as TerrainGen::ore_possible, add_ore; Docs/PlanetPlan.md section 24): the planet only ----
+#define TG_ORE_FLAG 8u  // beside the cave flags: the brick may hold ore
+#ifdef TG_PLANET
+#define TG_ORE_CELL_LOG2 10
+#define TG_ORE_SHARE 88u
+#define TG_ORE_REACH 256
+#define TG_ORE_MAX_LEVEL 2
+#define TG_ORE_DEPTH_FAR 200
+#define TG_ORE_NOISE_LOG2 5
+#define TG_ORE_GOLD_R 163200  // (36400 + 4400) * 4
+
+// The deposit of a cell: its middle and radius (0: none), its value.
+ivec4 tg_ore_deposit(uint seed, ivec3 cell, out uint value) {
+	value = 0u;
+	const uint h = tg_hash5(seed, cell.x, cell.y, cell.z, 300u);
+	if ((h & 255u) >= TG_ORE_SHARE) {
+		return ivec4(0);
+	}
+	const uint p = tg_hash5(seed, cell.x, cell.y, cell.z, 301u);
+	const int room = (1 << TG_ORE_CELL_LOG2) - 2 * TG_ORE_REACH;
+	const ivec3 c = cell * (1 << TG_ORE_CELL_LOG2) + ivec3(TG_ORE_REACH) + ivec3(uvec3(p, p >> 10u, p >> 20u) & 1023u) * room / 1024;
+	const uint kind = (h >> 8u) & 255u;
+	uint ore = kind < 96u ? 0u : (kind < 176u ? 1u : (kind < 224u ? 2u : 3u));
+	if (ore == 3u && int64_t(c.x) * int64_t(c.x) + int64_t(c.y) * int64_t(c.y) + int64_t(c.z) * int64_t(c.z) > int64_t(TG_ORE_GOLD_R) * int64_t(TG_ORE_GOLD_R)) {
+		ore = 1u;
+	}
+	int r = 128 + int((h >> 16u) & 127u);
+	r = ore == 3u ? r / 2 : r;
+	const uint rgb = ore == 0u ? tg_rgb565(44u, 42u, 46u) : (ore == 1u ? tg_rgb565(168u, 84u, 52u) : (ore == 2u ? tg_rgb565(64u, 156u, 126u) : tg_rgb565(236u, 188u, 52u)));
+	value = tg_make_value(rgb, TG_COAL + ore);
+	return ivec4(c, r);
+}
+
+// TG_ORE_FLAG when brick (bx, by, bz) at `level` may hold ore.
+uint tg_ore_flag(uint seed, int level, int bx, int by, int bz, int hmin, int hmax) {
+	if (level > TG_ORE_MAX_LEVEL) {
+		return 0u;
+	}
+	const int s = 1 << level;
+	if (hmax < by * 16 * s || (level > 0 && hmin - (by * 16 + 16) * s > TG_ORE_DEPTH_FAR)) {
+		return 0u;
+	}
+	const ivec3 c = tg_cave_point((vec3(ivec3(bx, by, bz) * 16) + 8.0) * float(s));
+	const int reach = 60 * s + 4;
+	const ivec3 lo = (c - reach) >> TG_ORE_CELL_LOG2, hi = (c + reach) >> TG_ORE_CELL_LOG2;
+	for (int z = lo.z; z <= hi.z; ++z) {
+		for (int y = lo.y; y <= hi.y; ++y) {
+			for (int x = lo.x; x <= hi.x; ++x) {
+				uint v;
+				const ivec4 o = tg_ore_deposit(seed, ivec3(x, y, z), v);
+				const ivec3 d = abs(c - o.xyz);
+				const int r = ((o.w * 218) >> 8) + reach;
+				if (o.w > 0 && max(d.x, max(d.y, d.z)) <= r && d.x * d.x + d.y * d.y + d.z * d.z <= r * r) {
+					return TG_ORE_FLAG;
+				}
+			}
+		}
+	}
+	return 0u;
+}
+
+// A rock voxel (its centre, level-0 grid cells) as it is: ore or the rock.
+uint tg_ore_value(uint seed, vec3 centre, uint rock) {
+	const ivec3 p = tg_cave_point(centre);
+	uint v;
+	const ivec4 o = tg_ore_deposit(seed, p >> TG_ORE_CELL_LOG2, v);
+	const ivec3 d = p - o.xyz;
+	const int d2 = d.x * d.x + d.y * d.y + d.z * d.z, r2 = o.w * o.w, end = (o.w * 218) >> 8;
+	return o.w > 0 && d2 < end * end && int64_t(tg_noise3(seed, p.x, p.y, p.z, TG_ORE_NOISE_LOG2, 302u)) * int64_t(r2) > int64_t(d2) * int64_t(65536) ? v : rock;
+}
+#else
+uint tg_ore_flag(uint seed, int level, int bx, int by, int bz, int hmin, int hmax) {
+	return 0u;
+}
+#endif
+
 // Which caves brick (bx, by, bz) at `level` may hold (as cave_blocks): bit 0 tunnels, bit 1
 // chambers (ring 0 only), bit 2 set at rings 1+ (depth limit TG_CAVE_DEPTH_SHALLOW); 0 proves it
 // cave-free.
@@ -344,7 +422,7 @@ uint tg_classify(uint seed, int level, int bx, int by, int bz, int hmin, int hma
 		return 0u;
 	}
 	const int top = y0 + 16 * s;
-	cave_flags = tg_cave_flags(seed, level, bx, by, bz, hmin, hmax);
+	cave_flags = tg_cave_flags(seed, level, bx, by, bz, hmin, hmax) | tg_ore_flag(seed, level, bx, by, bz, hmin, hmax);
 	if (hmin >= top + th && top <= hmin - TG_DIRT_DEPTH && 2 * hmin - (2 * (top - s) + s) > 4 && cave_flags == 0u) {
 		uniform_value = tg_value_for(seed, level, bx * 16 * s, bz * 16 * s, y0, hmin, 0, false);
 		return 1u;
@@ -370,18 +448,24 @@ uint tg_classify_flags(uint seed, int level, int bx, int by, int bz, int hmin, i
 
 // One voxel of a mixed brick (as fill_brick): `h` its column's height, `slope` the largest height
 // difference to its four neighbours, all at `level`; `cave_flags` from tg_classify. Local x, y, z in
-// 0..15.
+// 0..15. (The passes that test the caves themselves give it the ore's flag alone.)
 uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, int z, int h, int slope, uint cave_flags) {
 	const int s = 1 << level, th = tg_solid_threshold(s), hs = s >> 1;
 	const int y_lo = (by * 16 + y) * s;
 	if (h < y_lo + th) {
 		return 0u;
 	}
-	if (cave_flags != 0u && tg_cave_at(seed, cave_flags, ivec3((bx * 16 + x) * s + hs, y_lo + hs, (bz * 16 + z) * s + hs), h - (y_lo + hs))) {
+	if ((cave_flags & 3u) != 0u && tg_cave_at(seed, cave_flags, ivec3((bx * 16 + x) * s + hs, y_lo + hs, (bz * 16 + z) * s + hs), h - (y_lo + hs))) {
 		return 0u;
 	}
 	const bool surface = h < y_lo + s + th;
-	return tg_value_for(seed, level, (bx * 16 + x) * s, (bz * 16 + z) * s, y_lo, h, slope, surface);
+	const uint v = tg_value_for(seed, level, (bx * 16 + x) * s, (bz * 16 + z) * s, y_lo, h, slope, surface);
+#ifdef TG_PLANET
+	if ((cave_flags & TG_ORE_FLAG) != 0u && (v >> 16u) == TG_ROCK && (level == 0 || h - (y_lo + hs) <= TG_ORE_DEPTH_FAR)) {
+		return tg_ore_value(seed, (vec3(ivec3(bx * 16 + x, by * 16 + y, bz * 16 + z)) + 0.5) * float(s), v);
+	}
+#endif
+	return v;
 }
 
 #ifdef TG_PLANET
