@@ -271,6 +271,7 @@ public:
 	// update(), or the sectors already built keep what they had).
 	PackedByteArray save_edits() const;
 	bool load_edits(const PackedByteArray &data);
+	bool has_material(int material) const;  // among the edits
 
 	// For VoxelPhysics (main thread): the ring set it reads ring 0's voxels from. Null before create().
 	vox::RingSet *ring_set() { return set_.get(); }

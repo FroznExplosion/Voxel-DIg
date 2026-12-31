@@ -13,8 +13,16 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+//
+// FLAT: the flat world (clouds.glslinc FLAT_AIR): the ground is the rings' column heights, the haze Godot's fog, the sky flat_sky.gdshader.
+// RAYS: the rings and loose pieces are at hand (set 1), and with AIR_SHAFTS one ray a texel goes from the fog it sees to the
+// sun: past hills and through holes. And there is a little dust in the air under a roof (DUST), seen only where the sun gets
+// in: a shaft of light through a cave's mouth, a window, a pane of coloured glass (GLASS).
+
 #include "scene_data.glslinc"
+#ifndef FLAT
 #include "planet.glslinc"
+#endif
 
 layout(set = 0, binding = 0, std140) uniform SceneDataBlock {
 	SceneData data;
@@ -25,7 +33,9 @@ layout(rgba16f, set = 0, binding = 1) uniform restrict image2D out_color;
 layout(r32f, set = 0, binding = 2) uniform restrict image2D out_depth;
 layout(rgba8, set = 0, binding = 3) uniform restrict writeonly image2D out_normal;
 layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_velocity;
+#ifndef FLAT
 layout(set = 0, binding = 5, std430) restrict readonly buffer Map { uint map[]; };
+#endif
 layout(set = 0, binding = 6) uniform sampler3D cloud_noise;
 layout(rgba16f, set = 0, binding = 7) uniform restrict image2D air_now;  // light, share let through
 layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D air_before;
@@ -34,28 +44,112 @@ layout(rg32f, set = 0, binding = 10) uniform restrict readonly image2D way_befor
 layout(rgba16f, set = 0, binding = 11) uniform restrict readonly image2D in_glass;  // voxel_planet_march.glsl out_glass
 layout(rgba8, set = 0, binding = 12) uniform restrict readonly image2D in_glass_normal;
 
-layout(push_constant, std430) uniform Params {
+layout(push_constant, std430) uniform Step {
+	int apply;  // 0 MARCH, 1 APPLY
+	int pad0, pad1, pad2;
+} which;
+
+layout(set = 0, binding = 13, std140) uniform Params {  // VoxelRenderer::run_air, AirParams
 	vec4 sun_dir;       // towards the sun; w: frame
 	vec4 sun_color;     // w: AIR_*
 	vec4 sky_color;     // w: map size S
-	vec4 ground_color;  // w: the highest ground's radius (m)
-	vec4 air;           // clouds.glslinc; w: 0 MARCH, 1 APPLY
+	vec4 ground_color;  // w: the highest ground, metres over the sea
+	vec4 air;           // clouds.glslinc
+	ivec4 cam;          // RAYS: as RingsPush
+	vec4 cam_frac;
+	vec4 chart;
 	ivec2 size;
 	vec2 dark;          // x: the light left where no sky is seen; y: the sky at the camera
+	uint objects;       // RAYS: loose pieces
+	uint pad0, pad1, pad2;
 } pc;
+
+#ifdef RAYS
+struct Object {  // as voxel_objects.glsl
+	vec4 rot[3];
+	vec4 prev_rot[3];
+	uvec4 dims;
+	uvec4 offs;
+	vec4 inv[3];
+	vec4 up;
+};
+layout(set = 0, binding = 14, std430) restrict readonly buffer Objects { Object objects[]; };
+layout(set = 0, binding = 15, std430) restrict readonly buffer Pool { uint pool[]; };
+#define VOXEL_SET 1
+#include "voxel_layout.glslinc"
+struct RingWindow {
+	ivec4 lo;  // w: level
+	ivec4 hi;
+};
+layout(set = 1, binding = 7, std430) restrict readonly buffer Rings { RingWindow rings[]; };
+#define SLOTS_PER_RING 4096u
+#define HEIGHTS_PER_RING 4369u
+#define WALK_SUN
+#ifdef GLASS
+#define RAY_CAP 192u
+#else
+#define RAY_CAP 96u
+#endif
+#include "object_grid.glslinc"
+#ifndef FLAT
+#define PLANET
+#endif
+#include "light_ray.glslinc"
+#endif
 
 #define AIR_BEFORE 1  // air_before is last frame's
 #define AIR_GLASS 2   // in_glass is this frame's
-#define AIR_THICK 4   // there are clouds or fog
+#define AIR_THICK 4   // there are clouds, fog or shafts
+#define AIR_SHAFTS 8
 
+#ifdef FLAT
+#define FLAT_AIR
+#include "clouds.glslinc"
+
+vec3 sun_transmit(vec3 p) {
+	return vec3(1.0);
+}
+
+// Godot's fog, as on the voxels (voxel_rings_march.glsl).
+void atmosphere(vec3 o, vec3 d, float t, out vec3 inscatter, out vec3 transmit) {
+	const float fog = (scene.data.flags & 16u) != 0u ? 1.0 - exp(-t * scene.data.fog_density) : 0.0;  // SCENE_DATA_FLAGS_USE_FOG
+	inscatter = (scene.data.fog_light_color + pc.sun_color.rgb * pow(max(dot(d, normalize(pc.sun_dir.xyz)), 0.0), 8.0) * scene.data.fog_sun_scatter) * fog;
+	transmit = vec3(1.0 - fog);
+}
+
+// The ground's height (world metres) in the rings' columns, 0.8 m wide near the camera, evened out between their middles.
+float land_y(vec3 p) {
+	const vec2 v = vec2(pc.cam.xz) + pc.cam_frac.xz + (p.xz - g_air_cam.xz) / pc.cam_frac.w;  // (level-0 voxels: fine to 0.1 m at 400 km)
+	int L = 0;
+	for (; L < pc.cam.w; L++) {
+		const ivec2 s = ivec2(floor(v)) >> (L + 6);
+		if (all(greaterThan(s, rings[L].lo.xz)) && all(lessThan(s, rings[L].hi.xz - 1))) {
+			break;
+		}
+	}
+	if (L >= pc.cam.w) {
+		return -1e6;
+	}
+	const vec2 at = v / float(16 << L) - 0.5, f = fract(at);
+	const ivec2 c = ivec2(floor(at)) * 16;
+	const vec4 h = vec4(column_height(L, 0, c), column_height(L, 0, c + ivec2(16, 0)), column_height(L, 0, c + ivec2(0, 16)), column_height(L, 0, c + 16));
+	return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y) * float(1 << L) * pc.cam_frac.w;
+}
+#else
 #define MAP_S int(pc.sky_color.w)
 #include "planet_map.glslinc"
 #include "atmosphere.glslinc"
 #include "clouds.glslinc"
+#endif
 #include "blue_noise.glslinc"
 
 #define FOG_HIGH 14.0     // metres over the ground: gone by there
 #define FOG_FAR 1400.0    // so far it is followed
+#ifdef FLAT
+#define FOG_FINE 125.0
+#else
+#define FOG_FINE 130.0
+#endif
 #define FOG_THICK 0.035   // per metre, the densest
 
 struct Ray {
@@ -86,15 +180,18 @@ float shown_at(ivec2 px) {
 
 // Fog lies on the ground, in banks, more of it low down; per metre, at p.
 float fog_at(vec3 p) {
+#ifdef FLAT
+	const float land = max(land_y(p) - FLAT_SEA_M, 0.0), over = p.y - FLAT_SEA_M - land;
+#else
 	const float r = length(p);
-	const vec3 d = p / r;
-	const float land = max(ground_radius(d), PL_RADIUS_M), over = r - land;
+	const float land = max(ground_radius(p / r) - PL_RADIUS_M, 0.0), over = r - PL_RADIUS_M - land;
+#endif
 	if (over < -1.5 || over > FOG_HIGH) {
 		return 0.0;  // (under the ground: a cave)
 	}
-	const vec3 q = cloud_turned(p, pc.air.y * 0.35);
-	const float n = textureLod(cloud_noise, q / 900.0, 0.0).r * 0.65 + textureLod(cloud_noise, q / 130.0, 0.0).r * 0.35;
-	const float low = 1.0 - smoothstep(5.0, 110.0, land - PL_RADIUS_M);
+	const vec3 q = cloud_turned(p, pc.air.y * FOG_DRIFT);
+	const float n = textureLod(cloud_noise, q / 900.0, 0.0).r * 0.65 + textureLod(cloud_noise, q / FOG_FINE, 0.0).r * 0.35;
+	const float low = 1.0 - smoothstep(5.0, 110.0, land);
 	const float bank = smoothstep(0.66 - 0.30 * low * pc.air.z, 0.80, n + 0.10 * (pc.air.z - 1.0));
 	const float up = 1.0 - clamp(over / (FOG_HIGH * (0.35 + 0.65 * n)), 0.0, 1.0);
 	return FOG_THICK * pc.air.z * bank * up * up;
@@ -121,6 +218,38 @@ void lay(inout Air a, vec3 light, float thick, float t) {
 	a.left *= let;
 }
 
+#ifdef RAYS
+#define DUST 0.07        // per metre, of the sun's light
+#define DUST_FAR 40.0    // metres it is looked for
+#define ROOF_VOXELS 40   // so far under the top of its column (0.8 m wide) a place counts as under a roof
+
+// What gets from the sun to the point `rel` (metres from the camera).
+vec3 sun_reaches(vec3 rel, vec3 sun) {
+	if (ground_in_the_way(rel, sun, 255u, sun) || piece_in_the_way(rel, sun, sun)) {
+		return vec3(0.0);
+	}
+#ifdef GLASS
+	return glass_left();
+#else
+	return vec3(1.0);
+#endif
+}
+
+bool under_roof(vec3 cam, vec3 rel) {
+#ifdef FLAT
+	ivec3 cell = pc.cam.xyz + ivec3(floor(pc.cam_frac.xyz + rel / pc.cam_frac.w));
+#else
+	pl_chart(pc.chart, g_N, g_U, g_V);
+	g_cam = pc.cam.xyz;
+	g_frac = pc.cam_frac.xyz;
+	const float t = length(rel);
+	ivec3 cell = pc.cam.xyz + ivec3(floor(grid_rel(pray_make(cam, rel / t), t)));
+#endif
+	const int L = ring_of(cell);
+	return L < pc.cam.w && ((column_height(L, 0, cell.xz) - cell.y) << L) > ROOF_VOXELS;
+}
+#endif
+
 void march_air(ivec2 h) {
 	const ivec2 px = min(h * 2, pc.size - 1);
 	const float shown = shown_at(px);
@@ -137,9 +266,10 @@ void march_air(ivec2 h) {
 
 	// Fog first: it is nearest wherever the eye is under the clouds.
 	Air clouds = a;
-	const float eye_r = length(o);
+	vec3 sunlit = vec3(0.0);  // what of the fog's light comes straight from the sun
 	if (pc.air.z > 0.0) {
-		const vec2 top = sphere(o, rd, pc.ground_color.w + FOG_HIGH);
+		float chosen = -1.0, sum = 0.0;  // one of the places it comes from, the brighter the likelier
+		const vec2 top = air_shell(o, rd, pc.ground_color.w + FOG_HIGH);
 		const float t0 = max(top.x, 0.0), t1 = min(min(top.y, end), t0 + FOG_FAR);
 		if (top.y > 0.0 && t1 > t0) {
 			const int N = 18;
@@ -151,20 +281,44 @@ void march_air(ivec2 h) {
 				const vec3 p = o + rd * t;
 				const float d = fog_at(p);
 				if (d > 0.0) {
-					const vec3 up = normalize(p);
+					const vec3 up = air_up(p);
 					const float day = smoothstep(-0.12, 0.05, dot(up, sun));
-					const vec3 light = pc.sun_color.rgb * sun_transmit(p) * cloud_shadow(p, sun, pc.air) * (0.30 + 0.22 * lobes(mu)) * smoothstep(-0.05, 0.25, dot(up, sun))
-							+ pc.sky_color.rgb * (0.10 + 0.90 * day) * 0.75;
-					lay(a, light, d * (to - from), t);
+					const vec3 straight = pc.sun_color.rgb * sun_transmit(p) * cloud_shadow(p, sun, pc.air) * (0.30 + 0.22 * lobes(mu)) * smoothstep(-0.05, 0.25, dot(up, sun))
+							* (a.left * (1.0 - exp(-d * (to - from))));
+					lay(a, pc.sky_color.rgb * (0.10 + 0.90 * day) * 0.75, d * (to - from), t);
+					sunlit += straight;
+					sum += straight.g;
+					if (fract(dither * 7.0 + float(i) * 0.61803399) * sum < straight.g) {
+						chosen = t;
+					}
 				}
 				from = to;
 			}
 		}
+#ifdef RAYS
+		if (chosen >= 0.0 && (int(pc.sun_color.w) & AIR_SHAFTS) != 0) {
+			sunlit *= sun_reaches(rd * chosen, sun);
+		}
+#endif
 	}
+#ifdef RAYS
+	if ((int(pc.sun_color.w) & AIR_SHAFTS) != 0) {
+		const float from = ray.near, way = min(end, DUST_FAR) - from;
+		for (int i = 0; i < 2 && way > 0.0; i++) {
+			const vec3 rel = rd * (from + way * (float(i) + dither) * 0.5);
+			const vec3 p = o + rel;
+			const float high = dot(air_up(p), sun);
+			if (high > -0.05 && under_roof(o, rel)) {
+				sunlit += a.left * pc.sun_color.rgb * sun_transmit(p) * cloud_shadow(p, sun, pc.air) * smoothstep(-0.05, 0.15, high) * (DUST * way * 0.5 * (0.35 + 0.22 * lobes(mu))) * sun_reaches(rel, sun);
+			}
+		}
+	}
+#endif
+	a.light += sunlit;
 
 	if (pc.air.x > 0.0) {
 		// The shell: up to two stretches of the ray are in it; the nearer one, or from under the horizon the far one, too.
-		const vec2 out_s = sphere(o, rd, PL_RADIUS_M + CLOUD_HIGH), in_s = sphere(o, rd, PL_RADIUS_M + CLOUD_LOW);
+		const vec2 out_s = air_shell(o, rd, CLOUD_HIGH), in_s = air_shell(o, rd, CLOUD_LOW);
 		vec2 part[2] = vec2[2](vec2(0.0), vec2(0.0));
 		if (out_s.y > 0.0) {
 			if (in_s.y <= 0.0) {
@@ -196,8 +350,8 @@ void march_air(ivec2 h) {
 					const float s = 7.0 * exp2(float(j));
 					thick += cloud_at(p + sun * s, pc.air, j < 2) * s * (j == 0 ? 1.4 : 1.0);
 				}
-				const vec3 up = normalize(p);
-				const float high = clamp((length(p) - PL_RADIUS_M - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW), 0.0, 1.0);
+				const vec3 up = air_up(p);
+				const float high = clamp((air_over(p) - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW), 0.0, 1.0);
 				const float day = smoothstep(-0.20, 0.10, dot(up, sun));
 				// Light that went straight, and light that went many ways round (Wrenninge's octaves, two).
 				const float straight = exp(-thick) * lobes(mu) + 0.55 * exp(-thick * 0.22) * lobes(mu * 0.5);
@@ -212,7 +366,7 @@ void march_air(ivec2 h) {
 			clouds.light = clouds.light * tr + ins * (1.0 - clouds.left);
 		}
 	}
-	const float cloud_first = eye_r > PL_RADIUS_M + CLOUD_LOW ? 1.0 : 0.0;  // looking down on both
+	const float cloud_first = air_over(o) > CLOUD_LOW ? 1.0 : 0.0;  // looking down on both
 	vec4 now = vec4(cloud_first > 0.0 ? clouds.light + clouds.left * a.light : a.light + a.left * clouds.light, a.left * clouds.left);
 	const float weight = a.weight + clouds.weight;
 	const float met = weight > 0.0 ? (a.far + clouds.far) / weight : 0.0;
@@ -253,6 +407,18 @@ float hash(vec3 p) {
 
 // planet_sky.gdshader's sky(), with its own sun_color (a colour as people see it, there made linear).
 #define SKY_SUN vec3(1.0, 0.9131, 0.7874)
+#ifdef FLAT
+// flat_sky.gdshader's sky(): change both together.
+vec3 sky_behind(vec3 o, vec3 d) {
+	const float c = 1.0 - acos(clamp(d.y, -1.0, 1.0)) / 1.57079633;
+	vec3 col = mix(vec3(0.4131, 0.5314, 0.7064), vec3(0.1615, 0.2737, 0.5654), clamp(1.0 - pow(1.0 - max(c, 0.0), 1.0 / 0.15), 0.0, 1.0));
+	const float off = acos(clamp(dot(d, normalize(pc.sun_dir.xyz)), -1.0, 1.0));
+	if (d.y > 0.0 && off < 0.5235988) {
+		col = mix(vec3(1.1, 1.0023, 0.8232), col, clamp(1.0 - pow(1.0 - off / 0.5235988, 1.0 / 0.15), 0.0, 1.0));
+	}
+	return col;
+}
+#else
 vec3 sky_behind(vec3 o, vec3 d) {
 	const vec3 sun = normalize(pc.sun_dir.xyz);
 	vec3 ins = vec3(0.0), tr = vec3(1.0);
@@ -280,6 +446,7 @@ vec3 sky_behind(vec3 o, vec3 d) {
 	}
 	return col;
 }
+#endif
 
 // The air over a pixel, from the texels around that end where it does.
 vec4 air_over(ivec2 px, float shown, out float met) {
@@ -311,7 +478,7 @@ void apply(ivec2 px) {
 	const vec4 glass = (flags & AIR_GLASS) != 0 ? imageLoad(in_glass, px) : vec4(1.0, 1.0, 1.0, 0.0);
 	// Water or a loose piece before the glass hides it.
 	const bool pane = glass.a > 0.0 && (shown <= 0.0 || shown > glass.a - 0.02);
-	if (air.a > 0.998 && !pane) {
+	if (air.a > 0.998 && !pane && max(air.r, max(air.g, air.b)) < 0.001) {
 		return;
 	}
 	const vec3 eye = ray.cam + ray.rd * ray.near;
@@ -319,14 +486,19 @@ void apply(ivec2 px) {
 	color = color * air.a + air.rgb;
 	if (pane) {
 		const vec3 n = normalize(imageLoad(in_glass_normal, px).xyz * 2.0 - 1.0);
-		const vec3 p = ray.cam + ray.rd * glass.a, up = normalize(p), sun = normalize(pc.sun_dir.xyz);
+		const vec3 p = ray.cam + ray.rd * glass.a, up = air_up(p), sun = normalize(pc.sun_dir.xyz);
 		const float open = mix(pc.dark.x, 1.0, pc.dark.y);
 		const float facing = clamp(-dot(ray.rd, n), 0.0, 1.0);
 		const float mirror = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
 		vec3 seen = reflect(ray.rd, n);
 		const float skyward = smoothstep(-0.05, 0.15, dot(seen, up));
 		vec3 ins, tr;
+#ifdef FLAT
+		ins = sky_behind(p, seen);
+		tr = vec3(1.0);
+#else
 		atmosphere(p + up * 0.5, seen, 1e9, ins, tr);
+#endif
 		seen = mix(pc.ground_color.rgb * 0.5, ins + pc.sun_color.rgb * tr * pow(max(dot(seen, sun), 0.0), 600.0) * 5.0, skyward) * open;
 		// A little light its own body throws about, so that a pane before the dark is still there to see.
 		const float day = smoothstep(-0.12, 0.05, dot(up, sun));
@@ -339,7 +511,7 @@ void apply(ivec2 px) {
 	}
 	// The sky is ours now: it needs a place, for Godot's depth test and for FSR2. The clouds' shell, not the mean of
 	// what the ray met: that is another number each frame.
-	const vec2 shell = sphere(ray.cam, ray.rd, PL_RADIUS_M + CLOUD_LOW), over = sphere(ray.cam, ray.rd, PL_RADIUS_M + CLOUD_HIGH);
+	const vec2 shell = air_shell(ray.cam, ray.rd, CLOUD_LOW), over = air_shell(ray.cam, ray.rd, CLOUD_HIGH);
 	const float t = shell.y > 0.0 ? (shell.x > 0.0 ? max(over.x, 1.0) : shell.y) : (over.y > 0.0 ? max(over.x, 0.5 * over.y) : 5000.0);
 	const vec3 rel = ray.rd * t;
 	const vec4 clip = scene.data.projection_matrix * vec4(mat3(scene_mat3x4(scene.data.view_matrix)) * rel, 1.0);
@@ -352,7 +524,10 @@ void apply(ivec2 px) {
 
 void main() {
 	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
-	if (pc.air.w < 0.5) {
+#ifdef FLAT
+	g_air_cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
+#endif
+	if (which.apply == 0) {
 		if (all(lessThan(at, (pc.size + 1) / 2))) {
 			march_air(at);
 		}

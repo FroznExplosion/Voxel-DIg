@@ -3,7 +3,7 @@ extends Node
 
 ## Dig, place and paint (Docs/EditPlan.md). With the mouse captured (click; Esc frees it): left button
 ## digs, right button places, middle button paints; held, each repeats every REPEAT_S. The wheel
-## sets the radius, 1-4 the material. The target is the first solid voxel along the view
+## sets the radius, 1-8 the material (5 to 8: glass). The target is the first solid voxel along the view
 ## (VoxelRings.raycast: a CPU walk through ring 0, then past it through the generator and the edit
 ## log, core/far_terrain; no read-back), at most REACH metres away: a mountain can be edited from
 ## afar. A big op is applied over several frames (RingSet budget). Every op goes through
@@ -22,6 +22,10 @@ const MATERIALS := [
 	["rock", Color(0.52, 0.5, 0.47), 3],
 	["sand", Color(0.86, 0.78, 0.55), 7],
 	["snow", Color(0.94, 0.95, 0.97), 8],
+	["clear glass", Color(0.93, 0.98, 0.97), 13],
+	["red glass", Color(0.92, 0.16, 0.12), 13],
+	["amber glass", Color(0.98, 0.66, 0.14), 13],
+	["blue glass", Color(0.20, 0.38, 0.95), 13],
 ]
 
 var scene: Node  ## the RingScene (world, camera, player)
@@ -231,6 +235,8 @@ func act(mode: int) -> float:
 	var m: Array = MATERIALS[material_index]
 	var value := VoxelRings.make_value(m[1], m[2])
 	# A big op is applied over several frames (RingSet: ~2 ms now, ~3 ms a frame after).
+	if mode > 0 and m[2] == 13:
+		scene.renderer.set_glass(true)
 	last_ms = scene.world.edit_sphere(centre, radius(), mode, value)
 	last_action = ["dig", "place", "paint"][mode]
 	return last_ms

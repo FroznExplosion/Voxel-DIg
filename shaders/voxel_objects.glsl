@@ -37,7 +37,6 @@ struct Object {
 };
 layout(set = 0, binding = 5, std430) restrict readonly buffer Objects { Object objects[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Pool { uint pool[]; };
-#include "object_grid.glslinc"
 // The sun's part, apart from out_color, while FLAG_SUN_SPLIT is set (as voxel_rings_march.glsl).
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D out_sun;
 
@@ -70,6 +69,13 @@ vec3 value_rgb(uint v) {
 uint value_material(uint v) {
 	return (v >> 16u) & 0xFFu;
 }
+
+#include "object_grid.glslinc"
+#ifdef GLASS
+// What the march found before each pixel (voxel_planet_march.glsl, voxel_rings_march.glsl): a loose piece's glass goes with it.
+layout(rgba16f, set = 0, binding = 9) uniform restrict image2D out_glass;
+layout(rgba8, set = 0, binding = 10) uniform restrict writeonly image2D out_glass_normal;
+#endif
 
 uint hash3(ivec3 p) {
 	uint h = uint(p.x) * 73856093u ^ uint(p.y) * 19349663u ^ uint(p.z) * 83492791u;
@@ -119,6 +125,10 @@ void main() {
 	uint best_value = 0u;
 	vec3 best_dl = vec3(0.0);
 	int count = pc.cam.w;
+#ifdef GLASS
+	g_glass_tau = vec3(0.0);
+	bool panes = false;
+#endif
 	for (int i = 0; i < count; ++i) {
 		Object ob = objects[i];
 		mat3 inv_t = mat3(ob.inv[0].xyz, ob.inv[1].xyz, ob.inv[2].xyz);  // columns = rows of the inverse
@@ -140,7 +150,46 @@ void main() {
 			best_value = value;
 			best_dl = dl;
 		}
+#ifdef GLASS
+		panes = panes || g_pane_t >= 0.0;
+#endif
 	}
+#ifdef GLASS
+	{
+		// Once more where there is some, now that it is known how far the pixel sees: glass behind that does not count.
+		const vec4 v0 = inv_proj * vec4(ndc, max(depth0, 1e-9), 1.0);
+		const float near = length(vn), ground = depth0 > 0.0 ? length(v0.xyz / v0.w) - near : 1e30;
+		const float seen = min(best_t, ground);
+		vec4 pane = imageLoad(out_glass, px);
+		const bool hidden = pane.a > 0.0 && pane.a > best_t + near;
+		float first = pane.a > 0.0 && !hidden ? pane.a - near : 1e30;
+		vec3 pane_n = vec3(0.0);
+		g_glass_tau = vec3(0.0);
+		for (int i = 0; panes && i < count; ++i) {
+			Object ob = objects[i];
+			const mat3 inv_t = mat3(ob.inv[0].xyz, ob.inv[1].xyz, ob.inv[2].xyz);
+			const vec3 dl = rd * inv_t;
+			const ObjectGrid g = ObjectGrid(ivec3(ob.dims.xyz), ivec3(ob.dims.w & 15u, (ob.dims.w >> 4u) & 15u, (ob.dims.w >> 8u) & 15u), ob.offs.x, ob.offs.y);
+			float t;
+			ivec3 cell;
+			int axis, steps;
+			uint value;
+			object_walk(g, ((ro - vec3(ob.rot[0].w, ob.rot[1].w, ob.rot[2].w)) * inv_t) / vs, dl, seen / vs, t, cell, axis, value, steps);
+			if (g_pane_t >= 0.0 && g_pane_t * vs < first) {
+				first = g_pane_t * vs;
+				vec3 nl = vec3(0.0);
+				nl[g_pane_axis] = dl[g_pane_axis] > 0.0 ? -1.0 : 1.0;
+				pane_n = normalize(inv_t * nl);
+			}
+		}
+		if (hidden || g_glass_tau != vec3(0.0)) {
+			imageStore(out_glass, px, vec4((hidden ? vec3(1.0) : pane.rgb) * glass_left(), first < 1e29 ? max(first + near, 0.01) : 0.0));
+			if (pane_n != vec3(0.0)) {
+				imageStore(out_glass_normal, px, vec4(pane_n * 0.5 + 0.5, 1.0));
+			}
+		}
+	}
+#endif
 	if (best < 0) {
 		return;
 	}

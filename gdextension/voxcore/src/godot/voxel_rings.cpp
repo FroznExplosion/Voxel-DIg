@@ -76,6 +76,7 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_far_mismatch", "sector"), &VoxelRings::debug_far_mismatch);
 	ClassDB::bind_method(D_METHOD("save_edits"), &VoxelRings::save_edits);
 	ClassDB::bind_method(D_METHOD("load_edits", "data"), &VoxelRings::load_edits);
+	ClassDB::bind_method(D_METHOD("has_material", "material"), &VoxelRings::has_material);
 	ClassDB::bind_method(D_METHOD("set_sim_sectors", "sectors"), &VoxelRings::set_sim_sectors);
 	ClassDB::bind_method(D_METHOD("get_sim_sectors"), &VoxelRings::get_sim_sectors);
 	ClassDB::bind_method(D_METHOD("set_mask_journal", "on"), &VoxelRings::set_mask_journal);
@@ -1390,18 +1391,15 @@ int64_t VoxelPlanetEdits::fingerprint(int count) {
 	return n == 0 ? 0 : int64_t(prints_[n - 1]);
 }
 
-bool VoxelPlanetEdits::has_material(int material) const {
-	for (size_t i = 0; i < edits.size(); ++i) {
-		const vox::EditOp &op = edits[i].op;
-		if (op.mode == vox::EditMode::Carve) {
-			continue;
-		}
-		if (!op.is_piece()) {
-			if (int(vox::value_material(op.value)) == material) {
-				return true;
-			}
-			continue;
-		}
+// Does the op put voxels of `material` into the world?
+static bool op_has_material(const vox::EditOp &op, int material) {
+	if (op.mode == vox::EditMode::Carve) {
+		return false;
+	}
+	if (!op.is_piece()) {
+		return int(vox::value_material(op.value)) == material;
+	}
+	{
 		for (uint32_t k = 0; op.delta && k < op.delta->bricks(); ++k) {
 			int32_t at[3];
 			op.delta->brick_at(k, at);
@@ -1412,6 +1410,25 @@ bool VoxelPlanetEdits::has_material(int material) const {
 					return true;
 				}
 			}
+		}
+	}
+	return false;
+}
+
+bool VoxelPlanetEdits::has_material(int material) const {
+	for (size_t i = 0; i < edits.size(); ++i) {
+		if (op_has_material(edits[i].op, material)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool VoxelRings::has_material(int material) const {
+	const std::shared_ptr<const vox::EditList> ops = set_ ? set_->edits().snapshot() : nullptr;
+	for (size_t i = 0; ops && i < ops->size(); ++i) {
+		if (op_has_material((*ops)[i], material)) {
+			return true;
 		}
 	}
 	return false;

@@ -34,23 +34,12 @@ uint top_child(uvec2 m) {
 	return 0u;
 }
 
-// GLASS (a world with glass in it; VoxelRenderer.glass): voxels of glass do not stop a ray. What they take of its light, by
-// colour and length of way, adds up in g_glass_tau (exp(-g_glass_tau) is left), and where it first went in is kept.
+// GLASS: glass.glslinc; where the ray first went into some is kept.
 #ifdef GLASS
-#define GLASS_MATERIAL 13u  // terrain_gen.h GMAT_GLASS
-#define GLASS_TINT_M 0.6    // so much of it has the value's colour
-vec3 g_glass_tau = vec3(0.0);
+#include "glass.glslinc"
 float g_glass_t = -1.0;     // metres along the ray to the first of it; -1: none
 int g_glass_axis, g_glass_side, g_glass_level;
 ivec3 g_glass_cell;
-
-vec3 glass_left() {
-	return exp(-g_glass_tau);
-}
-
-vec3 glass_takes(uint value) {
-	return -log(max(pow(value_rgb(value), vec3(2.2)), vec3(0.004))) / GLASS_TINT_M;
-}
 #endif
 
 struct Hit {

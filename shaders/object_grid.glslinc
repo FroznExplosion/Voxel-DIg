@@ -7,6 +7,13 @@
 // kind 0: the whole brick is one value; 2: the voxels whose bit is set are; 1: a value each; 3: up to 16
 // values and 4 bits a voxel.
 
+// GLASS (glass.glslinc): the piece's voxels of glass let the ray through. pc.cam_frac.w is the voxel's size.
+#ifdef GLASS
+#include "glass.glslinc"
+float g_pane_t;    // where the last ray first went into some, in lengths of d; -1: nowhere
+int g_pane_axis;
+#endif
+
 struct ObjectGrid {
 	ivec3 dims;   // voxels
 	ivec3 shift;  // voxel v of the piece is voxel v + shift of its bricks (0 to 15)
@@ -48,6 +55,9 @@ bool object_walk(ObjectGrid g, vec3 o, vec3 d, float t_max, out float t, out ive
 	cell = ivec3(0);
 	axis = 0;
 	t = 0.0;
+#ifdef GLASS
+	g_pane_t = -1.0;
+#endif
 	const ivec3 lo = g.shift, hi = g.shift + g.dims;
 	o += vec3(lo);
 	d = mix(d, vec3(1e-8), lessThan(abs(d), vec3(1e-8)));
@@ -96,7 +106,19 @@ bool object_walk(ObjectGrid g, vec3 o, vec3 d, float t_max, out float t, out ive
 			tnext = (vec3(c + up) - o) * inv;
 		} else {
 			value = object_voxel(g, rec, c);
+#ifdef GLASS
+			const bool glass = value_material(value) == GLASS_MATERIAL;
+			if (glass) {
+				if (g_pane_t < 0.0) {
+					g_pane_t = t;
+					g_pane_axis = axis;
+				}
+				g_glass_tau += glass_takes(value) * max(min(min(tnext.x, min(tnext.y, tnext.z)), t_max) - t, 0.0) * pc.cam_frac.w;
+			}
+			if (value != 0u && !glass) {
+#else
 			if (value != 0u) {
+#endif
 				cell = c - g.shift;
 				return true;
 			}

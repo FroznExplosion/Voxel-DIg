@@ -27,6 +27,7 @@ const RINGS := 8  ## the most (setting lod_rings: 4 + its value)
 const SIM_SECTORS := [0, 40, 60, 80]  ## setting sim_region: sectors across (3.2 m each)
 const MARCH_FLAG_RING_DITHER := 1  ## voxel_rings_march.glsl: per-pixel ring switch (R17)
 const SEED := 7
+const GLASS := 13  ## terrain_gen.h GMAT_GLASS
 ## Main-thread budgets per frame (D6): ms of sector commits, bytes of uploads. Larger while loading.
 const COMMIT_MS_PLAY := 2.0
 const COMMIT_MS_LOADING := 12.0
@@ -42,7 +43,7 @@ const GPU_SECTORS_LOADING := 2048
 @onready var sun: DirectionalLight3D = $Sun
 
 ## The settings _on_setting applies here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"ambient_shade", &"cave_dark", &"lamp", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"render_scale", &"upscaler", &"step_cap", &"debug_view", &"sun_shadows", &"ambient_shade", &"cave_dark", &"clouds", &"ground_fog", &"light_shafts", &"lamp", &"fog", &"terrain_gen", &"ring1_caves", &"lod_rings", &"sim_region", &"ring_edge", &"islands", &"fly_max_speed", &"vsync", &"max_fps"]
 
 var world: VoxelRings  ## named `world` so the F1 overlay reads its stats
 var renderer: VoxelRenderer
@@ -147,6 +148,8 @@ func _ready() -> void:
 		_start_pass("res://tools/shots/flood_pass.gd")
 	elif "--shadow" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/shadow_pass.gd")
+	elif "--air" in OS.get_cmdline_user_args():
+		_start_pass("res://tools/shots/air_pass.gd")
 	elif "--options" in OS.get_cmdline_user_args():
 		_start_pass("res://tools/shots/options_shot.gd")
 
@@ -174,6 +177,8 @@ func _create_world(gpu: bool, edits_in: Variant = null) -> void:
 	world.islands_enabled = int(Settings.get_value(&"islands")) == 1
 	if edits.size() > 0:
 		world.load_edits(edits)  # the edits survive the rebuild
+		if world.has_material(GLASS):
+			renderer.set_glass(true)
 	renderer.set_rings(world)
 	physics = VoxelPhysics.new()
 	physics.create(world)
@@ -247,6 +252,10 @@ func _start_pass(path: String) -> void:
 		push_error("pass %s failed to load" % path)
 		get_tree().quit(1)
 		return
+	# The passes look at the ground (pictures against pictures, colours, one part's time): in still, clear air. air_pass.gd has its own.
+	renderer.set_clouds(0.0)
+	renderer.set_ground_fog(0.0)
+	renderer.set_light_shafts(false)
 	var p: Node = script.new()
 	p.scene = self
 	add_child(p)
@@ -268,6 +277,12 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			renderer.set_ambient_shade(int(value))
 		&"cave_dark":
 			renderer.set_sky_floor(Settings.CAVE_LIGHT[int(value)])
+		&"clouds":
+			renderer.set_clouds(Settings.CLOUDS[int(value)])
+		&"ground_fog":
+			renderer.set_ground_fog(Settings.GROUND_FOG[int(value)])
+		&"light_shafts":
+			renderer.set_light_shafts(int(value) == 1)
 		&"terrain_gen":
 			_switch_generation(_gen_is_gpu(value))
 		&"ring1_caves":

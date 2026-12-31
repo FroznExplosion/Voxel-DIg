@@ -60,7 +60,7 @@ const PENDING_SETTLED_FRAMES := 3
 const COMMIT_MS_PENDING := 4.0
 const UPLOAD_CAP_PENDING := 16 << 20
 ## The settings used here: the options menu (Esc) shows these.
-const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"cave_dark", &"bounce_light", &"clouds", &"ground_fog", &"lamp", &"debug_view", &"vsync", &"max_fps"]
+const USED_SETTINGS := [&"sun_shadows", &"ambient_shade", &"cave_dark", &"bounce_light", &"clouds", &"ground_fog", &"light_shafts", &"lamp", &"debug_view", &"vsync", &"max_fps"]
 const MENU_KEYS := [
 	["Esc", "this menu (opening frees the mouse)"],
 	["Left click", "capture the mouse (look with it)"],
@@ -266,6 +266,8 @@ func _on_setting(id: StringName, value: Variant) -> void:
 			r.set_clouds(Settings.CLOUDS[int(value)])
 		elif id == &"ground_fog":
 			r.set_ground_fog(Settings.GROUND_FOG[int(value)])
+		elif id == &"light_shafts":
+			r.set_light_shafts(int(value) == 1)
 		elif id == &"debug_view":
 			r.set_debug_view(int(value))
 
