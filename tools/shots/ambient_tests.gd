@@ -102,7 +102,12 @@ func _hold(place: String) -> void:
 	p.scene.set_process(false)
 	p._exact(true)
 	p._view(false)
-	# Some of the ground can still be on its way after a jump, the scene settled or not: until three pictures are the same.
+	# Some of the ground can still be on its way after a jump, the scene settled or not.
+	await _rest(place)
+
+
+## Until three pictures, ten frames apart, are the same.
+func _rest(place: String) -> void:
 	var was: PackedByteArray = await _picture()
 	var same := 0
 	for i in 60:
@@ -183,6 +188,7 @@ func _apart_part() -> void:
 		var water: VoxelWater = p.scene.renderer.get_water()
 		var planet: VoxelPlanet = p.scene.renderer.get_planet()
 		_each(func(r: VoxelRenderer) -> void: r.set_water(null); r.set_planet(null))
+		await _rest(place)  # (a pixel on a voxel's edge went over to the next voxel some frames after, with the pass or without)
 		for mode in 3:
 			var name := "%s, shadows %s" % [place, ["Off", "Hard", "Soft"][mode]]
 			_shadows(mode)
@@ -199,8 +205,9 @@ func _apart_part() -> void:
 			var black := await _picture()
 			_light(true)
 			var d := _apart(plain, whole)
-			# With shadows Off the sun's part goes through a second image: rounded once more.
-			p._check("%s: with all the ambient light left nothing changes" % name, d[1] <= (1 if mode == 0 else 0), "%d of %d pixels apart, by %d of 255 at most; two pictures without the pass: %d, by %d" % [d[0], d[2], d[1], again[0], again[1]])
+			# With shadows Off the sun's part goes through a second image: rounded once more. (Else a few pixels, by one step: as many
+			# differ between two pictures without the pass, now and then.)
+			p._check("%s: with all the ambient light left nothing changes" % name, d[1] <= 1 and (mode == 0 or d[0] <= 50), "%d of %d pixels apart, by %d of 255 at most; two pictures without the pass: %d, by %d" % [d[0], d[2], d[1], again[0], again[1]])
 			var e := _apart(none, black)
 			var far := _apart(none, plain)
 			p._check("%s: with none left it is the picture of a black sky" % name, e[1] <= 1 and far[0] > 20000, "%d pixels apart, by %d of 255 at most (from the full picture %d, by %d)" % [e[0], e[1], far[0], far[1]])

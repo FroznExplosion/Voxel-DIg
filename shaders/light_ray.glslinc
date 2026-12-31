@@ -159,6 +159,9 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 }
 #else
 bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
+#ifdef GLASS
+	g_glass_tau = vec3(0.0);
+#endif
 	vec3 p = pc.cam_frac.xyz + rel / pc.cam_frac.w;  // level-0 voxels from cam
 	const uint cap = RAY_CAP;
 	const vec3 a = round(n);

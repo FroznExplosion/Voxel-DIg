@@ -127,10 +127,13 @@ func _process(delta: float) -> void:
 ## the tangent plane as the camera moves (it turns with the planet under it).
 func _apply() -> void:
 	var up := global_position.normalized()
-	_heading = (_heading - up * _heading.dot(up))
-	if _heading.length() < 1e-5:
-		_heading = up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD)
-	_heading = _heading.normalized()
+	# Only when it is off: worked out anew every frame, its last digits wandered, and a camera that stood still turned by a
+	# hair (pixels on a voxel's edge went from one voxel to the next).
+	if absf(_heading.dot(up)) > 1e-6 or absf(_heading.length_squared() - 1.0) > 1e-5:
+		_heading = (_heading - up * _heading.dot(up))
+		if _heading.length() < 1e-5:
+			_heading = up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD)
+		_heading = _heading.normalized()
 	var fwd := (_heading * cos(_pitch) + up * sin(_pitch)).normalized()
 	var right := fwd.cross(up).normalized()
 	var cam_up := right.cross(fwd)

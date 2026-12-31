@@ -132,6 +132,10 @@ func _run() -> void:
 		await _air_look()
 	if part == "" or part == "glass":
 		await _glass()
+	if part == "" or part == "shafts":
+		await _shafts()
+	if part == "" or part == "loose":
+		await _loose_glass()
 	if part == "" or part == "ore":
 		await _ore()
 	if part == "save":
@@ -144,11 +148,12 @@ func _run() -> void:
 	get_tree().quit(0 if _failed == 0 else 1)
 
 
-func _air(clouds: float, fog: float, turn := -1.0) -> void:
+func _air(clouds: float, fog: float, turn := -1.0, shafts := false) -> void:
 	for r in scene.renderers:
 		r.set_clouds(clouds)
 		r.set_ground_fog(fog)
 		r.set_cloud_turn(turn)
+		r.set_light_shafts(shafts)
 
 
 func _pictures() -> void:
@@ -2021,3 +2026,127 @@ func _glass() -> void:
 		print("[planet]    the hut from outside: with glass seen through %s; as stone %s ms (march there before it was built %.3f)" % [ms[0], ms[1], before])
 	for r in scene.renderers:
 		r.set_glass(true)
+
+
+## A hollow ball of stone on open ground, a hole in its sunny side: [its middle, the way to the sun, across it].
+func _hut(material: Variant = null) -> Array:
+	var land := _find(25.0, 120.0, true)
+	var g := scene.planet.surface_radius(land)
+	var sun := scene.SUN_DIR.normalized()
+	var side := land.cross(sun).normalized()
+	var c := land * (g + 2.5)
+	scene.camera.scripted = true
+	scene.camera.look_from(c, c + side)
+	await _settled()
+	scene.edit_sphere(c, 5.0, 1, VoxelRings.make_value(Color(0.6, 0.6, 0.6), 3))
+	scene.edit_sphere(c, 4.4, 0, 0)
+	scene.edit_sphere(c + sun * 4.7, 0.6, 0, 0)
+	if material != null:
+		scene.edit_sphere(c + sun * 4.7, 0.62, 1, material)
+	await _settled()
+	return [c, sun, side]
+
+
+## Mean brightness and colour around where a place of the world is in the picture.
+func _tone_at(img: Image, p: Vector3, half := 5) -> Color:
+	var px := Vector2i(scene.camera.unproject_position(p) * Vector2(img.get_size()) / get_viewport().get_visible_rect().size)
+	return _mean_tone(img, Rect2i(px - Vector2i(half, half), Vector2i(2 * half, 2 * half)))
+
+
+## Shafts of light (section 26): in the dark hut the beam through the hole is seen from the side and nothing else changes; through a
+## red pane it is red; hills' shadows in the fog; what it costs.
+func _shafts() -> void:
+	var h: Array = await _hut()
+	var c: Vector3 = h[0]
+	var sun: Vector3 = h[1]
+	var side: Vector3 = h[2]
+	var eye := c - side * 3.6 - sun * 0.8
+	scene.camera.look_from(eye, c + sun * 0.8 + side * 0.4)
+	await _settled()
+	var pics := []
+	var turn := 0
+	for on: bool in [false, true]:
+		_air(0.0, 0.0, 0.7, on)
+		await _wait(func() -> bool: return not on or float(scene.renderer.get_stats().get("air_gpu_ms", 0.0)) > 0.0, 15000)
+		await _frames(90)
+		pics.append(_grab())
+		await _shot_here("shafts_%s" % ["off", "on"][turn])
+		turn += 1
+	var beam := c + sun * 1.6
+	var beside := beam + sun.cross(side).normalized() * 1.5
+	var gain := _tone_at(pics[1], beam).get_luminance() - _tone_at(pics[0], beam).get_luminance()
+	var stray := absf(_tone_at(pics[1], beside).get_luminance() - _tone_at(pics[0], beside).get_luminance())
+	check("the sun through a hole is seen in the air of a dark room, beside it there is nothing", gain > 0.04 and stray < 0.012, "the beam %.3f brighter, 1.5 m beside it %.3f" % [gain, stray])
+	var a := _grab()
+	await _frames(20)
+	var b := _grab()
+	var moved := 0.0
+	for y in range(0, a.get_height(), 5):
+		for x in range(0, a.get_width(), 5):
+			moved += absf(a.get_pixel(x, y).get_luminance() - b.get_pixel(x, y).get_luminance())
+	moved *= 255.0 / ((a.get_height() / 5) * (a.get_width() / 5))
+	check("the beam stands still", moved < 0.7, "%.2f of 255 on average between two pictures 20 frames apart" % moved)
+	print("[planet]    the hut from inside: air pass %.3f ms GPU" % await _median_of("air_gpu_ms", 60))
+	scene.edit_sphere(c + sun * 4.7, 0.62, 1, VoxelRings.make_value(PlanetTool.MATERIALS[3][1], 13))
+	await _settled()
+	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 20000)
+	await _frames(90)
+	await _shot_here("shafts_red")
+	var red := _tone_at(_grab(), beam)
+	check("through red glass the beam is red", red.r > 0.03 and red.r > 1.8 * maxf(red.g, red.b), "%.3f %.3f %.3f" % [red.r, red.g, red.b])
+	# Outside, fog on the ground and a low sun would be best; as it is, the hut's own shadow in thick fog, and the cost of it.
+	var land := c.normalized()
+	scene.camera.look_from(c + side * 14.0 + land * 1.0, c - sun * 3.0)
+	for on: bool in [false, true]:
+		_air(0.34, 1.3, 0.7, on)
+		await _settled()
+		await _frames(60)
+		await _shot_here("shafts_fog_%s" % ["off", "on"][int(on)])
+		print("[planet]    outside in fog under clouds, shafts %s: air pass %.3f ms GPU" % [on, await _median_of("air_gpu_ms", 60)])
+	_air(0.0, 0.0)
+
+
+## Glass broken off (section 26): the same ball of glass in the world and as a loose piece look alike, and it colours the sun's light
+## on the ground as the ball in the world does.
+func _loose_glass() -> void:
+	var land := _find(25.0, 120.0, true)
+	var g := scene.planet.surface_radius(land)
+	var sun := scene.SUN_DIR.normalized()
+	var toward := (sun - land * sun.dot(land)).normalized()
+	var side := land.cross(toward).normalized()
+	var c := land * (g + 2.0)
+	scene.camera.scripted = true
+	scene.camera.look_from(c + side * 5.0 + land * 1.5, c - land * 0.8)
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR  # a pixel is one ray: FSR2 leaves every edge a little otherwise
+	get_viewport().scaling_3d_scale = 1.0
+	await _settled()
+	_air(0.0, 0.0)
+	await _frames(60)
+	var bare := _grab()
+	scene.edit_sphere(c, 0.9, 1, VoxelRings.make_value(PlanetTool.MATERIALS[6][1], 13))
+	await _settled()
+	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 20000)
+	await _frames(60)
+	var again := _grab()
+	await _frames(60)
+	var whole := _grab()
+	await _shot_here("loose_world")
+	# The ball as a piece, not moved, and the world's own dug away.
+	var at := Vector3i(scene.world.world_to_grid(c).floor())
+	scene.physics.debug_show_piece(at - Vector3i(20, 20, 20), at + Vector3i(20, 20, 20), Vector3.ZERO, Vector3.UP, 0.0)
+	await _frames(20)
+	scene.edit_sphere(c, 1.0, 0, 0)
+	await _settled()
+	await _frames(90)
+	var loose := _grab()
+	await _shot_here("loose_piece")
+	check("a ball of glass looks the same loose as in the world", int(scene.renderer.get_stats().objects_drawn) == 1 and _changed_share(whole, loose, 0.04) < 0.004 + 1.5 * _changed_share(whole, again, 0.04) and _changed_share(bare, whole, 0.04) > 0.02,
+			"%.2f%% of the picture differs, %.2f%% between two of the same (%.1f%% between glass and none)" % [100.0 * _changed_share(whole, loose, 0.04), 100.0 * _changed_share(whole, again, 0.04), 100.0 * _changed_share(bare, whole, 0.04)])
+	var hit: Dictionary = scene.world.raycast(c, -sun, 12.0)
+	var lit := _tone_at(loose, hit.position, 4)
+	var was := _tone_at(bare, hit.position, 4)
+	check("the sun through it is blue on the ground", lit.b / maxf(lit.r, 0.001) > 1.5 * was.b / maxf(was.r, 0.001), "%.2f %.2f %.2f, without it %.2f %.2f %.2f" % [lit.r, lit.g, lit.b, was.r, was.g, was.b])
+	print("[planet]    a loose ball of glass in view: march %.3f, pieces %.3f, sun %.3f ms GPU" % [await _median_of("march_gpu_ms", 40), await _median_of("objects_gpu_ms", 40), await _median_of("shadow_gpu_ms", 40)])
+	scene.physics.debug_show_none()
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
+	get_viewport().scaling_3d_scale = 0.67

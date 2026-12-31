@@ -25,6 +25,12 @@ layout(set = 0, binding = 5, std430) restrict buffer Stats { uint stats[]; };
 // The sun's part, apart from out_color, while FLAG_SUN_SPLIT is set (voxel_shadow.glsl adds it).
 layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D out_sun;
 
+#ifdef GLASS
+// As voxel_planet_march.glsl's.
+layout(rgba16f, set = 0, binding = 9) uniform restrict writeonly image2D out_glass;
+layout(rgba8, set = 0, binding = 10) uniform restrict writeonly image2D out_glass_normal;
+#endif
+
 #define VOXEL_SET 1
 #include "voxel_layout.glslinc"
 
@@ -145,6 +151,16 @@ void main() {
 		Hit h = march(o, rd, step_cap, jitter);
 		steps = h.steps;
 		hit = h.hit;
+#ifdef GLASS
+		if (g_glass_t >= 0.0) {
+			vec3 gn = vec3(0.0);
+			gn[g_glass_axis] = rd[g_glass_axis] > 0.0 ? -1.0 : 1.0;
+			imageStore(out_glass, px, vec4(glass_left(), max(g_glass_t + length(vn), 0.01)));
+			imageStore(out_glass_normal, px, vec4((g_glass_t <= 0.0 ? -rd : gn) * 0.5 + 0.5, 1.0));
+		} else {
+			imageStore(out_glass, px, vec4(1.0, 1.0, 1.0, 0.0));
+		}
+#endif
 
 		vec4 color = vec4(0.0);
 		bool split = (pc.flags & FLAG_SUN_SPLIT) != 0u;

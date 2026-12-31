@@ -1,4 +1,5 @@
 #include "core/sim_region.h"
+#include "core/worker_lock.h"
 
 #include "core/far_terrain.h"
 
@@ -135,7 +136,7 @@ void SimRegion::schedule(const IVec3s &cam) {
 				out.push_back(std::move(r));
 			}
 			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-			std::lock_guard<std::mutex> lock(mutex_);
+			WorkerLock lock(mutex_);
 			build_ms_last_ = ms;
 			for (Result &r : out) {
 				results_.push_back(std::move(r));
@@ -247,7 +248,7 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 	// Finished sectors.
 	std::vector<Result> got;
 	{
-		std::lock_guard<std::mutex> lock(mutex_);
+		WorkerLock lock(mutex_);
 		got.swap(results_);
 	}
 	size_t i = 0;
@@ -260,7 +261,7 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 		if (sl.stamp != r.stamp || !(sl.sector == r.sector)) {
 			continue;  // moved past, or an op came in since: a newer job is on its way
 		}
-		std::lock_guard<std::mutex> dl(data_mutex_);
+		WorkerLock dl(data_mutex_);
 		sl.bits = std::move(r.bits);
 		sl.state = 2;
 		built_total_++;
@@ -270,7 +271,7 @@ void SimRegion::update(const double cam[3], const std::shared_ptr<const EditList
 		}
 	}
 	if (i < got.size()) {
-		std::lock_guard<std::mutex> lock(mutex_);
+		WorkerLock lock(mutex_);
 		for (; i < got.size(); ++i) {
 			results_.push_back(std::move(got[i]));
 		}
@@ -315,7 +316,7 @@ bool SimRegion::get(const IVec3s &sector, SectorOccupancy &out) const {
 bool SimRegion::get_current(const IVec3s &sector, size_t ops_needed, SectorOccupancy &out) const {
 	std::shared_ptr<const Bits> b;
 	{
-		std::lock_guard<std::mutex> lock(data_mutex_);
+		WorkerLock lock(data_mutex_);
 		if (ops_seen_ < ops_needed || !in_window(sector)) {
 			return false;
 		}
@@ -418,7 +419,7 @@ SimRegion::Stats SimRegion::stats() const {
 	}
 	st.heap_bytes += slots_.size() * sizeof(Slot);
 	st.ready = started_ && st.held == slots_.size();
-	std::lock_guard<std::mutex> lock(mutex_);
+	WorkerLock lock(mutex_);
 	st.built_total = built_total_;
 	st.build_ms_last = build_ms_last_;
 	return st;

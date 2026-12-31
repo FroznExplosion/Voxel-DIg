@@ -74,15 +74,19 @@ Ref<RDUniform> make_sampled(int binding, const RID &sampler, const RID &texture)
 	return u;
 }
 
-// Push constants of voxel_air.glsl (std430, 96 bytes).
-struct AirPush {
+// voxel_air.glsl's Params, a uniform block (std140, 160 bytes).
+struct AirParams {
 	float sun_dir[4], sun_color[4], sky_color[4], ground_color[4];
 	float air[4];  // clouds.glslinc
+	int32_t cam[4];  // with the next two: RingsPush's camera, the planet's chart
+	float cam_frac[4], chart[4];
 	int32_t size[2];
 	float dark[2];
+	uint32_t objects, pad[3];
 };
-static_assert(sizeof(AirPush) == 96, "push constant layout");
-constexpr int AIR_BEFORE = 1, AIR_GLASS = 2, AIR_THICK = 4;  // there
+static_assert(sizeof(AirParams) == 160, "uniform block layout");
+constexpr int AIR_BEFORE = 1, AIR_GLASS = 2, AIR_THICK = 4, AIR_SHAFTS = 8;  // there
+constexpr float FLAT_HIGHEST_M = 485.0f;  // the flat world's highest ground over its sea (664 m, the sea at 180)
 constexpr double CLOUD_WIND = 6.283185307179586 / 3600.0;  // radians a second, ~4 m/s: once round while pass_time goes through its hour
 
 // Push constants of voxel_march.glsl (std430, 112 bytes).
@@ -376,6 +380,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_ground_fog", "amount"), &VoxelRenderer::set_ground_fog);
 	ClassDB::bind_method(D_METHOD("get_ground_fog"), &VoxelRenderer::get_ground_fog);
 	ClassDB::bind_method(D_METHOD("set_cloud_turn", "radians"), &VoxelRenderer::set_cloud_turn);
+	ClassDB::bind_method(D_METHOD("set_light_shafts", "on"), &VoxelRenderer::set_light_shafts);
+	ClassDB::bind_method(D_METHOD("get_light_shafts"), &VoxelRenderer::get_light_shafts);
 	ClassDB::bind_method(D_METHOD("set_glass", "on"), &VoxelRenderer::set_glass);
 	ClassDB::bind_method(D_METHOD("get_glass"), &VoxelRenderer::get_glass);
 	ClassDB::bind_method(D_METHOD("set_bounce_light", "on"), &VoxelRenderer::set_bounce_light);
@@ -412,11 +418,13 @@ void VoxelRenderer::_notification(int p_what) {
 	if (p_what != NOTIFICATION_PREDELETE) {
 		return;
 	}
-	if (glass_thread_.joinable()) {
-		glass_thread_.join();
+	for (Late *l : { &glass_late_, &rays_late_ }) {
+		if (l->thread.joinable()) {
+			l->thread.join();
+		}
 	}
 	Array rids;
-	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_prev_depth_, img_normal_, img_velocity_, img_sun_, img_lamp_, lamp_pipeline_, lamp_shader_, planet_lamp_pipeline_, planet_lamp_shader_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, sky_pipeline_, sky_shader_, planet_sky_pipeline_, planet_sky_shader_, img_sky_, img_prev_sky_, img_sky_soft_, planet_bounce_pipeline_, planet_bounce_shader_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_, air_pipeline_, air_shader_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_, stats_buf_,
+	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_prev_depth_, img_normal_, img_velocity_, img_sun_, img_lamp_, lamp_pipeline_, lamp_shader_, planet_lamp_pipeline_, planet_lamp_shader_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, sky_pipeline_, sky_shader_, planet_sky_pipeline_, planet_sky_shader_, img_sky_, img_prev_sky_, img_sky_soft_, planet_bounce_pipeline_, planet_bounce_shader_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_, air_pipeline_, air_shader_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_, air_params_buf_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
 				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_, planet_water_pipeline_, planet_water_shader_ }) {
@@ -430,7 +438,7 @@ void VoxelRenderer::_notification(int p_what) {
 			rids.push_back(r);
 		}
 	}
-	for (const MarchVariant &v : { glass_march_, glass_shadow_, glass_sky_, glass_bounce_, glass_lamp_ }) {
+	for (const MarchVariant &v : { glass_march_, glass_shadow_, glass_sky_, glass_bounce_, glass_lamp_, glass_objects_, glass_air_, rays_air_ }) {
 		if (v.pipeline.is_valid()) {
 			rids.push_back(v.pipeline);
 		}
@@ -542,7 +550,7 @@ Dictionary VoxelRenderer::get_stats() const {
 	d["ambient_gpu_ms"] = ambient_gpu_ms_;
 	d["sky_gpu_ms"] = sky_gpu_ms_;
 	d["air_gpu_ms"] = air_gpu_ms_;
-	d["glass_compile_ms"] = glass_made_.load() ? glass_ms_.load() : -1.0;  // -1: not made (yet)
+	d["glass_compile_ms"] = glass_late_.made.load() ? glass_ms_.load() : -1.0;  // -1: not made (yet)
 	d["lamp_gpu_ms"] = lamp_gpu_ms_;
 	d["objects_drawn"] = int64_t(objects_drawn_);
 	d["objects_skipped"] = int64_t(objects_skipped_);
@@ -642,6 +650,9 @@ RID VoxelRenderer::compile(const String &path, const String &name, const String 
 	const CharString key_utf8 = (path + String("\n") + defines).utf8();
 	const std::string key(key_utf8.get_data());
 	Ref<RDShaderSPIRV> spirv;
+	// Compiled here, on the render thread, and on the threads of make_late, two renderers' at once: one at a time.
+	static std::mutex spirv_mutex;
+	const std::lock_guard<std::mutex> spirv_lock(spirv_mutex);
 	const bool cached = spirv_cache.count(key) != 0;
 	if (cached) {
 		spirv.instantiate();
@@ -852,6 +863,7 @@ bool VoxelRenderer::ensure_init() {
 	air_shader_ = compile("res://shaders/voxel_air.glsl", "VoxelAir");
 	if (air_shader_.is_valid()) {
 		air_pipeline_ = rd_->compute_pipeline_create(air_shader_);
+		air_params_buf_ = rd_->uniform_buffer_create(sizeof(AirParams));
 	}
 	planet_march_shader_ = compile("res://shaders/voxel_planet_march.glsl", "VoxelPlanetMarch");
 	if (planet_march_shader_.is_valid()) {
@@ -1310,6 +1322,8 @@ void VoxelRenderer::read_timestamps() {
 			t_lamp_add = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelSky end") {
 			t_sky = rd_->get_captured_timestamp_gpu_time(i);
+		} else if (name == String("VoxelAir begin")) {  // the flat world: no planet pass before it
+			p_begin = p_end = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == String("VoxelAir end")) {
 			t_air = rd_->get_captured_timestamp_gpu_time(i);
 		} else if (name == "VoxelAmbient end") {
@@ -1536,8 +1550,9 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		sun_split = shadows || ambient || lamp_lit_;
 		rp.flags = (uint32_t(int(march_flags_)) & ~RINGS_FLAG_SUN_SPLIT) | (sun_split ? RINGS_FLAG_SUN_SPLIT : 0u);
 		push.resize(sizeof(RingsPush));
-		shader = rings_shader_;
-		pipeline = rings_pipeline_;
+		glass_seen_ = glass_ && make_glass(planet);
+		shader = glass_seen_ && !planet ? glass_march_.shader : rings_shader_;
+		pipeline = glass_seen_ && !planet ? glass_march_.pipeline : rings_pipeline_;
 		std::memcpy(push.ptrw(), &rp, sizeof(RingsPush));
 		march_push = push;
 		if (planet) {
@@ -1563,7 +1578,6 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 			map_buf = planet_map_buf_.is_valid() ? planet_map_buf_ : water_tiles_buf_;
 			march_push.resize(sizeof(PlanetRingsPush));
 			std::memcpy(march_push.ptrw(), &pp, sizeof(PlanetRingsPush));
-			glass_seen_ = glass_ && make_glass();
 			shader = glass_seen_ ? glass_march_.shader : planet_march_shader_;
 			pipeline = glass_seen_ ? glass_march_.pipeline : planet_march_pipeline_;
 		}
@@ -1614,7 +1628,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	if (rings_mode) {
 		frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_sun_));
 	}
-	if (map_buf.is_valid() && glass_seen_) {
+	if (glass_seen_) {
 		frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 9, img_glass_));
 		frame_uniforms.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 10, img_glass_normal_));
 	}
@@ -1684,7 +1698,13 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 			rd_->capture_timestamp("VoxelWater end");
 		}
 		// The planet past the voxels, the sea over them all, the haze.
-		run_planet(sd, size, true, pc.sun_dir, pc.sun_color, pc.sky_color, pc.ground_color, chart);
+		const AirRays rays{ push, world_uniforms, drawn, chart };
+		if (chart) {
+			run_planet(sd, size, true, pc.sun_dir, pc.sun_color, pc.sky_color, pc.ground_color, &rays);
+		} else {
+			rd_->capture_timestamp("VoxelAir begin");
+			run_air(sd, size, pc.sun_dir, pc.sun_color, pc.sky_color, pc.ground_color, FLAT_HIGHEST_M, 0.0f, &rays);
+		}
 	}
 
 	const bool velocity_ok = run_composite(rb, sd, size);
@@ -1788,7 +1808,8 @@ void VoxelRenderer::update_planet_map(const Ref<VoxelPlanet> &planet) {
 	}
 }
 
-bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart) {
+bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const AirRays *rays) {
+	const float *chart = rays ? rays->chart : nullptr;
 	Ref<VoxelPlanet> planet;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -1852,7 +1873,7 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
 	rd_->compute_list_end();
 	rd_->capture_timestamp("VoxelPlanet end");
-	run_air(sd, size, sun_dir, sun_color, sky_color, ground_color, pp.ground_color[3], float(planet->get_map_size()));
+	run_air(sd, size, sun_dir, sun_color, sky_color, ground_color, float(planet->get_max_height()), float(planet->get_map_size()), rays);
 	return true;
 }
 
@@ -1860,48 +1881,89 @@ float VoxelRenderer::cloud_turn() const {
 	return cloud_turn_ >= 0.0f ? cloud_turn_.load() : float(std::fmod(double(VoxelWater::pass_time()) * CLOUD_WIND, 6.283185307179586));
 }
 
-// The passes that rays through glass need: made when there is glass for the first time, on a thread of their own (2 to 3 s
-// of the driver's time). Until they are done glass is drawn as stone of its colour.
-bool VoxelRenderer::make_glass() {
-	if (!glass_thread_.joinable() && !glass_made_.load()) {
-		glass_thread_ = std::thread([this]() {
-			const auto t0 = std::chrono::steady_clock::now();
-			auto make = [&](MarchVariant &v, const char *file, const char *name, const char *defines) {
-				v.shader = compile(file, name, defines);
-				if (v.shader.is_valid()) {
-					v.pipeline = rd_->compute_pipeline_create(v.shader);
-				}
-			};
-			make(glass_march_, "res://shaders/voxel_planet_march.glsl", "VoxelPlanetMarchGlass", "#define GLASS\n");
-			make(glass_shadow_, "res://shaders/voxel_shadow.glsl", "VoxelShadowGlass", "#define PLANET\n#define GLASS\n");
-			make(glass_sky_, "res://shaders/voxel_sky.glsl", "VoxelSkyGlass", "#define PLANET\n#define GLASS\n");
-			make(glass_bounce_, "res://shaders/voxel_sky.glsl", "VoxelSkyBounceGlass", "#define PLANET\n#define BOUNCE\n#define GLASS\n");
-			make(glass_lamp_, "res://shaders/voxel_lamp.glsl", "VoxelLampGlass", "#define PLANET\n#define GLASS\n");
-			glass_ms_ = ms_since(t0);
-			glass_made_ = true;
+// Makes what `make` makes on a thread of its own; true once it is done.
+bool VoxelRenderer::make_late(Late &l, std::function<void()> make) {
+	if (!l.thread.joinable() && !l.made.load()) {
+		l.thread = std::thread([&l, make]() {
+			make();
+			l.made = true;
 		});
 	}
-	return glass_made_.load() && glass_march_.pipeline.is_valid() && glass_shadow_.pipeline.is_valid() && glass_sky_.pipeline.is_valid() && glass_bounce_.pipeline.is_valid() && glass_lamp_.pipeline.is_valid();
+	return l.made.load();
 }
 
-// Clouds, fog and glass over all the rest (voxel_air.glsl).
-void VoxelRenderer::run_air(RenderSceneDataRD *sd, Vector2i size, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], float highest, float map_size) {
-	const bool in_sea = (planet_water_ & 512u) != 0u;
-	const bool thick = (clouds_ > 0.0f || ground_fog_ > 0.0f) && !in_sea && debug_view_ == 0;
+void VoxelRenderer::make_variant(MarchVariant &v, const char *file, const String &name, const String &defines) {
+	v.shader = compile(file, name, defines);
+	if (v.shader.is_valid()) {
+		v.pipeline = rd_->compute_pipeline_create(v.shader);
+	}
+}
+
+// The passes that rays through glass need: made when there is glass for the first time (2 to 3 s of the driver's time).
+// Until they are done glass is drawn as stone of its colour.
+bool VoxelRenderer::make_glass(bool planet) {
+	const bool made = make_late(glass_late_, [this, planet]() {
+		const auto t0 = std::chrono::steady_clock::now();
+		const String world = planet ? "Planet" : "Flat", def = planet ? "#define PLANET\n#define GLASS\n" : "#define GLASS\n";
+		make_variant(glass_march_, planet ? "res://shaders/voxel_planet_march.glsl" : "res://shaders/voxel_rings_march.glsl", "VoxelMarchGlass" + world, "#define GLASS\n");
+		make_variant(glass_objects_, "res://shaders/voxel_objects.glsl", "VoxelObjectsGlass", "#define GLASS\n");
+		make_variant(glass_shadow_, "res://shaders/voxel_shadow.glsl", "VoxelShadowGlass" + world, def);
+		make_variant(glass_sky_, "res://shaders/voxel_sky.glsl", "VoxelSkyGlass" + world, def);
+		if (planet) {
+			make_variant(glass_bounce_, "res://shaders/voxel_sky.glsl", "VoxelSkyBounceGlass", def + String("#define BOUNCE\n"));
+		}
+		make_variant(glass_lamp_, "res://shaders/voxel_lamp.glsl", "VoxelLampGlass" + world, def);
+		make_variant(glass_air_, "res://shaders/voxel_air.glsl", "VoxelAirGlass" + world, planet ? "#define RAYS\n#define GLASS\n" : "#define FLAT\n#define RAYS\n#define GLASS\n");
+		glass_ms_ = ms_since(t0);
+	});
+	if (!made) {
+		return false;
+	}
+	for (const MarchVariant *v : { &glass_march_, &glass_objects_, &glass_shadow_, &glass_sky_, &glass_lamp_, &glass_air_, planet ? &glass_bounce_ : &glass_air_ }) {
+		if (!v->pipeline.is_valid()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// The air pass with the voxels at hand: for light shafts, and for all of the flat world's air.
+bool VoxelRenderer::make_rays(bool planet) {
+	return make_late(rays_late_, [this, planet]() {
+		make_variant(rays_air_, "res://shaders/voxel_air.glsl", planet ? "VoxelAirRays" : "VoxelAirFlat", planet ? "#define RAYS\n" : "#define FLAT\n#define RAYS\n");
+	}) && rays_air_.pipeline.is_valid();
+}
+
+// Clouds, fog, light shafts and glass over all the rest (voxel_air.glsl). `highest`: the highest ground, metres over the sea.
+void VoxelRenderer::run_air(RenderSceneDataRD *sd, Vector2i size, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], float highest, float map_size, const AirRays *rays) {
+	const bool flat = rays && !rays->chart;
+	const bool in_sea = flat ? flat_in_sea_ : (planet_water_ & 512u) != 0u;
 	const bool glass = glass_seen_ && debug_view_ == 0;
+	bool shafts = light_shafts_ && rays && !in_sea && debug_view_ == 0;
+	bool thick = (clouds_ > 0.0f || ground_fog_ > 0.0f || shafts) && !in_sea && debug_view_ == 0;
+	const MarchVariant *with_rays = nullptr;
+	if (glass) {
+		with_rays = &glass_air_;
+	} else if (thick && (flat || shafts) && make_rays(!flat)) {
+		with_rays = &rays_air_;
+	}
+	if (!with_rays) {
+		shafts = false;
+		thick = thick && !flat && (clouds_ > 0.0f || ground_fog_ > 0.0f);
+	}
 	if (!air_pipeline_.is_valid() || (!thick && !glass)) {
 		prev_air_ok_ = false;
 		return;
 	}
 	std::swap(img_air_, img_prev_air_);
 	std::swap(img_way_, img_prev_way_);
-	AirPush ap{};
+	AirParams ap{};
 	std::memcpy(ap.sun_dir, sun_dir, 16);
 	std::memcpy(ap.sun_color, sun_color, 16);
 	std::memcpy(ap.sky_color, sky_color, 16);
 	std::memcpy(ap.ground_color, ground_color, 16);
 	ap.sun_dir[3] = float(frame_ & 1023u);
-	ap.sun_color[3] = float((prev_air_ok_ && thick ? AIR_BEFORE : 0) | (glass ? AIR_GLASS : 0) | (thick ? AIR_THICK : 0));
+	ap.sun_color[3] = float((prev_air_ok_ && thick ? AIR_BEFORE : 0) | (glass ? AIR_GLASS : 0) | (thick ? AIR_THICK : 0) | (shafts ? AIR_SHAFTS : 0));
 	ap.sky_color[3] = map_size;
 	ap.ground_color[3] = highest;
 	ap.air[0] = clouds_;
@@ -1911,13 +1973,29 @@ void VoxelRenderer::run_air(RenderSceneDataRD *sd, Vector2i size, const float su
 	ap.size[1] = size.y;
 	ap.dark[0] = sky_seen_ ? sky_floor_.load() : 1.0f;
 	ap.dark[1] = eye_open_;
+	if (rays) {
+		RingsPush rp;
+		std::memcpy(&rp, rays->rings_push.ptr(), sizeof(RingsPush));
+		std::memcpy(ap.cam, rp.cam, sizeof(ap.cam));
+		std::memcpy(ap.cam_frac, rp.cam_frac, sizeof(ap.cam_frac));
+		if (rays->chart) {
+			std::memcpy(ap.chart, rays->chart, sizeof(ap.chart));
+		}
+		ap.objects = rays->objects;
+	}
+	PackedByteArray params;
+	params.resize(sizeof(AirParams));
+	std::memcpy(params.ptrw(), &ap, sizeof(AirParams));
+	rd_->buffer_update(air_params_buf_, 0, sizeof(AirParams), params);
 	TypedArray<Ref<RDUniform>> u;
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 2, img_depth_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 3, img_normal_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_velocity_));
-	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, planet_map_buf_));
+	if (!flat) {
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, planet_map_buf_));
+	}
 	u.push_back(make_sampled(6, cloud_sampler_, cloud_noise_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_air_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_prev_air_));
@@ -1925,16 +2003,25 @@ void VoxelRenderer::run_air(RenderSceneDataRD *sd, Vector2i size, const float su
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 10, img_prev_way_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 11, img_glass_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 12, img_glass_normal_));
-	const RID set0 = UniformSetCacheRD::get_cache(air_shader_, 0, u);
-	for (int step = thick ? 0 : 1; step < 2; ++step) {
-		ap.air[3] = float(step);
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 13, air_params_buf_));
+	if (with_rays) {
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 14, objects_buf_));
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 15, pool_buf_));
+	}
+	const RID shader = with_rays ? with_rays->shader : air_shader_;
+	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
+	for (int32_t step = thick ? 0 : 1; step < 2; ++step) {
+		const int32_t which[4] = { step, 0, 0, 0 };
 		PackedByteArray push;
-		push.resize(sizeof(AirPush));
-		std::memcpy(push.ptrw(), &ap, sizeof(AirPush));
+		push.resize(sizeof(which));
+		std::memcpy(push.ptrw(), which, sizeof(which));
 		const int cell = step == 0 ? 16 : 8;
 		const int64_t cl = rd_->compute_list_begin();
-		rd_->compute_list_bind_compute_pipeline(cl, air_pipeline_);
+		rd_->compute_list_bind_compute_pipeline(cl, with_rays ? with_rays->pipeline : air_pipeline_);
 		rd_->compute_list_bind_uniform_set(cl, set0, 0);
+		if (with_rays) {
+			rd_->compute_list_bind_uniform_set(cl, UniformSetCacheRD::get_cache(shader, 1, rays->world_uniforms), 1);
+		}
 		rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
 		rd_->compute_list_dispatch(cl, uint32_t((size.x + cell - 1) / cell), uint32_t((size.y + cell - 1) / cell), 1);
 		rd_->compute_list_end();
@@ -1947,6 +2034,7 @@ void VoxelRenderer::run_air(RenderSceneDataRD *sd, Vector2i size, const float su
 // never a read-back), then shaders/voxel_water.glsl over the march's images when any slot near the
 // camera holds water. Returns true when it dispatched.
 bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart) {
+	flat_in_sea_ = false;
 	Ref<VoxelWater> water;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -2036,6 +2124,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 		const double surface = double(sea_level) + double(vox::sea_wave(double(cam[0]) * vs, double(cam[2]) * vs, VoxelWater::pass_time(), waves)) / vs;
 		if (double(cam[1]) + 0.5 < surface && bed < sea_level && cam[1] >= bed - 2) {
 			sea_push[3] |= 4;
+			flat_in_sea_ = true;
 		}
 	}
 	push.resize(int64_t(sizeof(RingsPush) + 16));
@@ -2089,10 +2178,8 @@ void VoxelRenderer::run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rin
 	sp.size[1] = size.y;
 	sp.view = int(rp.sky_color[3]) == DEBUG_VIEW_SHADOW ? 1u : 0u;
 	sp.objects = objects;
-	if (chart) {
-		sp.clouds[0] = clouds_;
-		sp.clouds[1] = cloud_turn();
-	}
+	sp.clouds[0] = clouds_;
+	sp.clouds[1] = cloud_turn();
 	sp.soft = sun_shadows_ == 2 ? 1u : 0u;
 	sp.frame = rp.frame;
 	if (chart) {
@@ -2101,7 +2188,7 @@ void VoxelRenderer::run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rin
 	PackedByteArray push;
 	push.resize(sizeof(ShadowPush));
 	std::memcpy(push.ptrw(), &sp, sizeof(ShadowPush));
-	const RID shader = chart ? (glass_seen_ ? glass_shadow_.shader : planet_shadow_shader_) : shadow_shader_;
+	const RID shader = glass_seen_ ? glass_shadow_.shader : chart ? planet_shadow_shader_ : shadow_shader_;
 	TypedArray<Ref<RDUniform>> u;
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
@@ -2110,13 +2197,11 @@ void VoxelRenderer::run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rin
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 4, img_normal_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, objects_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
-	if (chart) {
-		u.push_back(make_sampled(7, cloud_sampler_, cloud_noise_));
-	}
+	u.push_back(make_sampled(7, cloud_sampler_, cloud_noise_));
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	const int64_t cl = rd_->compute_list_begin();
-	rd_->compute_list_bind_compute_pipeline(cl, chart ? (glass_seen_ ? glass_shadow_.pipeline : planet_shadow_pipeline_) : shadow_pipeline_);
+	rd_->compute_list_bind_compute_pipeline(cl, glass_seen_ ? glass_shadow_.pipeline : chart ? planet_shadow_pipeline_ : shadow_pipeline_);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_bind_uniform_set(cl, set1, 1);
 	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
@@ -2155,7 +2240,7 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 	PackedByteArray push;
 	push.resize(sizeof(LampPush));
 	std::memcpy(push.ptrw(), &lp, sizeof(LampPush));
-	const RID shader = chart ? (glass_seen_ ? glass_lamp_.shader : planet_lamp_shader_) : lamp_shader_;
+	const RID shader = glass_seen_ ? glass_lamp_.shader : chart ? planet_lamp_shader_ : lamp_shader_;
 	TypedArray<Ref<RDUniform>> u;
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 0, sd->get_uniform_buffer()));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 1, img_color_));
@@ -2168,7 +2253,7 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	const int64_t cl = rd_->compute_list_begin();
-	rd_->compute_list_bind_compute_pipeline(cl, chart ? (glass_seen_ ? glass_lamp_.pipeline : planet_lamp_pipeline_) : lamp_pipeline_);
+	rd_->compute_list_bind_compute_pipeline(cl, glass_seen_ ? glass_lamp_.pipeline : chart ? planet_lamp_pipeline_ : lamp_pipeline_);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_bind_uniform_set(cl, set1, 1);
 	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
@@ -2183,7 +2268,7 @@ bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_
 		prev_sky_ok_ = false;  // (nothing thrown back is known for what the sky's average knows)
 	}
 	bounce_seen_ = bounce;
-	const bool glass = chart && glass_seen_;
+	const bool glass = glass_seen_;
 	const RID shader = glass ? (bounce ? glass_bounce_.shader : glass_sky_.shader) : bounce ? planet_bounce_shader_ : (chart ? planet_sky_shader_ : sky_shader_);
 	const RID pipeline = glass ? (bounce ? glass_bounce_.pipeline : glass_sky_.pipeline) : bounce ? planet_bounce_pipeline_ : (chart ? planet_sky_pipeline_ : sky_pipeline_);
 	if (!pipeline.is_valid()) {
@@ -2517,9 +2602,14 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, objects_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_sun_));
-	const RID set0 = UniformSetCacheRD::get_cache(objects_shader_, 0, u);
+	const bool glass = glass_seen_;
+	if (glass) {
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 9, img_glass_));
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 10, img_glass_normal_));
+	}
+	const RID set0 = UniformSetCacheRD::get_cache(glass ? glass_objects_.shader : objects_shader_, 0, u);
 	const int64_t cl = rd_->compute_list_begin();
-	rd_->compute_list_bind_compute_pipeline(cl, objects_pipeline_);
+	rd_->compute_list_bind_compute_pipeline(cl, glass ? glass_objects_.pipeline : objects_pipeline_);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_set_push_constant(cl, push, uint32_t(push.size()));
 	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);

@@ -17,6 +17,7 @@
 #include "core/gpu_layout.h"
 #include "core/islands.h"
 #include "core/terrain_gen.h"
+#include "core/worker_lock.h"
 #include "core/world.h"
 
 #include <array>
@@ -350,18 +351,28 @@ private:
 	static constexpr int STILL_CALLS = 4;
 	static constexpr double LEAD_S = 0.5;
 	static constexpr double LEAD_SECTORS = 3.0;
+	// Ring 0 in a fast flight (Docs/PlanetPlan.md section 26): only the ground on the way, not 25 m to its sides as well.
+	bool narrow_ = false;
+	static constexpr double NARROW_FROM = 35.0 / VOXEL_SIZE_M, NARROW_UNTIL = 25.0 / VOXEL_SIZE_M;  // voxels a second
 	std::atomic<uint64_t> gen_ns_{ 0 };
 	uint64_t committed_ = 0, moves_ = 0, restarts_ = 0;
 
 	void start_ring(Ring &r, const IVec3s &centre);
+	void start_box(Ring &r, const IVec3s &lo, const IVec3s &hi);  // empty, then [lo, hi) built
 	void try_move(Ring &r);
+	// Is what the ring draws the whole of its cube (but for the layers of a move)?
+	static bool whole(const Ring &r);
+	// Towards the box it should draw (flight_box, or the whole cube around aim_sector): the layers missing on one side.
+	void try_reshape(Ring &r);
+	void flight_box(const Ring &r, IVec3s &lo, IVec3s &hi) const;
+	void evict_outside(int ring, const IVec3s &lo, const IVec3s &hi);
 	// Left so far behind that nothing it holds would be kept: built anew around the camera, once the move or build
 	// it is at is done (else a flight faster than the builds would throw each away and never have a ring).
 	bool left_behind(const Ring &r) const;
 	void restart_ring(Ring &r);
 	// Schedule the sector columns (or layers) of a slab: sectors with coordinates [from, from + n) on `axis`.
 	void schedule_slab(Ring &r, int axis, int32_t from, int32_t n);
-	void schedule_all(Ring &r);
+	void schedule_box(Ring &r, const IVec3s &lo, const IVec3s &hi);  // jobs_left with it
 	void schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int32_t y_hi);
 	IVec3s camera_sector(const Ring &r) const;
 	// The sector a ring is moved to be centred on: the camera's, or up to LEAD_SECTORS ahead of it in flight.

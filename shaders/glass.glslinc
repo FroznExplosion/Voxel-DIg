@@ -1,0 +1,18 @@
+// GLASS (there is glass in the world; VoxelRenderer.glass): voxels of glass do not stop a ray. What they take of its light, by
+// colour and length of way, adds up in g_glass_tau (exp(-g_glass_tau) is left). Shared by the walks through the rings
+// (planet_walk.glslinc, rings_walk.glslinc) and through loose pieces (object_grid.glslinc). The includer has value_rgb and
+// value_material.
+#ifndef GLASS_INCLUDED
+#define GLASS_INCLUDED
+#define GLASS_MATERIAL 13u  // terrain_gen.h GMAT_GLASS
+#define GLASS_TINT_M 0.6    // so much of it has the value's colour
+vec3 g_glass_tau = vec3(0.0);
+
+vec3 glass_left() {
+	return exp(-g_glass_tau);
+}
+
+vec3 glass_takes(uint value) {  // per metre
+	return -log(max(pow(value_rgb(value), vec3(2.2)), vec3(0.004))) / GLASS_TINT_M;
+}
+#endif

@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-31: Light shafts, loose glass, the flat world's air, faster flight
+
+[PlanetPlan.md](PlanetPlan.md) section 26. The sun is seen in fog and in the dusty air of caves and rooms (`light_shafts`, 0.35-0.5 ms); broken-off glass is glass; the flat world has clouds, fog, shafts and glass;
+ring 0 is narrow in fast flight. `--water` 24 and `ambient-apart` pass again. New: `--planet-shots --part=shafts` 3, `--part=loose` 2, `rings.tscn -- --air` 6.
+
 ## 2026-12-31: Clouds, ground fog, coloured glass; groundwork for playing together
 
 [PlanetPlan.md](PlanetPlan.md) section 25: clouds and fog on the planet (0.14-0.25 ms), glass that colours the light. [MultiplayerPlan.md](MultiplayerPlan.md): copies of a planet kept alike by messages; no connection yet.

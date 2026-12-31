@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <map>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -118,7 +119,10 @@ public:
 	void set_ground_fog(float v) { ground_fog_ = v; }
 	float get_ground_fog() const { return ground_fog_; }
 	void set_cloud_turn(float v) { cloud_turn_ = v; }
-	// There is glass among the voxels (GMAT_GLASS): the planet's rays go through it. Off, they stop there, and nothing is paid.
+	// The sun's rays through the fog, and through a little dust under a roof (voxel_air.glsl RAYS): a ray or three a texel.
+	void set_light_shafts(bool on) { light_shafts_ = on; }
+	bool get_light_shafts() const { return light_shafts_; }
+	// There is glass among the voxels (GMAT_GLASS): rays go through it. Off, they stop there, and nothing is paid.
 	void set_glass(bool on) { glass_ = on; }
 	bool get_glass() const { return glass_; }
 	void set_ambient_shade(int v) { ambient_shade_ = v; }
@@ -196,8 +200,15 @@ private:
 	std::atomic<float> clouds_{ 0.0f }, ground_fog_{ 0.0f }, cloud_turn_{ -1.0f };
 	std::atomic<bool> glass_{ false };
 	bool glass_seen_ = false;  // this frame's rays go through glass
-	std::thread glass_thread_;
-	std::atomic<bool> glass_made_{ false };
+	std::atomic<bool> light_shafts_{ false };
+	bool flat_in_sea_ = false;  // the flat world: the camera is under the sea
+	// Shaders made when first needed, on a thread of their own.
+	struct Late {
+		std::thread thread;
+		std::atomic<bool> made{ false };
+	};
+	Late glass_late_, rays_late_;
+	bool make_late(Late &l, std::function<void()> make);
 	bool prev_air_ok_ = false;
 	std::atomic<double> glass_ms_{ 0.0 };
 	double air_gpu_ms_ = 0.0;
@@ -224,8 +235,10 @@ private:
 		RID shader, pipeline;
 	};
 	std::map<uint32_t, MarchVariant> variants_;
-	MarchVariant glass_march_, glass_shadow_, glass_sky_, glass_bounce_, glass_lamp_;
-	bool make_glass();
+	MarchVariant glass_march_, glass_shadow_, glass_sky_, glass_bounce_, glass_lamp_, glass_objects_, glass_air_, rays_air_;
+	void make_variant(MarchVariant &v, const char *file, const String &name, const String &defines);
+	bool make_glass(bool planet);
+	bool make_rays(bool planet);
 	const MarchVariant *variant(uint32_t flags, int debug_view, bool stats);
 	RID comp_shader_, comp_pipeline_;
 	// The objects pass: an Object row per body and a pool of uints holding the grids (core/body_grid.h: dir,
@@ -279,7 +292,7 @@ private:
 	// The sky pass, before it: open sky over each face at half the width and height, averaged in img_sky_ (this frame's)
 	// and img_prev_sky_, and smoothed into img_sky_soft_.
 	RID sky_shader_, sky_pipeline_, planet_sky_shader_, planet_sky_pipeline_;
-	RID air_shader_, air_pipeline_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_;
+	RID air_shader_, air_pipeline_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_, air_params_buf_;
 	RID planet_bounce_shader_, planet_bounce_pipeline_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_;
 	RID img_sky_, img_prev_sky_, img_sky_soft_;
 	int32_t changed_lo_[3] = {}, changed_hi_[3] = {};  // what was dug or built last, level-0 voxels
@@ -296,9 +309,16 @@ private:
 	double planet_gpu_ms_ = 0.0;
 	// The planet pass over the images (keep_voxels: the march drew first). Push: sun, sky, ground.
 	void update_planet_map(const Ref<VoxelPlanet> &planet);
-	void run_air(RenderSceneDataRD *sd, Vector2i size, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], float highest, float map_size);
+	// The voxels, for the air pass's rays; chart null: the flat world.
+	struct AirRays {
+		const PackedByteArray &rings_push;
+		const TypedArray<Ref<RDUniform>> &world_uniforms;
+		uint32_t objects;
+		const float *chart;
+	};
+	void run_air(RenderSceneDataRD *sd, Vector2i size, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], float highest, float map_size, const AirRays *rays);
 	float cloud_turn() const;
-	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const float *chart = nullptr);
+	bool run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const AirRays *rays = nullptr);
 	// Into Godot's framebuffer: the images' colour, velocity and depth. False without a velocity buffer.
 	bool run_composite(const Ref<RenderSceneBuffersRD> &rb, RenderSceneDataRD *sd, Vector2i size);
 	RID water_shader_, water_pipeline_, water_tiles_buf_, water_cols_buf_, water_far_buf_;

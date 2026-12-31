@@ -3,18 +3,75 @@
 // planet.glslinc and `cloud_noise` (sampler3D, linear, repeating: r billows, g cells).
 // `air`: x how much of the sky is clouded (0: none), y how far the wind has turned them (radians), z how much ground fog, w the pass's own.
 
-#define CLOUD_LOW 290.0   // metres over the sea: the hills go up to 227
+// FLAT_AIR: the flat world. Its air is laid round a ball so large that the ground hardly notices, touching it under the camera
+// (g_air_cam, the includer's to set): the clouds go down behind the horizon there too, and their sheet has an end.
+#ifdef FLAT_AIR
+#define FLAT_SEA_M 180.0      // terrain_gen.h SEA_LEVEL
+#define FLAT_ROUND_M 60000.0
+#define FOG_DRIFT 0.3333333   // of the clouds' (so that both repeat when the hour of pass_time is over)
+vec3 g_air_cam = vec3(0.0);
+
+vec3 air_up(vec3 p) {
+	return vec3(0.0, 1.0, 0.0);
+}
+
+float air_over(vec3 p) {  // metres over the sea
+	const vec2 h = p.xz - g_air_cam.xz;
+	return p.y - FLAT_SEA_M + dot(h, h) / (2.0 * FLAT_ROUND_M);
+}
+
+// Where the ray o + t d goes in and out of the air under `high` metres over the sea; (-1, -1): it misses it.
+vec2 air_shell(vec3 o, vec3 d, float high) {
+	const vec2 h = o.xz - g_air_cam.xz;
+	const float u = o.y - FLAT_SEA_M - high;
+	const float b = h.x * d.x + u * d.y + h.y * d.z + FLAT_ROUND_M * d.y, c = dot(h, h) + u * (u + 2.0 * FLAT_ROUND_M);
+	const float disc = b * b - c;
+	if (disc < 0.0) {
+		return vec2(-1.0);
+	}
+	const float q = -(b + (b >= 0.0 ? 1.0 : -1.0) * sqrt(disc));
+	const float other = abs(q) > 1e-6 ? c / q : 0.0;
+	return vec2(min(q, other), max(q, other));
+}
+#else
+#define FOG_DRIFT 0.35
+
+vec3 air_up(vec3 p) {
+	return normalize(p);
+}
+
+float air_over(vec3 p) {
+	return length(p) - PL_RADIUS_M;
+}
+
+vec2 air_shell(vec3 o, vec3 d, float high) {
+	const float b = dot(o, d), r = PL_RADIUS_M + high, disc = b * b - (dot(o, o) - r * r);
+	return disc < 0.0 ? vec2(-1.0) : vec2(-b - sqrt(disc), -b + sqrt(disc));
+}
+#endif
+
+#ifdef FLAT_AIR
+#define CLOUD_LOW 520.0   // metres over the sea: the mountains go up to 485
+#define CLOUD_HIGH 690.0
+#define CLOUD_WIDE 675.0  // metres a pattern of heaps takes
+#else
+#define CLOUD_LOW 290.0   // the hills go up to 227
 #define CLOUD_HIGH 430.0
+#define CLOUD_WIDE 640.0
+#endif
 #define CLOUD_THICK 0.055  // of the densest, per metre
 
 vec3 cloud_turned(vec3 p, float a) {
+#ifdef FLAT_AIR
+	return p + vec3(a * (13500.0 / 6.28318531), 0.0, 0.0);  // blown along: every pattern repeats in 13,500 m, the fog's in 4,500
+#endif
 	const float c = cos(a), s = sin(a);
 	return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x);
 }
 
 // Per metre, at p. `fine`: with the small billows.
 float cloud_at(vec3 p, vec4 air, bool fine) {
-	const float h = (length(p) - PL_RADIUS_M - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW);
+	const float h = (air_over(p) - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW);
 	if (h <= 0.0 || h >= 1.0) {
 		return 0.0;
 	}
@@ -23,7 +80,7 @@ float cloud_at(vec3 p, vec4 air, bool fine) {
 	const float amount = clamp(air.x + (where - 0.5) * 0.7 * min(air.x * 4.0, 1.0), 0.0, 1.0);
 	// Flat underneath, heaped up on top, the higher the more there is.
 	const float shape = smoothstep(0.0, 0.10, h) * (1.0 - smoothstep(0.25 + 0.45 * amount, 1.0, h));
-	const vec2 n = textureLod(cloud_noise, q / 640.0, 0.0).rg;
+	const vec2 n = textureLod(cloud_noise, q / CLOUD_WIDE, 0.0).rg;
 	float d = (n.r * 0.6 + n.g * 0.4) * shape - (0.78 - 0.55 * amount);
 	if (d <= 0.0) {
 		return 0.0;
@@ -39,15 +96,15 @@ float cloud_shadow(vec3 p, vec3 sun, vec4 air) {
 	if (air.x <= 0.0) {
 		return 1.0;
 	}
-	const float b = dot(p, sun), r2 = dot(p, p);
+	const float over = air_over(p);
 	float thick = 0.0;
 	for (int i = 0; i < 3; i++) {
-		const float r = PL_RADIUS_M + mix(CLOUD_LOW, CLOUD_HIGH, 0.15 + 0.25 * float(i));
-		const float disc = b * b - r2 + r * r;
-		if (disc <= 0.0 || r2 > r * r) {
+		const float high = mix(CLOUD_LOW, CLOUD_HIGH, 0.15 + 0.25 * float(i));
+		const float t = air_shell(p, sun, high).y;
+		if (t <= 0.0 || over > high) {
 			continue;
 		}
-		thick += cloud_at(p + sun * (sqrt(disc) - b), air, false);
+		thick += cloud_at(p + sun * t, air, false);
 	}
 	return mix(0.25, 1.0, exp(-thick * (CLOUD_HIGH - CLOUD_LOW) * 0.25));  // (light comes round and through: never night)
 }

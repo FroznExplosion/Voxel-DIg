@@ -643,6 +643,36 @@ Two ideas from Svet ([SvetNotes.md](SvetNotes.md)), built our own way, and what 
 `ring`, `edit`, `planet_store`, `planet_save`, `planet_map`, `planet_far`, `water_hole`, `dig_count`, `options`. `--part=caves` 5 passes now (it failed for a while, on the dry pit's colour).
 `--part=cross`, builds in turn with other programs at 60-97% of the CPU: 0 of 3822 frames lacking at best, 931 of 2119 at worst (the builds before: 0 and 15). At 100 m/s ring 0 is under the camera in 41-52% of frames (48% before).
 
-**Limits.** Loose pieces of glass are drawn as stone, and glass has no bending of light. Water seen through glass is tinted, but glass under water is not mirrored rightly. No clouds in the flat world. The sun lights the fog through the clouds
+**Limits (some mended in section 26).** Loose pieces of glass are drawn as stone, and glass has no bending of light. Water seen through glass is tinted, but glass under water is not mirrored rightly. No clouds in the flat world. The sun lights the fog through the clouds
 but not past voxels: no shafts of light through a cave's mouth. The moving clouds do not change the ambient light below them. Once in some twenty runs the graphics driver crashed in a test, with 1.4 GB of memory free
 and 14 other Godots running; not seen again.
+
+## 26. Light shafts, loose glass, the flat world's air, faster flight (2026-12-31)
+
+- **Light shafts** (setting `light_shafts`; `voxel_air.glsl` RAYS). Of the fog a texel sees one place is picked, the brighter the likelier, and a ray goes from there through the voxels
+  and loose pieces to the sun: hills and walls throw shadows into the fog. Under a roof (2 m or more below the top of its 0.8 m column) there is a little dust in the air, seen only where the sun gets in:
+  two rays a texel, within 40 m. Glass colours them. Averaged over the frames with the clouds.
+- **Loose glass** (`glass.glslinc`, `object_grid.glslinc`): pieces' voxels of glass let rays through as the ground's do, the eye's and all the light's. Compiled with the other glass passes.
+- **The flat world** has all of it (clouds, fog, shafts, glass; keys 5 to 8). Its clouds are 520 to 690 m over the sea, over the highest mountain, round a ball of 60 km so that they go down
+  behind the horizon; its fog lies on the rings' column heights; its sky is `flat_sky.gdshader`, drawn the same behind clouds. The test passes switch the air off; `--air` has its own.
+- **Ring 0 in fast flight** (from 35 m/s): 9 sectors wide instead of 16 across the way, 16 along it, and whole again below 25 m/s (`RingSet::try_reshape`).
+- **Workers keep no lock while they are put aside** (`core/worker_lock.h`): normal priority from before the lock until after it.
+- **Shaders are compiled one at a time.** Two renderers' glass threads wrote to the same table of compiled shaders at once. That can crash; whether it was the one crash of section 25 is not known.
+- **A planet camera that stands still, does.** Its heading was worked out anew each frame and wandered in the last digit: pixels on voxels' edges changed. It was what `ambient-apart` 25 failed on.
+- The pond from 700 m (`--water` 11) was judged by one pixel, now by all of it.
+
+| | before | now |
+|---|---|---|
+| ring 0 under the camera, 60 m/s, 5 / 3 worker threads, four probes at once | 28% / 5% of frames | 70% / 60% |
+| the same at 100 m/s | 7% / 3% | 43% / 46%; with the locks 94% / 83%, 49 to 84% in another run |
+| `--part=cross`, 60 m/s, frames lacking ground | 0 to 931 | 0 of 4724 |
+| air pass, thick fog and clouds, without / with shafts | 0.14-0.15 ms | 0.49-0.50 ms |
+| air pass in a dark room with a shaft | 0 | 0.47-0.48 ms |
+| march, sun, sky, ambient pass on open ground | 0.494, 0.523, 0.493, 0.096 ms | the same to 0.003 |
+
+**Checked.** New: `--planet-shots --part=shafts` 3, `--part=loose` 2, `rings.tscn -- --air` 6. As before: planet parts `air`, `glass`, `keep`, `caves`, `water`, `bodies`, `cross`, `fall`, `far`, `save`, `load`; `--shadow` in both worlds:
+`check`, `ambient-sky`, `lamp-check`, on the planet `ambient-bounce`, `ambient-apart` (three places), in the flat world `pieces`, `soft`; `--water` 24, `--fall` 7, `--fly`; the probes, `gpu_gen` 12 and `gpu_ring` 60 among them.
+`--flood` 4 and 5 (a frame over 20 ms, a water tick over 100 ms) failed on the build before and on this one, with other programs taking a third to a half of the CPU.
+
+**Limits.** At 100 m/s on a loaded PC ring 0 still has gaps (10 cm ground is there). The dust knows nothing of the wind; the lantern throws no shafts. Glass does not bend light. The planet's roofs are found
+by the rings: past them there are no shafts.
