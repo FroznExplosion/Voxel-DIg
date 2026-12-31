@@ -33,8 +33,13 @@ never sent, only edits: 88 bytes for a dig, with its message.
 6. **What each has dug** (`mined`): per player, counted by the host.
 7. Long lists: a latecomer to a planet of 100,000 edits should get the save file first, then the rest.
 
+## Decided (the user, 2026-12-31)
+
+- **Up to 4 players, one of them the host.** A server that runs without a player comes later: nothing the host does may need its picture.
+- **Everybody may dig anywhere, but for protected areas.** They are the host's to know and to judge: `WorldLink._judge` refuses an edit that touches one, and the save keeps them.
+
 ## To decide
 
-- How many players: 2 to 4 among friends, or a server that runs without one? The plan above is for the first; the second needs the scene to run without a picture.
-- May everybody dig everywhere?
+- Protected areas: who sets them (the host, whoever builds there, the game itself), and may anybody dig in them?
+
 - A digger waits for the host's answer (a tenth of a second across a country). Digging at once and taking it back when refused feels better and is more work.

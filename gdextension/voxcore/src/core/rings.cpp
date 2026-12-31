@@ -23,6 +23,24 @@
 
 namespace vox {
 
+NormalPriority::NormalPriority() {
+#ifdef _WIN32
+	const int p = GetThreadPriority(GetCurrentThread());
+	if (p < THREAD_PRIORITY_NORMAL) {
+		was_ = p;
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+	}
+#endif
+}
+
+NormalPriority::~NormalPriority() {
+#ifdef _WIN32
+	if (was_ != 0) {
+		SetThreadPriority(GetCurrentThread(), was_);
+	}
+#endif
+}
+
 // ---------------------------------------------------------------------------------------------
 // JobPool
 
@@ -116,6 +134,7 @@ JobPool::JobPool(int threads, bool lowest) :
 			for (;;) {
 				std::function<void()> job;
 				{
+					const NormalPriority while_waiting;  // (the lock is taken again inside the wait)
 					std::unique_lock<std::mutex> lock(mutex_);
 					cv_.wait(lock, [this]() { return stop_ || queued_ > 0; });
 					if (stop_) {
@@ -206,7 +225,7 @@ RingSet::RingSet(int rings, uint32_t seed, int threads, int gpu_from_ring) :
 std::shared_ptr<const RingSet::ColumnHeights> RingSet::column_heights(int ring, int32_t sx, int32_t sz) {
 	const uint64_t key = (uint64_t(uint32_t(sx)) << 32) | uint32_t(sz);
 	{
-		std::lock_guard<std::mutex> lock(cache_mutex_);
+		WorkerLock lock(cache_mutex_);
 		auto it = cache_[ring].find(key);
 		if (it != cache_[ring].end()) {
 			return it->second;
@@ -220,7 +239,7 @@ std::shared_ptr<const RingSet::ColumnHeights> RingSet::column_heights(int ring, 
 			h->hmax = std::max(h->hmax, h->cols[j * 4 + i].hmax);
 		}
 	}
-	std::lock_guard<std::mutex> lock(cache_mutex_);
+	WorkerLock lock(cache_mutex_);
 	auto [it, inserted] = cache_[ring].emplace(key, h);
 	return it->second;
 }
@@ -229,7 +248,7 @@ void RingSet::evict_columns(int ring, int axis, int32_t from, int32_t n) {
 	if (axis == 1) {
 		return;  // a vertical move keeps every column
 	}
-	std::lock_guard<std::mutex> lock(cache_mutex_);
+	WorkerLock lock(cache_mutex_);
 	auto &m = cache_[ring];
 	for (auto it = m.begin(); it != m.end();) {
 		const int32_t sx = int32_t(uint32_t(it->first >> 32)), sz = int32_t(uint32_t(it->first));
@@ -347,7 +366,7 @@ void RingSet::flight_box(const Ring &r, IVec3s &lo, IVec3s &hi) const {
 }
 
 void RingSet::evict_outside(int ring, const IVec3s &lo, const IVec3s &hi) {
-	std::lock_guard<std::mutex> lock(cache_mutex_);
+	WorkerLock lock(cache_mutex_);
 	auto &m = cache_[ring];
 	for (auto it = m.begin(); it != m.end();) {
 		const int32_t sx = int32_t(uint32_t(it->first >> 32)), sz = int32_t(uint32_t(it->first));
@@ -435,7 +454,7 @@ bool RingSet::left_behind(const Ring &r) const {
 void RingSet::restart_ring(Ring &r) {
 	restarts_++;
 	{
-		std::lock_guard<std::mutex> lock(cache_mutex_);
+		WorkerLock lock(cache_mutex_);
 		cache_[r.level].clear();
 	}
 	start_ring(r, camera_sector(r));
@@ -548,7 +567,7 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 			out.push_back(std::move(b));
 		}
 		gen_ns_ += uint64_t(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count());
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		for (auto &b : out) {
 			results_.push_back(std::move(b));
 		}
@@ -604,7 +623,7 @@ int RingSet::poll(double budget_ms) {
 	const auto t0 = std::chrono::steady_clock::now();
 	std::vector<std::unique_ptr<Build>> taken;
 	{
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		taken.swap(results_);
 	}
 	int n = 0;
@@ -640,7 +659,7 @@ int RingSet::poll(double budget_ms) {
 		}
 	}
 	if (i < taken.size()) {
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		for (; i < taken.size(); ++i) {
 			results_.push_back(std::move(taken[i]));
 		}
@@ -935,7 +954,7 @@ RingSet::Stats RingSet::stats() const {
 	s.rings = int(rings_.size());
 	s.jobs_pending = int(pool_->pending() + gpu_jobs_queued());
 	{
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		s.builds_waiting = int(results_.size());
 	}
 	s.sectors_committed = committed_;
@@ -997,7 +1016,7 @@ void RingSet::count_dig(const EditOp &op) {
 			const auto t0 = std::chrono::steady_clock::now();
 			std::array<uint64_t, 256> n{};
 			vox::count_dig(gen_, before.get(), op, first, first + DIG_JOB_LAYERS, n);
-			std::lock_guard<std::mutex> lock(results_mutex_);
+			WorkerLock lock(results_mutex_);
 			dig_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			for (size_t m = 0; m < n.size(); ++m) {
 				dug_[m] += n[m];
@@ -1011,7 +1030,7 @@ bool RingSet::take_dug(std::array<uint64_t, 256> &out) {
 	if (digs_counting_.load() == 0) {
 		return false;
 	}
-	std::lock_guard<std::mutex> lock(results_mutex_);
+	WorkerLock lock(results_mutex_);
 	if (dug_n_ == 0) {
 		return false;
 	}
@@ -1076,7 +1095,7 @@ void RingSet::start_detect(const EditOp &op, const IslandLimits &limits, bool ag
 			d->found.push_back(std::move(det));
 		}
 		d->result.islands.clear();
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		far_done_.push_back(std::move(d));
 	});
 }
@@ -1093,7 +1112,7 @@ void RingSet::start_look(const EditOp &op, const IslandLimits &limits, std::shar
 		}
 		const OccupancyFetch fetch = [&source](const IVec3s &s, SectorOccupancy &o) { return (*source)(s, o); };
 		IslandResult seen = find_islands(fetch, lo, hi, look_limits());
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		looks_++;
 		for (const Island &is : seen.islands) {
 			bool over = is.voxels > limits.max_voxels;
@@ -1128,7 +1147,7 @@ bool boxes_meet(const A &a, const B &b) {
 void RingSet::count_looked() {
 	std::vector<PieceBox> seen;
 	{
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		seen.swap(looked_);
 		looks_pending_ -= int(looks_ - looks_counted_);
 		looks_counted_ = looks_;
@@ -1164,7 +1183,7 @@ RingSet::Refused RingSet::refused() const {
 	for (const NoRoom &n : no_room_) {
 		r.room_waiting += int(n.pieces.size());
 	}
-	std::lock_guard<std::mutex> lock(results_mutex_);
+	WorkerLock lock(results_mutex_);
 	r.look_ms_last = look_last_.ms;
 	r.look_fetch_ms_last = look_last_.fetch_ms;
 	r.look_sectors_last = look_last_.sectors_read;
@@ -1199,7 +1218,7 @@ void RingSet::take_far_islands(std::vector<Detached> &out) {
 	}
 	std::vector<std::unique_ptr<FarDetect>> done;
 	{
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		done.swap(far_done_);
 	}
 	for (auto &d : done) {
@@ -1376,14 +1395,14 @@ bool RingSet::start_compaction(size_t max_uints) {
 	pool_->push(2, [this, ops, n, max_uints]() {
 		auto c = std::make_unique<Compaction>();
 		c->ok = build_delta(gen_, *ops, n, max_uints, c->build);
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		compaction_ = std::move(c);
 	});
 	return true;
 }
 
 std::shared_ptr<const EditDelta> RingSet::compaction_delta() const {
-	std::lock_guard<std::mutex> lock(results_mutex_);
+	WorkerLock lock(results_mutex_);
 	if (!compaction_ || !compaction_->ok) {
 		return nullptr;
 	}
@@ -1393,7 +1412,7 @@ std::shared_ptr<const EditDelta> RingSet::compaction_delta() const {
 bool RingSet::land_compaction() {
 	std::unique_ptr<Compaction> c;
 	{
-		std::lock_guard<std::mutex> lock(results_mutex_);
+		WorkerLock lock(results_mutex_);
 		if (!compaction_) {
 			return false;
 		}

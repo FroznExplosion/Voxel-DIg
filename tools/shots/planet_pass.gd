@@ -2127,6 +2127,8 @@ func _loose_glass() -> void:
 	await _settled()
 	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 20000)
 	await _frames(60)
+	var again := _grab()
+	await _frames(60)
 	var whole := _grab()
 	await _shot_here("loose_world")
 	# The ball as a piece, not moved, and the world's own dug away.
@@ -2138,8 +2140,8 @@ func _loose_glass() -> void:
 	await _frames(90)
 	var loose := _grab()
 	await _shot_here("loose_piece")
-	check("a ball of glass looks the same loose as in the world", int(scene.renderer.get_stats().objects_drawn) == 1 and _changed_share(whole, loose, 0.04) < 0.004 and _changed_share(bare, whole, 0.04) > 0.02,
-			"%.2f%% of the picture differs (%.1f%% between glass and none)" % [100.0 * _changed_share(whole, loose, 0.04), 100.0 * _changed_share(bare, whole, 0.04)])
+	check("a ball of glass looks the same loose as in the world", int(scene.renderer.get_stats().objects_drawn) == 1 and _changed_share(whole, loose, 0.04) < 0.004 + 1.5 * _changed_share(whole, again, 0.04) and _changed_share(bare, whole, 0.04) > 0.02,
+			"%.2f%% of the picture differs, %.2f%% between two of the same (%.1f%% between glass and none)" % [100.0 * _changed_share(whole, loose, 0.04), 100.0 * _changed_share(whole, again, 0.04), 100.0 * _changed_share(bare, whole, 0.04)])
 	var hit: Dictionary = scene.world.raycast(c, -sun, 12.0)
 	var lit := _tone_at(loose, hit.position, 4)
 	var was := _tone_at(bare, hit.position, 4)

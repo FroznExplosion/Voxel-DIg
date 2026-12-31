@@ -205,8 +205,9 @@ func _apart_part() -> void:
 			var black := await _picture()
 			_light(true)
 			var d := _apart(plain, whole)
-			# With shadows Off the sun's part goes through a second image: rounded once more.
-			p._check("%s: with all the ambient light left nothing changes" % name, d[1] <= (1 if mode == 0 else 0), "%d of %d pixels apart, by %d of 255 at most; two pictures without the pass: %d, by %d" % [d[0], d[2], d[1], again[0], again[1]])
+			# With shadows Off the sun's part goes through a second image: rounded once more. (Else a few pixels, by one step: as many
+			# differ between two pictures without the pass, now and then.)
+			p._check("%s: with all the ambient light left nothing changes" % name, d[1] <= 1 and (mode == 0 or d[0] <= 50), "%d of %d pixels apart, by %d of 255 at most; two pictures without the pass: %d, by %d" % [d[0], d[2], d[1], again[0], again[1]])
 			var e := _apart(none, black)
 			var far := _apart(none, plain)
 			p._check("%s: with none left it is the picture of a black sky" % name, e[1] <= 1 and far[0] > 20000, "%d pixels apart, by %d of 255 at most (from the full picture %d, by %d)" % [e[0], e[1], far[0], far[1]])

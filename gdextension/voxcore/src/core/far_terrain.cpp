@@ -1,5 +1,6 @@
 // Engine-agnostic. NO Godot headers here.
 #include "core/far_terrain.h"
+#include "core/worker_lock.h"
 
 #include "core/world.h"
 
@@ -621,7 +622,7 @@ FarSectors::~FarSectors() {
 }
 
 bool FarSectors::get(const IVec3s &sector, SectorOccupancy &out) {
-	std::lock_guard<std::mutex> lock(mutex_);
+	WorkerLock lock(mutex_);
 	auto it = cache_.find(sector);
 	if (it != cache_.end() && it->second.epoch == epoch_) {
 		out = *it->second.occ;
@@ -639,7 +640,7 @@ bool FarSectors::get(const IVec3s &sector, SectorOccupancy &out) {
 		auto occ = std::make_unique<SectorOccupancy>();
 		generate_sector_occupancy(gen_, ops.get(), sector, *occ);
 		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		std::lock_guard<std::mutex> lock(mutex_);
+		WorkerLock lock(mutex_);
 		queued_.erase(sector);
 		stats_.gen_ms_last = ms;
 		if (epoch != epoch_) {
@@ -666,7 +667,7 @@ bool FarSectors::get(const IVec3s &sector, SectorOccupancy &out) {
 }
 
 void FarSectors::update(const std::shared_ptr<const EditList> &ops, std::vector<IVec3s> &changed) {
-	std::lock_guard<std::mutex> lock(mutex_);
+	WorkerLock lock(mutex_);
 	const size_t n = ops ? ops->size() : 0;
 	if (n < ops_seen_) {
 		ops_seen_ = 0;  // a new log (loaded)
@@ -702,7 +703,7 @@ void FarSectors::update(const std::shared_ptr<const EditList> &ops, std::vector<
 }
 
 FarSectors::Stats FarSectors::stats() const {
-	std::lock_guard<std::mutex> lock(mutex_);
+	WorkerLock lock(mutex_);
 	Stats s = stats_;
 	s.cached = cache_.size();
 	s.queued = queued_.size();

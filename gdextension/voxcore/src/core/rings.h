@@ -17,6 +17,7 @@
 #include "core/gpu_layout.h"
 #include "core/islands.h"
 #include "core/terrain_gen.h"
+#include "core/worker_lock.h"
 #include "core/world.h"
 
 #include <array>
