@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/bodies.h"
+#include "core/far_terrain.h"
 #include "core/gpu_packer.h"
 #include "core/planet_edits.h"
 #include "core/rings.h"
@@ -229,9 +230,11 @@ public:
 	// A box moving through ring 0 (Docs/PlanetPlan.md step 4: the planet's walker; any world): `pos`
 	// its centre and `half` its half sizes in level-0 grid units, moved by `delta` (grid units) one axis
 	// at a time (y, then x, then z), stopping at solid voxels. Blocked sideways while on the ground, it
-	// tries again up to `step` units higher (climbing a ledge). Voxels outside ring 0's window count
-	// as solid. Returns {position, hit: Vector3i (1 where an axis was stopped), grounded, unknown
-	// (ring 0 does not hold some of the voxels looked at), stepped (units climbed)}.
+	// tries again up to `step` units higher (climbing a ledge). Where ring 0 is not
+	// there (yet), the same voxels come from the simulation region or are worked out on a worker (walk_far_).
+	// Those of a sector not known at all count as solid. Returns {position, hit: Vector3i (1 where an axis was
+	// stopped), grounded, unknown (such a sector was met: ask again next frame), far (some came from outside
+	// ring 0), stepped (units climbed)}.
 	Dictionary move_box(Vector3 pos, Vector3 half, Vector3 delta, float step);
 	// C++ (VoxelPhysics::walk_box): the same among loose bodies: first `carry` cells with the one it stands on.
 	struct WalkContact {
@@ -300,6 +303,8 @@ private:
 	int sim_sectors_ = 0;
 	std::unique_ptr<vox::SimRegion> sim_;
 	std::vector<vox::IVec3s> sim_changed_;
+	std::unique_ptr<vox::FarSectors> walk_far_;  // the walker's ground where neither ring 0 nor the region is ready
+	std::vector<vox::IVec3s> walk_far_changed_;
 	double sim_update_ms_ = 0.0;
 	static constexpr double SIM_COMMIT_MS = 1.0;
 	int gpu_sectors_per_frame_ = 256;

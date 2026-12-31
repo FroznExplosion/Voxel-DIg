@@ -3,6 +3,14 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-30: Walking before ring 0 is there; rings catch up in one move
+
+[PlanetPlan.md](PlanetPlan.md) section 22. The planet's walker stands on the true 5 cm ground wherever it is, ring 0 or not. A ring left
+behind by a fast flight moves many layers at once: ring 0 is there 0-0.6 s after stopping, before 1.8-4.9 s (busy PC, both alike).
+`walk_ground_probe` 7, `gpu_ring_probe` 60. `ray_watch.gd` has no script warnings any more.
+`--planet-shots --part=cross` 1 fails: it asks now for rings around the camera in every frame of a 60 m/s flight, and some 1-2% lack one.
+Known to fail, on main before this too: `--planet-shots --part=keep` 1 and 3, `--part=caves` 5.
+
 ## 2026-12-24: A light to carry (`lamp`)
 
 **L** lights a lantern in the left hand, in both worlds ([Lamp.md](Lamp.md)). Its light falls off within 16 m, and voxels and loose pieces cast

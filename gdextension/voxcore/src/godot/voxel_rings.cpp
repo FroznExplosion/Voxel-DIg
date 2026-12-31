@@ -98,6 +98,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 		// Leave room for the main and render threads (and the shared CPU/GPU power budget).
 		threads = std::max(1, int(std::thread::hardware_concurrency()) - 4);
 	}
+	walk_far_.reset();  // made with the generator of these rings
 	set_.reset();
 	const int gpu_from = gpu_from_ring_ > 0 && gpu_from_ring_ < std::clamp(rings, 1, vox::MAX_RINGS) ? gpu_from_ring_ : vox::MAX_RINGS;
 	sim_.reset();
@@ -242,10 +243,14 @@ void VoxelRings::to_grid(const Vector3 &p, double out[3]) const {
 }
 
 namespace {
-// Ring 0's voxels as solid / not, sector by sector (cached for one move_box call).
+// The world's 5 cm voxels as solid / not, sector by sector (cached for one move_box call): ring 0's, else the
+// simulation region's, else worked out from the generator and the log on a worker. The same voxels in all three.
 struct OccCache {
 	const vox::RingSet *set;
+	const vox::SimRegion *region = nullptr;
+	vox::FarSectors *far = nullptr;
 	bool unknown = false;
+	bool outside = false;  // something came from outside ring 0
 	const std::vector<vox::BodySet::Near> *bodies = nullptr;  // solid where they are now (none: null)
 	struct Entry {
 		vox::IVec3s s;
@@ -270,6 +275,10 @@ struct OccCache {
 			n.s = sc;
 			n.occ = std::make_unique<vox::SectorOccupancy>();
 			n.ok = set->sector_occupancy(0, sc, *n.occ);
+			if (!n.ok) {
+				outside = true;
+				n.ok = (region && region->get(sc, *n.occ)) || (far && far->get(sc, *n.occ));
+			}
 			entries.push_back(std::move(n));
 			e = &entries.back();
 		}
@@ -363,8 +372,20 @@ Dictionary VoxelRings::walk_box(Vector3 pos, Vector3 half, Vector3 delta, float 
 	if (!set_) {
 		return out;
 	}
+	if (start_) {
+		// Its edits are still being gathered: the ground without them may not be the ground.
+		out["unknown"] = true;
+		return out;
+	}
 	OccCache c;
 	c.set = set_.get();
+	c.region = sim_.get();
+	if (!walk_far_) {
+		walk_far_ = std::make_unique<vox::FarSectors>(set_->generator(), 2, 64);
+	}
+	walk_far_changed_.clear();
+	walk_far_->update(set_->edits().snapshot(), walk_far_changed_);
+	c.far = walk_far_.get();
 	double p[3] = { pos.x, pos.y, pos.z };
 	const double h[3] = { half.x, half.y, half.z };
 	if (bodies && !bodies->empty()) {
@@ -486,6 +507,7 @@ Dictionary VoxelRings::walk_box(Vector3 pos, Vector3 half, Vector3 delta, float 
 	out["hit"] = Vector3i(hit_x ? 1 : 0, hit_y ? 1 : 0, hit_z ? 1 : 0);
 	out["grounded"] = grounded;
 	out["unknown"] = c.unknown;
+	out["far"] = c.outside;
 	out["stepped"] = stepped;
 	return out;
 }
@@ -873,9 +895,12 @@ Dictionary VoxelRings::get_frame_stats() const {
 	const vox::RingSet::Stats s = set_->stats();
 	d["rings"] = s.rings;
 	d["rings_ready"] = s.rings_ready;
+	d["rings_near"] = s.rings_near;
+	d["rings_built"] = s.rings_built;
 	d["jobs_pending"] = s.jobs_pending;
 	d["builds_waiting"] = s.builds_waiting;
 	d["moves"] = int64_t(s.moves);
+	d["restarts"] = int64_t(s.restarts);
 	d["last_update_ms"] = last_update_ms_;
 	d["last_commit_ms"] = last_commit_ms_;
 	d["last_pack_ms"] = last_pack_ms_;
@@ -901,10 +926,13 @@ Dictionary VoxelRings::get_stats() const {
 	const vox::RingSet::Stats s = set_->stats();
 	d["rings"] = s.rings;
 	d["rings_ready"] = s.rings_ready;
+	d["rings_near"] = s.rings_near;
+	d["rings_built"] = s.rings_built;
 	d["jobs_pending"] = s.jobs_pending;
 	d["builds_waiting"] = s.builds_waiting;
 	d["sectors_committed"] = int64_t(s.sectors_committed);
 	d["moves"] = int64_t(s.moves);
+	d["restarts"] = int64_t(s.restarts);
 	d["gen_ms_total"] = s.gen_ms_total;
 	d["last_update_ms"] = last_update_ms_;
 	d["last_commit_ms"] = last_commit_ms_;

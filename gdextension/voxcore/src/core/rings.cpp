@@ -215,7 +215,7 @@ std::shared_ptr<const RingSet::ColumnHeights> RingSet::column_heights(int ring, 
 	return it->second;
 }
 
-void RingSet::evict_columns(int ring, int axis, int32_t fixed) {
+void RingSet::evict_columns(int ring, int axis, int32_t from, int32_t n) {
 	if (axis == 1) {
 		return;  // a vertical move keeps every column
 	}
@@ -223,7 +223,8 @@ void RingSet::evict_columns(int ring, int axis, int32_t fixed) {
 	auto &m = cache_[ring];
 	for (auto it = m.begin(); it != m.end();) {
 		const int32_t sx = int32_t(uint32_t(it->first >> 32)), sz = int32_t(uint32_t(it->first));
-		if ((axis == 0 ? sx : sz) == fixed) {
+		const int32_t at = axis == 0 ? sx : sz;
+		if (at >= from && at < from + n) {
 			it = m.erase(it);
 		} else {
 			++it;
@@ -252,6 +253,10 @@ void RingSet::set_camera(double x, double y, double z) {
 		Ring &r = *rp;
 		if (!r.started) {
 			start_ring(r, camera_sector(r));
+		} else if (r.jobs_left > 0 || r.grow_pending) {
+			continue;  // one move at a time
+		} else if (left_behind(r)) {
+			restart_ring(r);
 		} else {
 			try_move(r);
 		}
@@ -275,6 +280,25 @@ void RingSet::start_ring(Ring &r, const IVec3s &centre) {
 	schedule_all(r);
 }
 
+bool RingSet::left_behind(const Ring &r) const {
+	const IVec3s cs = camera_sector(r);
+	for (int a = 0; a < 3; ++a) {
+		if (std::abs(cs[a] - (r.storage_lo[a] + RING_SECTORS / 2)) > RING_SECTORS) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void RingSet::restart_ring(Ring &r) {
+	restarts_++;
+	{
+		std::lock_guard<std::mutex> lock(cache_mutex_);
+		cache_[r.level].clear();
+	}
+	start_ring(r, camera_sector(r));
+}
+
 void RingSet::schedule_all(Ring &r) {
 	r.jobs_left = RING_SECTORS * RING_SECTORS * RING_SECTORS;
 	for (int z = 0; z < RING_SECTORS; ++z) {
@@ -284,21 +308,22 @@ void RingSet::schedule_all(Ring &r) {
 	}
 }
 
-void RingSet::schedule_slab(Ring &r, int axis, int32_t fixed) {
+void RingSet::schedule_slab(Ring &r, int axis, int32_t from, int32_t n) {
+	r.jobs_left = RING_SECTORS * RING_SECTORS * n;
 	if (axis == 1) {
-		r.jobs_left = RING_SECTORS * RING_SECTORS;
 		for (int z = 0; z < RING_SECTORS; ++z) {
 			for (int x = 0; x < RING_SECTORS; ++x) {
-				schedule_column(r, r.storage_lo[0] + x, r.storage_lo[2] + z, fixed, fixed + 1);
+				schedule_column(r, r.storage_lo[0] + x, r.storage_lo[2] + z, from, from + n);
 			}
 		}
 		return;
 	}
-	r.jobs_left = RING_SECTORS * RING_SECTORS;
-	for (int i = 0; i < RING_SECTORS; ++i) {
-		const int32_t sx = axis == 0 ? fixed : r.storage_lo[0] + i;
-		const int32_t sz = axis == 2 ? fixed : r.storage_lo[2] + i;
-		schedule_column(r, sx, sz, r.storage_lo[1], r.storage_lo[1] + RING_SECTORS);
+	for (int32_t fixed = from; fixed < from + n; ++fixed) {
+		for (int i = 0; i < RING_SECTORS; ++i) {
+			const int32_t sx = axis == 0 ? fixed : r.storage_lo[0] + i;
+			const int32_t sz = axis == 2 ? fixed : r.storage_lo[2] + i;
+			schedule_column(r, sx, sz, r.storage_lo[1], r.storage_lo[1] + RING_SECTORS);
+		}
 	}
 }
 
@@ -398,38 +423,45 @@ void RingSet::schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int
 }
 
 void RingSet::try_move(Ring &r) {
-	if (r.jobs_left > 0 || r.grow_pending) {
-		return;  // one move at a time
-	}
 	const IVec3s cs = camera_sector(r);
-	for (int a = 0; a < 3; ++a) {
-		const int32_t centre = r.storage_lo[a] + RING_SECTORS / 2;
-		const int32_t diff = cs[a] - centre;
-		if (diff >= 2 || diff <= -2) {  // hysteresis: more than one sector past centre
-			r.move_id++;
-			moves_++;
-			r.grow_pending = true;
-			int32_t fixed;
-			evict_columns(r.level, a, diff > 0 ? r.storage_lo[a] : r.storage_lo[a] + RING_SECTORS - 1);
-			if (diff > 0) {
-				// Drop the slab at lo, regenerate it as the slab at the old hi.
-				r.render_lo[a] = r.storage_lo[a] + 1;
-				r.storage_lo[a] += 1;
-				fixed = r.storage_lo[a] + RING_SECTORS - 1;
-			} else {
-				r.render_hi[a] = r.storage_lo[a] + RING_SECTORS - 1;
-				r.storage_lo[a] -= 1;
-				fixed = r.storage_lo[a];
-			}
-			window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
-			r.grow_lo = r.storage_lo;
-			for (int b = 0; b < 3; ++b) {
-				r.grow_hi[b] = r.storage_lo[b] + RING_SECTORS;
-			}
-			schedule_slab(r, a, fixed);
-			return;
+	// The axis it is furthest behind on.
+	int a = 0;
+	int32_t diff = 0;
+	for (int b = 0; b < 3; ++b) {
+		const int32_t d = cs[b] - (r.storage_lo[b] + RING_SECTORS / 2);
+		if (std::abs(d) > std::abs(diff)) {
+			a = b;
+			diff = d;
 		}
 	}
+	if (std::abs(diff) < 2) {
+		return;  // hysteresis: more than one sector past centre
+	}
+	// Behind by several sectors (a fast flight): as many layers in one move, so it takes one round of the
+	// workers and not one a layer. The rest of the ring stays drawn meanwhile.
+	const int32_t n = std::min<int32_t>(std::abs(diff) - 1, RING_SECTORS - 1);
+	r.move_id++;
+	moves_++;
+	r.grow_pending = true;
+	int32_t from;
+	if (diff > 0) {
+		// Drop the layers at lo, regenerate them as those at the old hi.
+		evict_columns(r.level, a, r.storage_lo[a], n);
+		r.storage_lo[a] += n;
+		r.render_lo[a] = r.storage_lo[a];
+		from = r.storage_lo[a] + RING_SECTORS - n;
+	} else {
+		evict_columns(r.level, a, r.storage_lo[a] + RING_SECTORS - n, n);
+		r.render_hi[a] = r.storage_lo[a] + RING_SECTORS - n;
+		r.storage_lo[a] -= n;
+		from = r.storage_lo[a];
+	}
+	window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
+	r.grow_lo = r.storage_lo;
+	for (int b = 0; b < 3; ++b) {
+		r.grow_hi[b] = r.storage_lo[b] + RING_SECTORS;
+	}
+	schedule_slab(r, a, from, n);
 }
 
 int RingSet::poll(double budget_ms) {
@@ -714,6 +746,7 @@ void RingSet::after_pack(int ring) {
 		r.render_lo = r.grow_lo;
 		r.render_hi = r.grow_hi;
 		r.grow_pending = false;
+		r.built = true;
 		window_changes_.push_back({ r.level, r.render_lo, r.render_hi });
 	}
 }
@@ -771,6 +804,7 @@ RingSet::Stats RingSet::stats() const {
 	}
 	s.sectors_committed = committed_;
 	s.moves = moves_;
+	s.restarts = restarts_;
 	s.gen_ms_total = double(gen_ns_.load()) / 1e6;
 	for (const auto &r : rings_) {
 		bool full = true;
@@ -778,6 +812,13 @@ RingSet::Stats RingSet::stats() const {
 			full = full && (r->render_hi[a] - r->render_lo[a] >= RING_SECTORS - 1);
 		}
 		s.rings_ready += full ? 1 : 0;
+		const IVec3s cs = camera_sector(*r);
+		bool around = r->started;
+		for (int a = 0; a < 3; ++a) {
+			around = around && r->render_lo[a] <= cs[a] - NEAR_SECTORS && r->render_hi[a] > cs[a] + NEAR_SECTORS;
+		}
+		s.rings_built += r->built ? 1 : 0;
+		s.rings_near += around ? 1 : 0;
 	}
 	return s;
 }

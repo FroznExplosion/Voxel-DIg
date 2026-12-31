@@ -51,7 +51,7 @@ var ring1_caves := true
 ## Further than this from the current area's centre, the next area's rings take over even if not ready
 ## (the old rebuild: the planet's map shows until they are).
 const AREA_HARD_M := 900.0
-## Frames the next chart's rings have full windows before the swap (their last uploads and generation
+## Frames the next chart's rings have all been whole before the swap (their last uploads and generation
 ## passes have run on the GPU).
 const PENDING_SETTLED_FRAMES := 3
 ## The next chart's rings build within these while the current ones are drawn (frames stay smooth).
@@ -677,8 +677,9 @@ func _process(delta: float) -> void:
 	_last_cam = p_now
 	_free_retired()
 	_check_area()
-	# Loading: a ring's window not full yet (just built after a jump). Not is_settled: moving, new
-	# sectors are always on the way, and the loading budgets would cost smooth frames.
+	# Loading: a ring's window not full (just built after a jump, or catching up by several layers in a fast
+	# flight). Not is_settled: moving, new sectors are always on the way, and the loading budgets would cost
+	# smooth frames.
 	var loading := int(world.get_frame_stats().get("rings_ready", 0)) < RINGS
 	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING if loading else GPU_SECTORS_PLAY
 	world.gpu_gen_ms = 0.0 if loading else GPU_GEN_MS_PLAY
@@ -698,9 +699,9 @@ func _process(delta: float) -> void:
 	if pending != null:
 		pending.update(camera.global_position, COMMIT_MS_PENDING, UPLOAD_CAP_PENDING)
 		pending_water.frame(camera.global_position, WATER_UPLOAD_CAP_PENDING)
-		# Ready: every ring's render window full (moving, new sectors are always on the way, so
-		# is_settled is seldom true).
-		if int(pending.get_frame_stats().get("rings_ready", 0)) == RINGS:
+		# Ready: every ring has been whole (moving, new sectors are always on the way, so is_settled is
+		# seldom true, nor in a fast flight a full window).
+		if int(pending.get_frame_stats().get("rings_built", 0)) == RINGS:
 			if _pending_settled == 0:
 				_built_ready_ms = Time.get_ticks_msec() - _pending_ms
 			_pending_settled += 1

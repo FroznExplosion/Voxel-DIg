@@ -58,15 +58,16 @@ func _run() -> void:
 	if not check("rings settle at the start", await _settle(p, "start")):
 		return
 	await _check_contents(p, "start")
-	# Moves: 40 m along +x, then -z 30 m, then up 25 m, then back past the start (as ring_probe).
+	# Moves: 40 m along +x, then -z 30 m, then up 25 m, then back past the start (as ring_probe). Last a cut of 250 m
+	# in one frame: the fine rings are left behind and built anew, the next move many layers at once.
 	rings.gpu_sectors_per_frame = 256
 	gen_ms.clear()
 	gen_sectors.clear()
-	var moves := [Vector3(40, 0, 0), Vector3(0, 0, -30), Vector3(0, 25, 0), Vector3(-90, -20, 45)]
+	var moves := [Vector3(40, 0, 0), Vector3(0, 0, -30), Vector3(0, 25, 0), Vector3(-90, -20, 45), Vector3(210, 10, -130)]
 	for m in moves:
 		var target: Vector3 = p + m
 		for i in 20:
-			p = p.lerp(target, 0.25) if i < 19 else target
+			p = p.lerp(target, 0.25) if i < 19 and m.length() < 200.0 else target
 			await _frames(p, 1)
 		if not check("rings settle after moving %s" % m, await _settle(p, "move %s" % m)):
 			return

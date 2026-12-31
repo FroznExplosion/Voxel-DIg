@@ -35,6 +35,7 @@ namespace vox {
 
 constexpr int RING_SECTORS = 16;  // per axis
 constexpr int MAX_RINGS = 12;
+constexpr int NEAR_SECTORS = 3;  // Stats::rings_near
 
 // A small pool of worker threads (below normal OS priority, so the main and render threads win).
 // Jobs run lowest priority value first, FIFO within a priority. Results are posted by the jobs.
@@ -143,8 +144,11 @@ public:
 		int builds_waiting = 0;   // built, not yet committed
 		uint64_t sectors_committed = 0;
 		uint64_t moves = 0;
+		uint64_t restarts = 0;  // rings built anew: the camera had left them
 		double gen_ms_total = 0;   // worker time spent generating
-		int rings_ready = 0;       // rings with a full render window
+		int rings_ready = 0;       // rings with a full render window (wherever the camera is)
+		int rings_built = 0;       // rings that have been whole at least once
+		int rings_near = 0;        // rings drawn at least NEAR_SECTORS past the camera's sector, every way
 	};
 	Stats stats() const;
 	// The occupancy of absolute sector `sector` of ring r, when it is inside the ring's render window
@@ -289,6 +293,7 @@ private:
 		IVec3s storage_lo;   // absolute sector coords of the stored cube [lo, lo+16)
 		IVec3s render_lo, render_hi;
 		bool started = false;
+		bool built = false;  // whole at least once
 		// The move in progress: which slab, how many sector columns still to come.
 		uint64_t move_id = 0;
 		int jobs_left = 0;
@@ -307,7 +312,7 @@ private:
 	std::mutex cache_mutex_;
 	std::vector<std::unordered_map<uint64_t, std::shared_ptr<const ColumnHeights>>> cache_;
 	std::shared_ptr<const ColumnHeights> column_heights(int ring, int32_t sx, int32_t sz);
-	void evict_columns(int ring, int axis, int32_t fixed);
+	void evict_columns(int ring, int axis, int32_t from, int32_t n);
 	std::unique_ptr<JobPool> pool_;
 	mutable std::mutex results_mutex_;
 	std::vector<std::unique_ptr<Build>> results_;
@@ -320,12 +325,16 @@ private:
 	std::vector<IVec3s> committed_ring0_;
 	double cam_[3] = { 0, 0, 0 };
 	std::atomic<uint64_t> gen_ns_{ 0 };
-	uint64_t committed_ = 0, moves_ = 0;
+	uint64_t committed_ = 0, moves_ = 0, restarts_ = 0;
 
 	void start_ring(Ring &r, const IVec3s &centre);
 	void try_move(Ring &r);
-	// Schedule the sector columns (or layers) of a slab: sectors with coordinate `fixed` on `axis`.
-	void schedule_slab(Ring &r, int axis, int32_t fixed);
+	// Left so far behind that nothing it holds would be kept: built anew around the camera, once the move or build
+	// it is at is done (else a flight faster than the builds would throw each away and never have a ring).
+	bool left_behind(const Ring &r) const;
+	void restart_ring(Ring &r);
+	// Schedule the sector columns (or layers) of a slab: sectors with coordinates [from, from + n) on `axis`.
+	void schedule_slab(Ring &r, int axis, int32_t from, int32_t n);
 	void schedule_all(Ring &r);
 	void schedule_column(Ring &r, int32_t sx, int32_t sz, int32_t y_lo, int32_t y_hi);
 	IVec3s camera_sector(const Ring &r) const;
