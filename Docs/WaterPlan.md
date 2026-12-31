@@ -922,3 +922,34 @@ Limits: the height is fixed at 0.4 m (higher `sea_waves` are cut off in dug grou
 Measured on a copy of the user's save, sampled rays that should show sea and do not, wave high / middle / low: from
 above 58 / 13 / 58 -> 6 / 6 / 7 (of about 4700 / 3500 / 2700); from the side 25 / 31 / 21 (of 3600 / 2300 / 1350; the
 count before was not comparable). `water_probe` 111 (slope, ledge, low wall, dry hole).
+
+## 24. Down into holes, and a look that moves (2026-12-30)
+
+`core/water` (`drop_dirs`, `film_down`, `source_gives`, `note_came`), `shaders/voxel_planet_water.glsl`, `pw_tint` in `planet_water.glslinc`.
+Probes: `water_hole_probe` 7 (new), `water_probe` 120 (40 a size, `--size=` runs one), `--planet-shots --part=flow` (new, pictures).
+
+The user's report: it does not look good, spreads flat instead of running into a hole and filling it, its sides are not always drawn, and
+flowing water should move by whole voxels changing tint, without textures.
+
+**What was wrong.** A spring gave Minecraft's streams: 20 cm deep at most, so no hole was ever filled. Poured water left its last voxel on every
+column it crossed, on slopes too, and those films dried: of 1 m^3 poured 1 m from a pit nothing was in the pit after 60 s.
+
+- **The way down:** water on the level looks for the nearest drop within 3.2 m (a search over the columns, kept 6 s, 20,000 columns a tick for all of
+  them). A film with a drop in reach moves there whole, its fraction with it. Deeper water has to stand 3 voxels higher to spread over dry ground
+  away from the drop. Shallow water the pipes cannot start (less than a voxel a tick) steps on by the voxel.
+- **Two kinds only:** sources (springs, the sea) and finite water. A source gives finite water to lower neighbours up to its own top: a spring 12 litres
+  a tick, the sea 8 units a side through openings under its level, none while 1,000 m^3 are held (`spring_cap`). Counted in `units_sprung`.
+  This replaces sections 3.3's and 8's fed water; streams in old saves are taken away when woken and run again from their spring.
+- A spring on flat ground is never calm: it spreads until as much dries as it gives (some 2,500 columns). Near one with a full pit the same.
+- Nothing is put under water that is still falling in the same run (it overlapped and was lost; the shaft check).
+- **The look (planet):** each voxel of water has one of five tints, from noise at the voxel's middle carried along by the flow; light ones run with
+  fast water, down the falls and the sides. It has a colour of its own however thin it is, sides more than tops: before, a side was clear
+  glass and seen only edge-on. The sea has a side where it ends in a trench it is still coming into (the motion word's edges on sea columns).
+- The flat world's shader keeps the old look.
+
+**Measured** (other projects' Godots were running): 1 m^3 beside a pit: 0 -> over 60% of it in the pit (the check's limit); down a slope 7% -> over 90%; a
+spring fills a 2.6 m^3 pit in 44 s, before never. Bench breach at 20 cm 13.7 -> 16.4 ms a tick mean, worst 25.5 -> 23.9, the front the same. `--flood` 8/8, its tick 43.4 ->
+41.2 ms. The planet's water pass from close by 0.603 -> 0.610 ms with the old and the new shaders on the same water.
+
+**Open:** `--water` 3 fails: over the pond at a grazing angle 0.55-0.68 ms (limit 0.5, before 0.37): the spring in view gives more water now. Water that
+reaches the edge of the simulated region (96 m away) piles up there until it is nearer. Tops are still steps of 5 cm, not sloped.

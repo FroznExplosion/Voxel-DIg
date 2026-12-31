@@ -10,7 +10,7 @@ extends Node
 ## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
 ## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -125,6 +125,8 @@ func _run() -> void:
 		await _water()
 	if part == "" or part == "spring":
 		await _spring()
+	if part == "" or part == "flow":
+		await _flow_look()
 	if part == "save":
 		await _save_part()
 	if part == "load":
@@ -1344,7 +1346,7 @@ func _spring() -> void:
 	check("the ground the water and the pieces meet is the planet's", wrong == 0, "%d voxels differ in five sectors" % wrong)
 	var reach := 0.0
 	for k in range(1, 40):
-		for j in range(-8, 9):
+		for j in range(-32, 33):  # the way down bends
 			var q := (h0 * hg + down * 0.5 * k + h0.cross(down) * 0.25 * j).normalized()
 			var ground := _voxel_top(q) + r
 			if not is_nan(scene.water.water_over(q * (ground + 0.02), 0.6)):
@@ -1375,6 +1377,68 @@ func _spring() -> void:
 	var want := 4.0 / 3.0 * PI * pow(1.2, 3.0)
 	check("F puts a ball of water of the dig size in a pit", absf(made - want) < 0.2 * want and depth > 0.5,
 			"%.2f m3 of %.2f, %.2f m deep; %s" % [made, want, depth, scene.tool.last_action])
+
+
+## How moving water looks (WaterPlan section 24): a spring and a bucket on flat ground beside a pit, the pit
+## filling, the pit's water seen level from the side through a cut wall, and a sea channel's end while it fills.
+func _flow_look() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var site := _site(false)
+	var d: Vector3 = site[0]
+	var east: Vector3 = site[1]
+	var north := d.cross(east).normalized()
+	var g := scene.planet.surface_radius(d)
+	cam.look_from(d * (g + 3.0) - east * 5.0 - north * 2.0, d * g)
+	await _wait_settled()
+	scene.edit_sphere(d * (g + 0.2), 1.6, 0, 0)
+	await get_tree().create_timer(1.0).timeout
+	await _wait(scene.tool.water_ready, 3000)
+	var at := (d * g - east * 3.0).normalized()
+	var hit: Dictionary = scene.world.raycast(at * (g + 6.0), -at, 20.0)
+	var before := _finite_m3()
+	var placed: bool = await _wait(func(): return scene.tool.water_ready() and scene.tool.place_spring(hit.before), 5000)
+	for k in 3:
+		await get_tree().create_timer(4.0).timeout
+		await _shot_here("flow_spring_%d" % k)
+	cam.look_from(at * (g + 0.9) - east * 0.4 - north * 1.2, at * g + east * 1.2)
+	await _shot_here("flow_close_a")
+	var gpu := 0.0
+	for k in 60:
+		await get_tree().process_frame
+		gpu += float(scene.renderer.get_stats().get("water_gpu_ms", 0.0)) / 60.0
+	print("[planet] the water pass, looking along running water from close by: %.3f ms" % gpu)
+	var a := get_viewport().get_texture().get_image()
+	await get_tree().create_timer(0.4).timeout
+	await _shot_here("flow_close_b")
+	var moved := _differing(a, get_viewport().get_texture().get_image(), Rect2i(a.get_width() / 4, a.get_height() / 4, a.get_width() / 2, a.get_height() / 2))
+	await _wait(scene.tool.water_ready, 3000)
+	scene.water.pour_ball(Vector3i(scene.world.raycast(d * (g + 6.0), -d, 20.0).before), 1.2)
+	await get_tree().create_timer(5.0).timeout
+	cam.look_from(d * (g + 1.6) - east * 2.4, d * (g - 0.6))
+	await _shot_here("flow_pit")
+	check("a spring's water moves on screen", placed and moved > 0.05, "%.0f%% of the middle changed; %.1f m3 before" % [moved * 100.0, before])
+	# The water let out through a trench: its front and its sides, from low down.
+	for k in 10:
+		scene.edit_sphere((d * g + east * (1.4 + 0.45 * k)).normalized() * (g - 0.35 - 0.05 * k), 0.5, 0, 0)
+	cam.look_from((d * g + east * 4.6 - north * 1.6).normalized() * (g + 0.9), (d * g + east * 2.6).normalized() * (g - 0.3))
+	for k in 4:
+		await get_tree().create_timer(0.35).timeout
+		get_viewport().get_texture().get_image().save_png("res://shots/planet_flow_trench_%d.png" % k)
+	# The sea let into a trench: its front while it comes in.
+	var r := scene.planet.get_radius()
+	var shore := _shore()
+	var s: Vector3 = shore[0]
+	var out: Vector3 = shore[1]
+	cam.look_from((s * r - out * 9.5).normalized() * (maxf(scene.planet.surface_radius((s * r - out * 9.5).normalized()), r) + 1.2), (s * r - out * 3.0).normalized() * (r - 0.4))
+	await _wait_settled()
+	for k in 14:
+		var q := (s * r + out * (1.0 - 0.6 * k)).normalized()
+		for j in 6:
+			scene.edit_sphere(q * (r - 0.6 + 0.7 * j), 0.9, 0, 0)
+	for k in 12:
+		await get_tree().create_timer(0.12).timeout
+		get_viewport().get_texture().get_image().save_png("res://shots/planet_flow_sea_%d.png" % k)
 
 
 ## A ball 12 m across on a stem (7 M voxels, Docs/Handoff-BigPieces.md), cut through as the next area's rings are

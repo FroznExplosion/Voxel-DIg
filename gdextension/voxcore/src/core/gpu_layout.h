@@ -73,7 +73,7 @@
 //                level-0 voxels), 20-29 depth (voxels, at most 1023), 30-31 kind (1 finite, 2 source,
 //                3 flowing); 0 = none. Then, at n * n * 2 + lz * n + lx, the column's motion word
 //                (WaterPlan section 11, water_pack_motion): bits 0-3 water falls in over the edge
-//                toward +x, -x, +z, -z; 4-11 the fall's height over the landing span's top (voxels);
+//                toward +x, -x, +z, -z (a sea column: the edges with no sea past them, where its side is drawn); 4-11 the fall's height over the landing span's top (voxels);
 //                12-13 the falling sheet's thickness (1-4 quarters of a column); 14 the landing span
 //                (0 or 1); 16-19 foam (0-15); 20-25 and 26-31 the top span's surface velocity in x
 //                and z (signed, 0.25 m/s). Then, at

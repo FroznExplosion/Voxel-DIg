@@ -36,11 +36,14 @@ func _frames(n: int, cond := Callable()) -> int:
 	return -1
 
 
-func _volume_ok() -> bool:
+## Units made (over 0) or lost: 0 when every unit is accounted for.
+func _volume_off() -> int:
 	var s: Dictionary = water.get_stats()
-	if s.busy:
-		return true
-	return water.count_finite() + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) + int(s.units_scooped) == int(s.units_added)
+	return water.count_finite() + int(s.units_dried) + int(s.units_displaced) + int(s.units_absorbed) + int(s.units_scooped) - int(s.units_added) - int(s.units_sprung) - int(s.units_cut_off)
+
+
+func _volume_ok() -> bool:
+	return bool(water.get_stats().busy) or _volume_off() == 0
 
 
 ## Spans in the footprint (metres) as dictionaries; waits for the worker to be idle.
@@ -132,11 +135,17 @@ func _span_y(b: Dictionary) -> Vector2:
 	return Vector2(lo, hi)
 
 
+var _bframes := 0
+var water_every := 1  ## frames a tick of the water (the game: 6), or a stream fills its pit in a second
+
+
 func _bframe(phys: VoxelPhysics, focus: Vector3) -> void:
 	rings.update(cam, 8.0, 64 << 20)
 	phys.update(focus, false, 4.0)
 	phys.step_bodies(1.0 / 60.0)
-	frame_ms.append(water.frame(cam, 256 << 10))
+	_bframes += 1
+	if _bframes % water_every == 0:
+		frame_ms.append(water.frame(cam, 256 << 10))
 	await process_frame
 
 
@@ -205,7 +214,7 @@ func _bodies(phys: VoxelPhysics, rock: int, q: Vector3, fy: float) -> void:
 	note("splash: %d from bodies, %d drawn, %d in the water (%d units moved)" % [bsplash, ws.splashes, ws.splashes_sim, ws.units_splashed])
 	check("the rock splashes as it goes in: drawn, and water pushed out from under it (volume kept)",
 			bsplash >= 1 and int(ws.splashes) >= 1 and int(ws.splashes_sim) >= 1 and int(ws.units_splashed) > 0 and _volume_ok(),
-			"%d body splashes, %d drawn, %d moved water (%d units)" % [bsplash, ws.splashes, ws.splashes_sim, ws.units_splashed])
+			"%d body splashes, %d drawn, %d moved water (%d units), volume error %d" % [bsplash, ws.splashes, ws.splashes_sim, ws.units_splashed, _volume_off()])
 	r = await _drop_arm(phys, rock, q, fy, 0.4, 500.0)
 	tr = r.track
 	phys.set_body_density(0.0)
@@ -233,16 +242,16 @@ func _bodies(phys: VoxelPhysics, rock: int, q: Vector3, fy: float) -> void:
 
 
 ## Section 16: a current carries what floats. A spring at the head of a rock channel 1.6 m long runs
-## to a drop at its end (fed water flows toward the nearest drop, ~1 m/s); a light plank (500 kg/m^3)
+## to a drop at its end, a pit it takes longer than this to fill; a light plank (500 kg/m^3)
 ## cut loose over it falls in and drifts down the stream.
 func _current(phys: VoxelPhysics, rock: int) -> void:
 	var s := Vector3(25.6, 0.0, 25.6)
 	var h := rings.terrain_height(s.x + 0.8, s.z + 0.4)
 	var fy := floorf((h - 1.0) / 0.05) * 0.05
 	var top := maxf(h, fy + 1.0) + 4.0
-	rings.edit_box(Vector3(s.x - 0.5, fy - 1.5, s.z - 0.5), Vector3(s.x + 2.9, fy + 1.0, s.z + 1.3), 1, rock)
+	rings.edit_box(Vector3(s.x - 0.5, fy - 3.5, s.z - 0.5), Vector3(s.x + 4.5, fy + 1.0, s.z + 1.3), 1, rock)
 	rings.edit_box(Vector3(s.x, fy, s.z), Vector3(s.x + 1.6, top, s.z + 0.8), 0, 0)
-	rings.edit_box(Vector3(s.x + 1.6, fy - 1.0, s.z), Vector3(s.x + 2.4, top, s.z + 0.8), 0, 0)
+	rings.edit_box(Vector3(s.x + 1.6, fy - 3.0, s.z), Vector3(s.x + 4.0, top, s.z + 0.8), 0, 0)
 	# The plank, against the channel's -z wall, 0.5 m over its floor.
 	rings.edit_box(Vector3(s.x + 0.3, fy + 0.5, s.z), Vector3(s.x + 0.8, fy + 0.6, s.z + 0.3), 1, rock)
 	var focus := Vector3(s.x + 0.8, fy + 0.5, s.z + 0.4)
@@ -255,6 +264,7 @@ func _current(phys: VoxelPhysics, rock: int) -> void:
 	var ok := true
 	for k in 3:
 		ok = water.add_source(roundi((s.x + 0.1) / 0.05), roundi((s.z + 0.1 + 0.2 * k) / 0.05), roundi(fy / 0.05) + 4) and ok
+	water_every = 6
 	for i in 300:  # 5 s: the stream runs to the drop
 		await _bframe(phys, focus)
 	while not water.poll():
@@ -283,6 +293,7 @@ func _current(phys: VoxelPhysics, rock: int) -> void:
 					x0 = c.x
 				x1 = c.x
 	phys.set_body_density(0.0)
+	water_every = 1
 	note("plank: centre x %.2f -> %.2f m (%.2f m down the stream), in water %d" % [x0, x1, x1 - x0, wet])
 	check("a current carries a floating plank down the stream (over 0.5 m)",
 			ok and wet >= 1 and x0 != INF and x1 - x0 > 0.5,
@@ -328,6 +339,8 @@ func _run() -> void:
 	note("pit at %s, floor %.2f m (voxel %d), surface %.2f m" % [p, floor_y, roundi(floor_y / 0.05), h])
 
 	# 1 m^3 poured 0.5 m above the pit's middle.
+	while not water.poll():  # (a pour during a tick is only queued: it says -1)
+		OS.delay_usec(100)
 	var added := water.pour_box(Vector3(p.x + 1.1, h + 0.5, p.z + 1.1), Vector3(p.x + 2.1, h + 1.5, p.z + 2.1))
 	var vol_ok := true
 	var calm := await _frames(3000, func() -> bool:
