@@ -34,6 +34,25 @@ uint top_child(uvec2 m) {
 	return 0u;
 }
 
+// GLASS (a world with glass in it; VoxelRenderer.glass): voxels of glass do not stop a ray. What they take of its light, by
+// colour and length of way, adds up in g_glass_tau (exp(-g_glass_tau) is left), and where it first went in is kept.
+#ifdef GLASS
+#define GLASS_MATERIAL 13u  // terrain_gen.h GMAT_GLASS
+#define GLASS_TINT_M 0.6    // so much of it has the value's colour
+vec3 g_glass_tau = vec3(0.0);
+float g_glass_t = -1.0;     // metres along the ray to the first of it; -1: none
+int g_glass_axis, g_glass_side, g_glass_level;
+ivec3 g_glass_cell;
+
+vec3 glass_left() {
+	return exp(-g_glass_tau);
+}
+
+vec3 glass_takes(uint value) {
+	return -log(max(pow(value_rgb(value), vec3(2.2)), vec3(0.004))) / GLASS_TINT_M;
+}
+#endif
+
 struct Hit {
 	bool hit;
 	uint value;
@@ -61,6 +80,10 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 	h.side = -1;
 	h.t = t_start;
 	h.level = 0;
+#ifdef GLASS
+	g_glass_tau = vec3(0.0);
+	g_glass_t = -1.0;
+#endif
 	int nrings = pc.cam.w;
 	float t = t_start;
 	vec3 p0 = ray.o + ray.d * t;
@@ -117,6 +140,9 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 		ivec3 blo;
 		ivec3 bhi;
 		bool skip = false;
+#ifdef GLASS
+		uint glass = 0u;  // this step goes through it
+#endif
 		if (!in_solid && coarse) {
 			for (int lv = 3; lv >= 0; lv--) {
 				int ch = column_height(L, lv, cell.xz);
@@ -135,6 +161,9 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 		if (!skip) {
 			int size;
 			int solid_size = 1;
+#ifdef GLASS
+			int same_size = 1;  // of one value
+#endif
 			uint value = 0u;
 			ivec3 sc = cell >> 6;
 			if (sc != cur_sc) {
@@ -149,6 +178,9 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 				value = s.w & VALUE_MASK;
 				size = 0;
 				solid_size = 64;
+#ifdef GLASS
+				same_size = 64;
+#endif
 			} else {
 				uint bi = child_index(uvec3((cell >> 4) & 3));
 				if (!mask_bit(s.xy, bi)) {
@@ -167,6 +199,9 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 						value = r & VALUE_MASK;
 						size = 0;
 						solid_size = 16;
+#ifdef GLASS
+						same_size = 16;
+#endif
 					} else {
 						uint li = child_index(uvec3((cell >> 2) & 3));
 						if (!mask_bit(b.xy, li)) {
@@ -175,6 +210,9 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 							value = f.z;
 							size = 0;
 							solid_size = 4;
+#ifdef GLASS
+							same_size = 4;
+#endif
 						} else {
 							uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
 							uvec2 m = leaf_masks[lidx];
@@ -182,7 +220,7 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 							if (!mask_bit(m, vi)) {
 								size = 1;
 							} else {
-#ifdef WALK_SUN
+#if defined(WALK_SUN) && !defined(GLASS)
 								value = 1u;
 #else
 								value = fetch_voxel(b, lidx, m, vi);
@@ -202,6 +240,18 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 					in_solid = false;
 				} else if (in_solid) {
 					size = solid_size;
+#ifdef GLASS
+				} else if (value_material(value) == GLASS_MATERIAL) {
+					glass = value;
+					size = same_size;
+					if (g_glass_t < 0.0) {
+						g_glass_t = t;
+						g_glass_axis = h.axis;
+						g_glass_side = h.side;
+						g_glass_level = L;
+						g_glass_cell = cell;
+					}
+#endif
 				} else {
 					h.hit = true;
 					h.value = value;
@@ -278,6 +328,11 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 		if (t_exit >= 1e29) {
 			break;
 		}
+#ifdef GLASS
+		if (glass != 0u) {
+			g_glass_tau += glass_takes(glass) * min(t_exit - t, 100.0);
+		}
+#endif
 		t = t_exit;
 		if (t > t_end) {
 			break;  // above every ring's ground from here on: the planet pass goes on from t

@@ -10,7 +10,7 @@ extends Node
 ## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
 ## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|ore` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|ore|air|glass` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -85,6 +85,7 @@ func _shot(name: String, pos: Vector3, target: Vector3) -> void:
 func _run() -> void:
 	if "--no-vsync" in OS.get_cmdline_user_args():
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	_air(0.0, 0.0)  # clouds drift: two pictures of one view would differ
 	var part := ""
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--part="):
@@ -127,6 +128,10 @@ func _run() -> void:
 		await _spring()
 	if part == "" or part == "flow":
 		await _flow_look()
+	if part == "" or part == "air":
+		await _air_look()
+	if part == "" or part == "glass":
+		await _glass()
 	if part == "" or part == "ore":
 		await _ore()
 	if part == "save":
@@ -137,6 +142,13 @@ func _run() -> void:
 			return  # the scene starts again
 	print("[planet] %d checks, %d failed" % [_checks, _failed])
 	get_tree().quit(0 if _failed == 0 else 1)
+
+
+func _air(clouds: float, fog: float, turn := -1.0) -> void:
+	for r in scene.renderers:
+		r.set_clouds(clouds)
+		r.set_ground_fog(fog)
+		r.set_cloud_turn(turn)
 
 
 func _pictures() -> void:
@@ -1775,3 +1787,237 @@ func _ore() -> void:
 ## The label of what a dig took, in a picture without the mouse captured.
 func tool_shown(on: bool) -> void:
 	scene.tool.shown = on
+
+
+func _median_of(key: String, frames: int) -> float:
+	var all := []
+	for i in frames:
+		await get_tree().process_frame
+		all.append(float(scene.renderer.get_stats().get(key, 0.0)))
+	all.sort()
+	return all[all.size() / 2]
+
+
+## Mean brightness of a part of a picture, and how much of it is at least `least` from another picture.
+func _changed_share(a: Image, b: Image, least := 0.03) -> float:
+	var n := 0
+	var all := 0
+	for y in range(0, a.get_height(), 6):
+		for x in range(0, a.get_width(), 6):
+			var p := a.get_pixel(x, y)
+			var q := b.get_pixel(x, y)
+			all += 1
+			n += 1 if maxf(absf(p.r - q.r), maxf(absf(p.g - q.g), absf(p.b - q.b))) >= least else 0
+	return float(n) / all
+
+
+func _grab() -> Image:
+	var im := get_viewport().get_texture().get_image()
+	im.convert(Image.FORMAT_RGB8)
+	return im
+
+
+## Clouds and ground fog (section 25): pictures from the ground, over the clouds and from space, with their GPU time; that the sky
+## drawn under a thin cloud is Godot's own; that a still view is still; none in a cave; the clouds' shadows on the ground.
+func _air_look() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var r := scene.planet.get_radius()
+	var land := _find(3.0, 25.0)
+	var g := scene.planet.surface_radius(land)
+	var east := land.cross(Vector3.UP if absf(land.y) < 0.9 else Vector3.RIGHT).normalized()
+	var sun := scene.SUN_DIR.normalized()
+	var views := {
+		"ground": [land * (g + 2.0), land * (g + 45.0) + east * 200.0],
+		"fog": [land * (g + 16.0), land * (g - 8.0) + east * 160.0],
+		"above": [land * (r + 620.0), land * (r + 250.0) + east * 900.0],
+		"orbit": [(sun + Vector3(-0.9, 0.3, 0.2)).normalized() * 5200.0, Vector3(60.0, 0.0, 90.0)],
+	}
+	for v: String in views:
+		cam.look_from(views[v][0], views[v][1])
+		await _settled()
+		for amount: Array in [[0.0, 0.0, "off"], [0.34, 0.6, "few"], [0.55, 1.3, "many"], [0.85, 1.3, "overcast"]]:
+			if amount[2] == "overcast" and v != "ground":
+				continue
+			_air(amount[0], amount[1], 0.7)
+			await _frames(90)
+			var ms: float = await _median_of("air_gpu_ms", 40)
+			await _shot_here("air_%s_%s" % [v, amount[2]])
+			print("[planet]    %s, %s: air pass %.3f, sun pass %.3f, planet pass %.3f ms GPU" % [v, amount[2], ms, await _median_of("shadow_gpu_ms", 30), await _median_of("planet_gpu_ms", 30)])
+	# Clouds far to the side: the sky they leave alone must look as it did; where a faint one lies the sky under it is ours.
+	cam.look_from(land * (g + 2.0), land * (g + 80.0) + east * 100.0)
+	await _settled()
+	_air(0.0, 0.0)
+	await _frames(60)
+	var bare := _grab()
+	_air(0.0001, 0.0, 0.7)
+	await _frames(60)
+	var least := _changed_share(bare, _grab(), 0.02)
+	_air(0.45, 0.0, 0.7)
+	await _frames(90)
+	var one := _grab()
+	await _frames(30)
+	var moved := 0.0
+	var two := _grab()
+	for y in range(0, one.get_height(), 5):
+		for x in range(0, one.get_width(), 5):
+			moved += absf(one.get_pixel(x, y).get_luminance() - two.get_pixel(x, y).get_luminance())
+	moved *= 255.0 / ((one.get_height() / 5) * (one.get_width() / 5))
+	var most := _changed_share(bare, two, 0.03)
+	check("clouds fill a part of the sky, and hardly any at almost none", most > 0.1 and least < 0.12, "%.0f%% of the picture changed; at almost none %.1f%%" % [most * 100.0, least * 100.0])
+	check("held clouds stand still", moved < 0.7, "%.2f of 255 on average between two pictures 30 frames apart" % moved)
+	# In a hollow under the ground there is neither, whatever lies over it.
+	scene.edit_sphere(land * (g - 9.0), 4.0, 0, 0)
+	cam.look_from(land * (g - 9.0), land * (g - 9.5) + east * 3.0)
+	var shade: int = scene.renderer.get_ambient_shade()
+	for r2 in scene.renderers:
+		r2.set_ambient_shade(0)
+	await _settled()
+	_air(0.0, 0.0)
+	await _frames(60)
+	var dry := _grab()
+	_air(0.85, 1.3, 0.7)
+	await _frames(60)
+	var under := _changed_share(dry, _grab(), 0.02)
+	check("no fog and no cloud under the ground", under < 0.005 and dry.get_pixel(200, 200).get_luminance() > 0.05, "%.2f%% of the picture differs" % (under * 100.0))
+	for r2 in scene.renderers:
+		r2.set_ambient_shade(shade)
+	# Shadows: looking down from over the clouds' heads there are dark and light patches; without clouds the ground is as bright all over.
+	_air(0.0, 0.0)
+	var up := sun
+	for k in 60:
+		var d := (sun + Vector3(rng_at(k), rng_at(k + 100), rng_at(k + 200)) * 0.25).normalized()
+		if scene.planet.surface_radius(d) - r > 20.0:
+			up = d
+			break
+	cam.look_from(up * (r + 270.0), up * r + up.cross(Vector3.RIGHT).normalized() * 40.0)
+	await _settled()
+	await _frames(40)
+	var lit := _grab()
+	_air(0.45, 0.0, 0.7)
+	await _frames(60)
+	var shaded := _grab()
+	var darker := 0
+	var alike := 0
+	var all := 0
+	for y in range(0, lit.get_height(), 8):
+		for x in range(0, lit.get_width(), 8):
+			var a := lit.get_pixel(x, y).get_luminance()
+			var b := shaded.get_pixel(x, y).get_luminance()
+			all += 1
+			darker += 1 if b < a * 0.85 else 0
+			alike += 1 if absf(a - b) < 0.05 * a + 0.01 else 0
+	await _shot_here("air_shadows")
+	check("clouds throw shadows on the ground", darker > all / 50, "%.0f%% of the ground under them is darker, %.0f%% as it was" % [100.0 * darker / all, 100.0 * alike / all])
+	_air(0.0, 0.0)
+
+
+func rng_at(k: int) -> float:
+	return sin(k * 12.9898) * 43758.5453 - floorf(sin(k * 12.9898) * 43758.5453) - 0.5
+
+
+## Glass (section 25): a white hut on open ground with four coloured panes in its sunny side, from inside and out; the colour the
+## sun throws on its floor through each; what glass costs where there is some, and where there is none.
+func _glass() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var land := _find(25.0, 120.0, true)
+	var g := scene.planet.surface_radius(land)
+	var sun := scene.SUN_DIR.normalized()
+	var toward := (sun - land * sun.dot(land)).normalized()
+	var side := land.cross(toward).normalized()
+	cam.look_from(land * (g + 3.0) - toward * 6.0, land * (g + 1.0) + toward * 4.0)
+	await _settled()
+	await _frames(60)
+	var before: float = await _median_of("march_gpu_ms", 60)
+	var white := VoxelRings.make_value(Color(0.85, 0.85, 0.85), 3)
+	var c := land * (g + 1.5)
+	# A ball of stone hollowed out, a slice open to the sky side: panes are balls of glass set in its sunny wall.
+	scene.edit_sphere(c, 5.0, 1, white)
+	scene.edit_sphere(c, 4.4, 0, 0)
+	await _settled()
+	var colours := [PlanetTool.MATERIALS[3], PlanetTool.MATERIALS[5], PlanetTool.MATERIALS[6], PlanetTool.MATERIALS[4]]
+	var panes := []
+	for k in 4:
+		var way := (sun + side * (0.42 * k - 0.63)).normalized()
+		var at := c + way * 4.7
+		scene.edit_sphere(at, 0.62, 0, 0)
+		panes.append([at, way])
+	await _settled()
+	await _frames(40)
+	cam.look_from(c + sun * 3.2 - land * 0.6, c - sun * 4.0)
+	await _settled()
+	await _frames(90)
+	await _shot_here("glass_holes")
+	for k in 4:
+		scene.edit_sphere(panes[k][0], 0.68, 1, VoxelRings.make_value(colours[k][1], colours[k][2]))
+	await _settled()
+	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 20000)
+	await _frames(90)
+	print("[planet]    the passes for glass were made in %.0f ms" % float(scene.renderer.get_stats().get("glass_compile_ms", 0.0)))
+	await _shot_here("glass_floor")
+	# Where the sun through each pane's middle meets the hut, seen by the camera.
+	var img := _grab()
+	var right := 0
+	var told := PackedStringArray()
+	for k in 4:
+		var hit: Dictionary = scene.world.raycast(panes[k][0] - sun * 1.0, -sun, 12.0)
+		if hit.is_empty():
+			continue
+		var p: Vector3 = hit.position
+		if cam.is_position_behind(p):
+			told.append("%s: out of the picture" % colours[k][0])
+			continue
+		var px := Vector2i(cam.unproject_position(p) * Vector2(img.get_size()) / get_viewport().get_visible_rect().size)
+		if not Rect2i(Vector2i(8, 8), img.get_size() - Vector2i(16, 16)).has_point(px):
+			told.append("%s: out of the picture" % colours[k][0])
+			continue
+		var seen := _mean_tone(img, Rect2i(px - Vector2i(6, 6), Vector2i(12, 12)))
+		var want: Color = colours[k][1]
+		var big := maxf(want.r, maxf(want.g, want.b))
+		var ok := true
+		for ch in 3:
+			if want[ch] == big:
+				ok = ok and seen[ch] >= maxf(seen.r, maxf(seen.g, seen.b)) - 0.02
+			elif want[ch] < big * 0.45:
+				ok = ok and seen[ch] < maxf(seen.r, maxf(seen.g, seen.b)) * 0.8
+		right += 1 if ok else 0
+		told.append("%s: %.2f %.2f %.2f" % [colours[k][0], seen.r, seen.g, seen.b])
+	check("the sun throws each pane's colour on the floor", right >= 3, "%d of 4: %s" % [right, ", ".join(told)])
+	cam.look_from(c + sun * 9.0 + side * 1.0, c + sun * 4.0)
+	await _settled()
+	await _frames(90)
+	await _shot_here("glass_outside")
+	# A clear and a blue ball side by side on open ground: the sky and land behind them seen through them.
+	var by := land * (g + 1.2) - toward * 14.0
+	scene.edit_sphere(by + side * 1.6, 1.4, 1, VoxelRings.make_value(PlanetTool.MATERIALS[2][1], 13))
+	scene.edit_sphere(by - side * 1.6, 1.4, 1, VoxelRings.make_value(PlanetTool.MATERIALS[6][1], 13))
+	var eye_d := (by - toward * 6.0).normalized()
+	cam.look_from(eye_d * (maxf(scene.planet.surface_radius(eye_d), by.length()) + 1.6), by + land * 0.4)
+	await _settled()
+	await _frames(90)
+	await _shot_here("glass_balls")
+	var top: Dictionary = scene.world.raycast(by - side * 1.6 + land * 4.0, -land, 8.0)
+	check("glass is solid to stand on", not top.is_empty() and absf(top.position.length() - (by - side * 1.6).length() - 1.4) < 0.15, "its top %.2f m over its middle" % ((top.position.length() - (by - side * 1.6).length()) if not top.is_empty() else -1.0))
+	# Kept: a store read back from the bytes of this one knows there is glass in it, and has the same edits.
+	var again := VoxelPlanetEdits.new()
+	for k in scene.areas.size():
+		again.add_area(scene.areas[k][0], scene.areas[k][1])
+	for e: Variant in VoxelPlanetEdits.unpack(scene.edits.pack(0, 1 << 28)):
+		if e is VoxelMaskEdits:
+			again.add_masks(e)
+		else:
+			again.add_sphere(e[0], e[1], e[2], e[3])
+	check("glass is known again from the bytes of the edits", again.has_material(13) and not VoxelPlanetEdits.new().has_material(13) and again.fingerprint(1 << 20) == scene.edits.fingerprint(1 << 20), "%d edits" % again.get_count())
+	cam.look_from(land * (g + 3.0) - toward * 6.0, land * (g + 1.0) + toward * 4.0)
+	await _settled()
+	for turn in 2:
+		var ms := []
+		for on: bool in [true, false]:
+			for r in scene.renderers:
+				r.set_glass(on)
+			await _frames(20)
+			ms.append("march %.3f, sun %.3f, sky %.3f" % [await _median_of("march_gpu_ms", 40), await _median_of("shadow_gpu_ms", 40), await _median_of("sky_gpu_ms", 40)])
+		print("[planet]    the hut from outside: with glass seen through %s; as stone %s ms (march there before it was built %.3f)" % [ms[0], ms[1], before])
+	for r in scene.renderers:
+		r.set_glass(true)

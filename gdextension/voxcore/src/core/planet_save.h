@@ -33,4 +33,9 @@ std::vector<uint8_t> planet_save_bytes(const PlanetSave &s, const std::vector<co
 // Parts it does not know are passed over.
 bool planet_save_read(const uint8_t *data, size_t size, PlanetSave &s, std::vector<PlanetEdit> &edits);
 
+// One edit as the save has it, appended to `out`; and edits read back from bytes made of such (all of `data`, else false).
+// What one world sends another (Docs/MultiplayerPlan.md).
+void planet_edit_bytes(const PlanetEdit &e, std::vector<uint8_t> &out);
+bool planet_edits_read(const uint8_t *data, size_t size, std::vector<PlanetEdit> &out);
+
 } // namespace vox

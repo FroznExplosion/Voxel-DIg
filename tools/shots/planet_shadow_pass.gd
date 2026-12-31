@@ -125,6 +125,9 @@ func _pieces_part() -> void:
 func _run() -> void:
 	var part := _start()
 	_tag = "planet_shadow"
+	for r: VoxelRenderer in scene.renderers:  # still air: clouds drift
+		r.set_clouds(0.0)
+		r.set_ground_fog(0.0)
 	_off_face = 0.001  # a float32 position is good to 0.1 mm here, and the camera's and the ray's add theirs
 	_edge = 0.0005
 	_still_places = ["ground", "border"]

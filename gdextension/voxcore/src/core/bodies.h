@@ -57,6 +57,7 @@ inline float material_density(uint32_t m) {
 		case 10: return 4000.f; // iron ore
 		case 11: return 3500.f; // copper ore
 		case 12: return 6000.f; // gold ore
+		case 13: return 2500.f; // glass
 		default: return 2000.f;
 	}
 }

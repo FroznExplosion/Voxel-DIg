@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-31: Clouds, ground fog, coloured glass; groundwork for playing together
+
+[PlanetPlan.md](PlanetPlan.md) section 25: clouds and fog on the planet (0.14-0.25 ms), glass that colours the light. [MultiplayerPlan.md](MultiplayerPlan.md): copies of a planet kept alike by messages; no connection yet.
+New: `--planet-shots --part=air` 4, `--part=glass` 3, `world_link_probe` 7. `--part=caves` passes whole again.
+
 ## 2026-12-31: Digs are counted, ore in the rock, light thrown back
 
 [PlanetPlan.md](PlanetPlan.md) section 24. On the planet every dig says what it took, by material, and the save keeps the totals; coal, iron, copper and gold lie in the rock;

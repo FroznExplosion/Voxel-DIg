@@ -1,6 +1,7 @@
 #include "godot/voxel_rings.h"
 
 #include "core/planet_carry.h"
+#include "core/planet_save.h"
 #include "core/far_terrain.h"
 #include "core/planet.h"
 
@@ -1328,8 +1329,92 @@ void VoxelPlanetEdits::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_mask_count"), &VoxelPlanetEdits::get_mask_count);
 	ClassDB::bind_method(D_METHOD("get_count_within", "area"), &VoxelPlanetEdits::get_count_within);
 	ClassDB::bind_method(D_METHOD("get_kept_count"), &VoxelPlanetEdits::get_kept_count);
+	ClassDB::bind_method(D_METHOD("pack", "from", "most_bytes"), &VoxelPlanetEdits::pack);
+	ClassDB::bind_static_method("VoxelPlanetEdits", D_METHOD("unpack", "bytes"), &VoxelPlanetEdits::unpack);
+	ClassDB::bind_method(D_METHOD("fingerprint", "count"), &VoxelPlanetEdits::fingerprint);
+	ClassDB::bind_method(D_METHOD("has_material", "material"), &VoxelPlanetEdits::has_material);
 	ClassDB::bind_method(D_METHOD("start_rings", "area", "rings"), &VoxelPlanetEdits::start_rings);
 	ClassDB::bind_method(D_METHOD("keep", "area", "rings"), &VoxelPlanetEdits::keep);
+}
+
+PackedByteArray VoxelPlanetEdits::pack(int from, int most_bytes) const {
+	std::vector<uint8_t> b;
+	for (size_t i = size_t(std::max(0, from)); i < edits.size() && (b.empty() || int64_t(b.size()) < int64_t(most_bytes)); ++i) {
+		vox::planet_edit_bytes(edits[i], b);
+	}
+	PackedByteArray out;
+	out.resize(int64_t(b.size()));
+	if (!b.empty()) {
+		std::memcpy(out.ptrw(), b.data(), b.size());
+	}
+	return out;
+}
+
+Array VoxelPlanetEdits::unpack(const PackedByteArray &bytes) {
+	Array out;
+	std::vector<vox::PlanetEdit> list;
+	if (!vox::planet_edits_read(bytes.ptr(), size_t(bytes.size()), list)) {
+		return out;
+	}
+	for (const vox::PlanetEdit &e : list) {
+		if (e.op.is_piece()) {
+			Ref<VoxelMaskEdits> m;
+			m.instantiate();
+			std::copy(e.chart, e.chart + 4, m->chart);
+			m->ops.push_back(e.op);
+			out.push_back(m);
+		} else {
+			Array a;
+			a.push_back(Vector3(real_t(e.centre[0]), real_t(e.centre[1]), real_t(e.centre[2])));
+			a.push_back(float(e.radius_m));
+			a.push_back(int(e.op.mode));
+			a.push_back(int64_t(e.op.value));
+			out.push_back(a);
+		}
+	}
+	return out;
+}
+
+int64_t VoxelPlanetEdits::fingerprint(int count) {
+	const size_t n = std::min(size_t(std::max(0, count)), edits.size());
+	std::vector<uint8_t> b;
+	while (prints_.size() < n) {
+		b.clear();
+		vox::planet_edit_bytes(edits[prints_.size()], b);
+		uint64_t h = prints_.empty() ? 1469598103934665603ull : prints_.back();
+		for (uint8_t c : b) {
+			h = (h ^ c) * 1099511628211ull;
+		}
+		prints_.push_back(h ^ (h >> 29));
+	}
+	return n == 0 ? 0 : int64_t(prints_[n - 1]);
+}
+
+bool VoxelPlanetEdits::has_material(int material) const {
+	for (size_t i = 0; i < edits.size(); ++i) {
+		const vox::EditOp &op = edits[i].op;
+		if (op.mode == vox::EditMode::Carve) {
+			continue;
+		}
+		if (!op.is_piece()) {
+			if (int(vox::value_material(op.value)) == material) {
+				return true;
+			}
+			continue;
+		}
+		for (uint32_t k = 0; op.delta && k < op.delta->bricks(); ++k) {
+			int32_t at[3];
+			op.delta->brick_at(k, at);
+			const vox::EditDelta::Brick b = op.delta->brick(at[0], at[1], at[2]);
+			for (uint32_t v = 0; v < vox::BRICK_VOXELS; ++v) {
+				vox::Value value;
+				if (b.get(v, value) && int(vox::value_material(value)) == material) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
 }
 
 int VoxelPlanetEdits::add_area(Vector3 dir, const Quaternion &chart) {

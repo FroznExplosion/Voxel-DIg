@@ -101,6 +101,7 @@ func give_player() -> void:
 	scene.tool.size_index = clampi(int(state.get("size_index", scene.tool.size_index)), 0, PlanetTool.SIZES.size() - 1)
 	scene.tool.bucket_units = maxi(0, int(state.get("bucket_units", 0)))
 	scene.mined = state.get("mined", {})
+	scene.tool.material_index = clampi(int(state.get("material_index", 0)), 0, PlanetTool.MATERIALS.size() - 1)
 	if state.get("walking", false):
 		scene.walker.place(state.feet)
 		scene.camera.move_enabled = false
@@ -119,6 +120,7 @@ func _state() -> PackedByteArray:
 		"size_index": scene.tool.size_index,
 		"bucket_units": scene.tool.bucket_units,
 		"mined": scene.mined,
+		"material_index": scene.tool.material_index,
 	})
 
 

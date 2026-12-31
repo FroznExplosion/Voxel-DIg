@@ -71,7 +71,7 @@ layout(push_constant, std430) uniform Params {
 	uint objects;    // loose pieces in objects[]
 	uint soft;       // 1: soft shadows
 	uint frame;
-	uvec2 pad;
+	vec2 clouds;     // PLANET: clouds.glslinc air.xy
 } pc;
 
 #define SLOTS_PER_RING 4096u
@@ -81,6 +81,10 @@ layout(push_constant, std430) uniform Params {
 #include "blue_noise.glslinc"
 #define RAY_CAP uint(pc.sun_dir.w)
 #include "light_ray.glslinc"
+#ifdef PLANET
+layout(set = 0, binding = 7) uniform sampler3D cloud_noise;
+#include "clouds.glslinc"
+#endif
 
 // The sun as this pixel sees it this frame: its middle, or with soft shadows a point of its disc. Blue noise
 // over the screen (neighbours far apart), each pixel's own going on by the R2 sequence (even over the disc in
@@ -120,7 +124,15 @@ void main() {
 		vec2 ndc = (vec2(px) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
 		vec4 v = scene.data.inv_projection_matrix * vec4(ndc, depth, 1.0);
 		vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);  // metres from the camera
+#ifdef PLANET
+		if (pc.view == 0u) {
+			part *= cloud_shadow(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel, sun, vec4(pc.clouds, 0.0, 0.0));
+		}
+#endif
 		dark = ground_in_the_way(rel, n, uint(round(normal.a * 255.0)), sun) || piece_in_the_way(rel, n, sun);
+#ifdef GLASS
+		part *= glass_left();
+#endif
 	}
 	if (pc.view != 0u) {
 		vec3 c = !lit ? vec3(0.0, 0.0, 1.0) : dark ? vec3(1.0, 0.0, 0.0) : vec3(1.0);

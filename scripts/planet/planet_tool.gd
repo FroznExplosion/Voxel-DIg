@@ -16,6 +16,10 @@ const BALL_MAX := 8.0  ## metres: VoxelWater.pour_ball's biggest
 const VOXEL_M3 := 0.05 * 0.05 * 0.05
 const DUG_SHOWN_S := 2.5  ## how long what a dig took stays under the crosshair
 const ORES := [9, 10, 11, 12]  ## terrain_gen.h GMAT_COAL .. GMAT_GOLD
+## What the right button builds with (keys 1 to 8): name, colour, material.
+const MATERIALS := [
+	["dirt", Color(0.47, 0.34, 0.23), 2], ["rock", Color(0.55, 0.52, 0.49), 3], ["clear glass", Color(0.93, 0.98, 0.97), 13], ["red glass", Color(0.92, 0.16, 0.12), 13],
+	["amber glass", Color(0.98, 0.66, 0.14), 13], ["green glass", Color(0.22, 0.80, 0.32), 13], ["blue glass", Color(0.20, 0.38, 0.95), 13], ["violet glass", Color(0.66, 0.26, 0.92), 13]]
 const SIZES := [0.15, 0.3, 0.5, 0.8, 1.2, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0]
 
 var scene: PlanetScene
@@ -26,7 +30,7 @@ var bucket_view: BucketView
 var last_action := ""
 var _water_key := 0  ## B, N or F waiting: water is touched between its ticks only, and not during a switch
 var _cooldown := 0.0
-var _dirt := 0
+var material_index := 0
 var _crosshair: Label
 var _dug_label: Label
 var _dug := {}  ## material -> voxels, of the digs not long ago
@@ -35,7 +39,6 @@ var shown := false  ## the crosshair and that text without the mouse captured (p
 
 
 func _ready() -> void:
-	_dirt = VoxelRings.make_value(Color(0.47, 0.34, 0.23), 2)
 	bucket_view = BucketView.new()
 	bucket_view.name = "Bucket"
 	scene.camera.add_child(bucket_view)
@@ -89,6 +92,11 @@ static func volumes(of: Dictionary, sign_ := "") -> PackedStringArray:
 	return out
 
 
+## The value built with.
+func value() -> int:
+	return VoxelRings.make_value(MATERIALS[material_index][1], MATERIALS[material_index][2])
+
+
 func radius() -> float:
 	return SIZES[size_index]
 
@@ -96,6 +104,9 @@ func radius() -> float:
 func _unhandled_input(event: InputEvent) -> void:
 	if not scene.camera.is_captured():
 		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode >= KEY_1 and event.keycode < KEY_1 + MATERIALS.size():
+		material_index = event.keycode - KEY_1
+		last_action = "building with %s" % MATERIALS[material_index][0]
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_B, KEY_N, KEY_F]:
 		_water_key = event.keycode
 	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed:
@@ -143,13 +154,13 @@ func use(dig: bool) -> bool:
 	var at: Vector3 = hit.position
 	last_distance = cam.global_position.distance_to(at)
 	if dig:
-		scene.edit_sphere(at, radius(), 0, 0)
+		scene.link.edit(at, radius(), 0, 0)
 		return true
 	# Around the open voxel in front of the surface, as the flat world's tool.
 	at = scene.world.grid_to_world(Vector3(hit.before) + Vector3.ONE * 0.5)
 	if _buries_walker(at):
 		return false
-	scene.edit_sphere(at, radius(), 1, _dirt)
+	scene.link.edit(at, radius(), 1, value())
 	return true
 
 

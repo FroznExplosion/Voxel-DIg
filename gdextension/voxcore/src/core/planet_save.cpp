@@ -128,6 +128,25 @@ bool get_edit(In &in, PlanetEdit &e) {
 
 } // namespace
 
+void planet_edit_bytes(const PlanetEdit &e, std::vector<uint8_t> &out) {
+	Out o;
+	o.b.swap(out);
+	put_edit(o, e);
+	o.b.swap(out);
+}
+
+bool planet_edits_read(const uint8_t *data, size_t size, std::vector<PlanetEdit> &out) {
+	In in{ data, data + size };
+	while (in.left() > 0) {
+		PlanetEdit e;
+		if (!get_edit(in, e) || !in.ok) {
+			return false;
+		}
+		out.push_back(std::move(e));
+	}
+	return true;
+}
+
 std::vector<uint8_t> planet_save_bytes(const PlanetSave &s, const std::vector<const PlanetEdit *> &edits, const std::vector<PlanetEdit> &more) {
 	Out o;
 	size_t at = o.begin(WORLD);

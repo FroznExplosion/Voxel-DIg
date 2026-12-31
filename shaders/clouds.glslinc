@@ -1,0 +1,53 @@
+// The planet's clouds (Docs/PlanetPlan.md section 25): a shell of air over the highest hills, its density from a small
+// 3D noise that repeats (core/cloud_noise.h), looked up at points of the world, so there is no seam and no pole. The includer has
+// planet.glslinc and `cloud_noise` (sampler3D, linear, repeating: r billows, g cells).
+// `air`: x how much of the sky is clouded (0: none), y how far the wind has turned them (radians), z how much ground fog, w the pass's own.
+
+#define CLOUD_LOW 290.0   // metres over the sea: the hills go up to 227
+#define CLOUD_HIGH 430.0
+#define CLOUD_THICK 0.055  // of the densest, per metre
+
+vec3 cloud_turned(vec3 p, float a) {
+	const float c = cos(a), s = sin(a);
+	return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x);
+}
+
+// Per metre, at p. `fine`: with the small billows.
+float cloud_at(vec3 p, vec4 air, bool fine) {
+	const float h = (length(p) - PL_RADIUS_M - CLOUD_LOW) / (CLOUD_HIGH - CLOUD_LOW);
+	if (h <= 0.0 || h >= 1.0) {
+		return 0.0;
+	}
+	const vec3 q = cloud_turned(p, air.y);
+	const float where = smoothstep(0.30, 0.70, textureLod(cloud_noise, q / 2700.0, 0.0).r);  // whole stretches of more and of less
+	const float amount = clamp(air.x + (where - 0.5) * 0.7 * min(air.x * 4.0, 1.0), 0.0, 1.0);
+	// Flat underneath, heaped up on top, the higher the more there is.
+	const float shape = smoothstep(0.0, 0.10, h) * (1.0 - smoothstep(0.25 + 0.45 * amount, 1.0, h));
+	const vec2 n = textureLod(cloud_noise, q / 640.0, 0.0).rg;
+	float d = (n.r * 0.6 + n.g * 0.4) * shape - (0.78 - 0.55 * amount);
+	if (d <= 0.0) {
+		return 0.0;
+	}
+	if (fine) {
+		d -= (0.16 - d * 0.4) * textureLod(cloud_noise, q / 150.0, 0.0).g;
+	}
+	return clamp(d * 5.0, 0.0, 1.0) * CLOUD_THICK;
+}
+
+// The sun's light the clouds let down to p, under or in them.
+float cloud_shadow(vec3 p, vec3 sun, vec4 air) {
+	if (air.x <= 0.0) {
+		return 1.0;
+	}
+	const float b = dot(p, sun), r2 = dot(p, p);
+	float thick = 0.0;
+	for (int i = 0; i < 3; i++) {
+		const float r = PL_RADIUS_M + mix(CLOUD_LOW, CLOUD_HIGH, 0.15 + 0.25 * float(i));
+		const float disc = b * b - r2 + r * r;
+		if (disc <= 0.0 || r2 > r * r) {
+			continue;
+		}
+		thick += cloud_at(p + sun * (sqrt(disc) - b), air, false);
+	}
+	return mix(0.25, 1.0, exp(-thick * (CLOUD_HIGH - CLOUD_LOW) * 0.25));  // (light comes round and through: never night)
+}

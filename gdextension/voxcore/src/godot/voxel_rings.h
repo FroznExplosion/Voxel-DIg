@@ -68,6 +68,13 @@ public:
 	static constexpr size_t KEPT_LOGS = 16;
 	void keep(int area, const Ref<VoxelRings> &rings);
 	int get_kept_count() const { return int(kept_.size()); }
+	// For worlds that are kept alike (Docs/MultiplayerPlan.md). pack: the edits from number `from` on as bytes, about
+	// `most_bytes` of them (one at least). unpack: such bytes as a list of what to do: [centre, radius, mode, value] or VoxelMaskEdits, in
+	// order; empty when they are damaged. fingerprint: a number for the first `count` edits, the same only where they are the same.
+	PackedByteArray pack(int from, int most_bytes) const;
+	static Array unpack(const PackedByteArray &bytes);
+	int64_t fingerprint(int count);
+	bool has_material(int material) const;  // a fill or paint of it, or a piece with it
 	void add_saved(vox::PlanetEdit &&e) {  // C++ (VoxelPlanetSave)
 		masks_ += e.op.is_piece() ? 1 : 0;
 		edits.add_saved(std::move(e));
@@ -84,6 +91,7 @@ private:
 	std::unordered_map<int, Kept> kept_;
 	uint64_t clock_ = 0;
 	size_t masks_ = 0;
+	std::vector<uint64_t> prints_;  // fingerprint(n + 1)
 };
 
 class VoxelRings : public RefCounted {

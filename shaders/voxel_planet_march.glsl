@@ -31,6 +31,12 @@ layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D out_sun
 // The planet's height map (planet_map.glslinc): far ground is lit by it.
 layout(set = 0, binding = 8, std430) restrict readonly buffer Map { uint map[]; };
 
+#ifdef GLASS
+// What glass before the pixel leaves of the light behind it (rgb), metres to the glass (a; 0: none), and its face (voxel_air.glsl).
+layout(rgba16f, set = 0, binding = 9) uniform restrict writeonly image2D out_glass;
+layout(rgba8, set = 0, binding = 10) uniform restrict writeonly image2D out_glass_normal;
+#endif
+
 #define VOXEL_SET 1
 #include "voxel_layout.glslinc"
 
@@ -203,6 +209,19 @@ void main() {
 		}
 		steps = h.steps;
 		hit = h.hit;
+#ifdef GLASS
+		if (!skip && g_glass_t >= 0.0) {
+			Hit g = h;
+			g.cell = g_glass_cell;
+			g.level = g_glass_level;
+			g.axis = g_glass_axis;
+			g.side = g_glass_side;
+			imageStore(out_glass, px, vec4(glass_left(), max(g_glass_t, 0.01)));
+			imageStore(out_glass_normal, px, vec4((g_glass_t <= t_start ? -rd : hit_normal(g, cam_now + rd * g_glass_t)) * 0.5 + 0.5, 1.0));
+		} else {
+			imageStore(out_glass, px, vec4(1.0, 1.0, 1.0, 0.0));
+		}
+#endif
 
 		vec4 color = vec4(0.0);
 		bool split = (pc.flags & FLAG_SUN_SPLIT) != 0u;

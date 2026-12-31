@@ -138,11 +138,17 @@ vec3 thrown_back(vec3 rel, vec3 n, vec3 way) {
 	if (lit <= 0.0) {
 		return vec3(0.0);
 	}
+#ifdef GLASS
+	const vec3 through = glass_left();
+#endif
 	const uint code = uint(h.level | (h.axis << 3) | (h.side > 0 ? 32 : 0));
 	if (ground_in_the_way(p, hn, code, light.sun_dir.xyz) || piece_in_the_way(p, hn, light.sun_dir.xyz)) {
 		return vec3(0.0);
 	}
-	const vec3 albedo = srgb_to_linear(value_rgb(ring_value(h.level, h.cell)));
+	vec3 albedo = srgb_to_linear(value_rgb(ring_value(h.level, h.cell)));
+#ifdef GLASS
+	albedo *= through * glass_left();  // (glass on the way to the ground, and from there to the sun)
+#endif
 	const vec3 up = normalize(cam + rel);
 	const vec3 ambient = mix(light.ground_color.rgb, light.sky_color.rgb, dot(n, up) * 0.5 + 0.5) * (0.15 + 0.85 * day_at(up));
 	return albedo * light.sun_color.rgb * lit / max(ambient, vec3(0.01));
@@ -260,7 +266,12 @@ void trace(ivec2 h) {
 	const float r2 = fract(blue_noise(h) + k * 0.7548776662);
 	const vec3 side = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
 	const vec3 way = normalize(sqrt(r2) * (cos(a) * side + sin(a) * cross(n, side)) + sqrt(max(1.0 - r2, 1e-4)) * n);
-	const float open = ground_in_the_way(rel, n, code, way) || piece_in_the_way(rel, n, way) ? 0.0 : 1.0;
+	float open = ground_in_the_way(rel, n, code, way) || piece_in_the_way(rel, n, way) ? 0.0 : 1.0;
+#ifdef GLASS
+	if (open > 0.0) {
+		open = dot(glass_left(), vec3(0.3, 0.5, 0.2));
+	}
+#endif
 	if (open > 0.0 && g_lost) {
 		imageStore(sky_now, h, vec4(old.rgb, id));  // a ray without an answer (nothing known yet: no rays in it)
 		return;

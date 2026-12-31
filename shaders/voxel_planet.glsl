@@ -33,6 +33,7 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer Tiles { uvec4 tile
 layout(set = 0, binding = 7, std430) restrict readonly buffer Cols { uint cols[]; };
 layout(rg16f, set = 0, binding = 8) uniform restrict readonly image2D in_sky;  // open sky (voxel_sky.glsl)
 #include "sky_here.glslinc"
+layout(set = 0, binding = 9) uniform sampler3D cloud_noise;
 
 layout(push_constant, std430) uniform Params {
 	vec4 sun_dir;       // towards the sun; w: time (s)
@@ -44,6 +45,7 @@ layout(push_constant, std430) uniform Params {
 	uint water;         // bits 0-7: the water columns' width (voxels); bit 8: simulated water in the slots,
 	                    // 9: the camera is in the sea, 10: splashes, 11: the sea has waves
 	vec4 chart;         // the rings' chart (core/planet.h): the water columns' grid
+	vec4 air;           // the clouds: clouds.glslinc
 	vec4 dark;          // x: 1 when in_sky holds this frame's; y: the light left where no sky is seen; z: the sky at the camera
 } pc;
 
@@ -51,14 +53,31 @@ layout(push_constant, std430) uniform Params {
 
 vec3 g_N, g_U, g_V;  // the chart's axes
 
-// The atmosphere (as planet_sky.gdshader): density exp(-h / H) over the sea's radius, to ATM_TOP.
-#define ATM_TOP 600.0
-#define ATM_H 140.0
-const vec3 ATM_BETA = vec3(1.1e-4, 2.6e-4, 6.2e-4);  // per metre at the sea (Rayleigh-like ratios)
-#define ATM_SUN 35.0  // the sun's strength in the scattering
-
 #define MAP_S int(pc.sky_color.w)
 #include "planet_map.glslinc"
+#include "atmosphere.glslinc"
+#include "clouds.glslinc"
+
+// The sun over the map's hills from p, 0 to 1 (its edge as wide as the sun's disc makes it, and more: the texels are 3 m).
+float sun_over_hills(vec3 p, vec3 up, vec3 sun) {
+	float open = 1.0;
+	p += up * 1.5;
+	float t = 6.0;
+	for (int i = 0; i < 28 && t < 1500.0; i++) {
+		vec3 q = p + sun * t;
+		float r = length(q);
+		if (r > pc.ground_color.w) {
+			break;
+		}
+		float alt = r - ground_radius(q / r);
+		open = min(open, 0.5 + alt / (0.05 * t + 1.0));
+		if (open <= 0.0) {
+			return 0.0;
+		}
+		t += clamp(alt * 0.7, 5.0 + t * 0.04, 120.0);
+	}
+	return clamp(open, 0.0, 1.0);
+}
 
 // Is there sea at unit direction d: is the generated ground there under the sea's level (Docs/
 // PlanetPlan.md section 16; terrain_gen.h)? What was dug, and a cave, under the level inland is dry. From
@@ -112,18 +131,6 @@ bool sim_sea(vec3 d, bool swash, inout float bed) {
 		}
 	}
 	return false;
-}
-
-// The ray o + t d against a sphere of radius r: (near, far), or (-1, -1) when it misses.
-vec2 sphere(vec3 o, vec3 d, float r) {
-	float b = dot(o, d);
-	float c = dot(o, o) - r * r;
-	float disc = b * b - c;
-	if (disc < 0.0) {
-		return vec2(-1.0);
-	}
-	float s = sqrt(disc);
-	return vec2(-b - s, -b + s);
 }
 
 // The first ground along the ray past t_min; -1 if none.
@@ -186,65 +193,6 @@ vec3 ground_albedo(vec3 p, float y, vec3 n, vec3 up) {
 	}
 	float k = float(hash3(ivec3(floor(p / 1.6))) & 255u) / 255.0;
 	return mix(srgb(vec3(86, 140, 60)), srgb(vec3(104, 146, 70)), k);
-}
-
-// Light reaching a point at radius r from the sun: the atmosphere's optical depth towards it (a
-// Chapman-like fit) and the planet's shadow.
-vec3 sun_transmit(vec3 p) {
-	vec3 up = normalize(p);
-	float mu = dot(up, normalize(pc.sun_dir.xyz));
-	float h = max(length(p) - PL_RADIUS_M, 0.0);
-	float depth = exp(-h / ATM_H) * ATM_H / max(mu + 0.15, 0.02);
-	float shadow = smoothstep(-0.12, 0.02, mu);
-	return exp(-ATM_BETA * depth) * shadow;
-}
-
-// The haze between o and o + d t: (in-scattered light, transmittance).
-void atmosphere(vec3 o, vec3 d, float t_end, out vec3 inscatter, out vec3 transmit) {
-	inscatter = vec3(0.0);
-	transmit = vec3(1.0);
-	vec2 a = sphere(o, d, PL_RADIUS_M + ATM_TOP);
-	if (a.y <= 0.0) {
-		return;
-	}
-	float t0 = max(a.x, 0.0);
-	float t1 = min(a.y, t_end);
-	if (t1 <= t0) {
-		return;
-	}
-	const int N = 10;
-	float dt = (t1 - t0) / float(N);
-	float mu = dot(d, normalize(pc.sun_dir.xyz));
-	float phase = 0.0596831 * (1.0 + mu * mu);  // Rayleigh, 3 / (16 pi)
-	for (int i = 0; i < N; i++) {
-		vec3 p = o + d * (t0 + (float(i) + 0.5) * dt);
-		float h = max(length(p) - PL_RADIUS_M, 0.0);
-		vec3 ext = ATM_BETA * exp(-h / ATM_H) * dt;
-		inscatter += transmit * sun_transmit(p) * ext * phase * ATM_SUN;
-		transmit *= exp(-ext);
-	}
-	inscatter *= pc.sun_color.rgb;
-}
-
-// The sun over the map's hills from p, 0 to 1 (its edge as wide as the sun's disc makes it, and more: the texels are 3 m).
-float sun_over_hills(vec3 p, vec3 up, vec3 sun) {
-	float open = 1.0;
-	p += up * 1.5;
-	float t = 6.0;
-	for (int i = 0; i < 28 && t < 1500.0; i++) {
-		vec3 q = p + sun * t;
-		float r = length(q);
-		if (r > pc.ground_color.w) {
-			break;
-		}
-		float alt = r - ground_radius(q / r);
-		open = min(open, 0.5 + alt / (0.05 * t + 1.0));
-		if (open <= 0.0) {
-			return 0.0;
-		}
-		t += clamp(alt * 0.7, 5.0 + t * 0.04, 120.0);
-	}
-	return clamp(open, 0.0, 1.0);
 }
 
 // How much of the swell stands up from the sphere at t metres: past ~300 m it is in the normals only.
@@ -375,6 +323,7 @@ void main() {
 		if (lit > 0.0 && length(cam) < pc.ground_color.w + 1500.0) {
 			lit *= sun_over_hills(p, d, sun);
 		}
+		lit *= lit > 0.0 ? cloud_shadow(p, sun, pc.air) : 1.0;
 		ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * (0.15 + 0.85 * day);
 		color = albedo * (pc.sun_color.rgb * lit + ambient);
 	}
@@ -471,7 +420,7 @@ void main() {
 			vec3 water = mix(vec3(0.012, 0.05, 0.09) * grey, below * vec3(0.45, 0.75, 0.8), clarity);
 			// The water's own colour in the shallows too: dark soil under a hand of water looked dry.
 			water += vec3(0.012, 0.055, 0.062) * grey * clarity * (1.0 - exp(-under * 3.0));
-			vec3 lit = sun_transmit(p) * pc.sun_color.rgb * open;
+			vec3 lit = sun_transmit(p) * pc.sun_color.rgb * open * cloud_shadow(p, sun, pc.air);
 			float fres = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
 			// The sky it reflects: the atmosphere along the reflected ray (as the sky shader draws it).
 			vec3 refl = reflect(rd, n);
