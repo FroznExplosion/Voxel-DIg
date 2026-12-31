@@ -44,7 +44,8 @@ class Shape;
 namespace vox {
 
 // kg/m^3 of a voxel of material m (terrain_gen.h GenMaterial; WaterPlan section 20): rock 2,600,
-// sand 1,600, dirt 1,500, grass (turf) 1,300, snow 450 (it floats); others 2,000. Water is 1,000.
+// sand 1,600, dirt 1,500, grass (turf) 1,300, snow 450 (it floats), coal 1,400, iron ore 4,000, copper ore 3,500, gold ore 6,000 (in
+// its rock); others 2,000. Water is 1,000.
 inline float material_density(uint32_t m) {
 	switch (m) {
 		case 1: return 1300.f;  // grass
@@ -52,6 +53,10 @@ inline float material_density(uint32_t m) {
 		case 3: return 2600.f;  // rock
 		case 7: return 1600.f;  // sand
 		case 8: return 450.f;   // snow
+		case 9: return 1400.f;  // coal
+		case 10: return 4000.f; // iron ore
+		case 11: return 3500.f; // copper ore
+		case 12: return 6000.f; // gold ore
 		default: return 2000.f;
 	}
 }

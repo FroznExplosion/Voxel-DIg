@@ -13,6 +13,9 @@ const REACH := 2000.0
 const REPEAT_S := 0.12
 const BUCKET_REACH := 6.0
 const BALL_MAX := 8.0  ## metres: VoxelWater.pour_ball's biggest
+const VOXEL_M3 := 0.05 * 0.05 * 0.05
+const DUG_SHOWN_S := 2.5  ## how long what a dig took stays under the crosshair
+const ORES := [9, 10, 11, 12]  ## terrain_gen.h GMAT_COAL .. GMAT_GOLD
 const SIZES := [0.15, 0.3, 0.5, 0.8, 1.2, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0]
 
 var scene: PlanetScene
@@ -25,6 +28,10 @@ var _water_key := 0  ## B, N or F waiting: water is touched between its ticks on
 var _cooldown := 0.0
 var _dirt := 0
 var _crosshair: Label
+var _dug_label: Label
+var _dug := {}  ## material -> voxels, of the digs not long ago
+var _dug_left := 0.0
+var shown := false  ## the crosshair and that text without the mouse captured (pictures)
 
 
 func _ready() -> void:
@@ -45,6 +52,41 @@ func _ready() -> void:
 	_crosshair.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_crosshair.visible = false
 	layer.add_child(_crosshair)
+	_dug_label = Label.new()
+	_dug_label.add_theme_font_size_override("font_size", 15)
+	_dug_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	_dug_label.add_theme_constant_override("outline_size", 4)
+	_dug_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_dug_label.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	_dug_label.offset_top = 28.0
+	_dug_label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_dug_label.visible = false
+	layer.add_child(_dug_label)
+
+
+## What a dig took came in (PlanetScene): shown under the crosshair, ore first, added up while digging goes on.
+func dug(got: Dictionary) -> void:
+	for m: int in got:
+		_dug[m] = int(_dug.get(m, 0)) + int(got[m])
+	_dug_left = DUG_SHOWN_S
+	_dug_label.text = "\n".join(volumes(_dug, "+"))
+	_dug_label.modulate = Color(1.0, 0.9, 0.5) if ORES.any(func(m: int) -> bool: return _dug.has(m)) else Color.WHITE
+
+
+## "0.52 m³ rock" a material, ore first, then the most of it.
+static func volumes(of: Dictionary, sign_ := "") -> PackedStringArray:
+	var ids := of.keys()
+	ids.sort_custom(func(a: int, b: int) -> bool:
+		if (a in ORES) != (b in ORES):
+			return a in ORES
+		return of[a] > of[b])
+	var out := PackedStringArray()
+	for m: int in ids:
+		var m3: float = of[m] * VOXEL_M3
+		var amount := "%.0f L" % maxf(1.0, m3 * 1000.0) if m3 < 0.1 else ("%.2f m³" % m3 if m3 < 100.0 else "%.0f m³" % m3)
+		var called := VoxelRings.material_name(m)
+		out.append("%s%s %s" % [sign_, amount, called if called != "" else "material %d" % m])
+	return out
 
 
 func radius() -> float:
@@ -64,7 +106,11 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
-	_crosshair.visible = scene.camera.is_captured()
+	_crosshair.visible = scene.camera.is_captured() or shown
+	_dug_left -= delta
+	_dug_label.visible = _crosshair.visible and _dug_left > 0.0
+	if _dug_left <= 0.0 and not _dug.is_empty():
+		_dug.clear()
 	bucket_view.fill = float(bucket_units) / float(maxi(1, scene.water.get_bucket_units()))
 	if _water_key != 0 and water_ready():
 		if _water_key == KEY_B:

@@ -349,10 +349,11 @@ void main() {
 		const int kbx = col.x * 4 + int(t & 3u), kby = sy * 4 + int((t >> 2u) & 3u), kbz = col.y * 4 + int(t >> 4u);
 		const int khmin = gen_scratch[cb + 324u], khmax = gen_scratch[cb + 325u];
 #if TG_CAVE_MAX_LEVEL > 0
-		const uint kf = cave_level ? cv_flags(level, kbx, kby, kbz, khmin, khmax) : 0u;
+		uint kf = cave_level ? cv_flags(level, kbx, kby, kbz, khmin, khmax) : 0u;
 #else
-		const uint kf = 0u;
+		uint kf = 0u;
 #endif
+		kf |= tg_ore_flag(pc.seed, level, kbx, kby, kbz, khmin, khmax);
 		uint ku;
 		s_kind[t] = tg_classify_flags(pc.seed, level, kbx, kby, kbz, khmin, khmax, kf, ku);
 		s_kval[t] = ku;
@@ -426,9 +427,9 @@ void main() {
 				const int h = s_hs[(z + 1) * 18 + (x + 1)];
 				const int slope = max(max(abs(s_hs[(z + 1) * 18 + (x + 2)] - h), abs(s_hs[(z + 1) * 18 + x] - h)),
 						max(abs(s_hs[(z + 2) * 18 + (x + 1)] - h), abs(s_hs[z * 18 + (x + 1)] - h)));
-				v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope, 0u) : (kind == 1u ? u : 0u);
+				v[i] = kind == 2u ? tg_fill_voxel(pc.seed, level, bx, by, bz, x, y, z, h, slope, cflags & TG_ORE_FLAG) : (kind == 1u ? u : 0u);
 #if TG_CAVE_MAX_LEVEL > 0
-				if (cflags != 0u && kind == 2u && v[i] != 0u) {
+				if ((cflags & 3u) != 0u && kind == 2u && v[i] != 0u) {
 					const int hs2 = s >> 1, ylo = (by * 16 + y) * s;
 					if (cv_cave(cflags, ivec3((bx * 16 + x) * s + hs2, ylo + hs2, (bz * 16 + z) * s + hs2), h - (ylo + hs2))) {
 						v[i] = 0u;

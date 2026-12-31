@@ -12,6 +12,9 @@
 //   which cannot smooth a picture that is all noise: each texel looks up what was found for its own face
 //   (surface_id: the very plane) where that was last frame, if it was there (was_there.glslinc).
 // - SOFT: what the texels around on the same face found, together.
+// BOUNCE (the planet, setting bounce_light): a ray that meets ground looks from there to the sun; what the sun lights
+// throws its colour back. Averaged and smoothed with the open sky, in images of its own, as a share of the ambient light
+// this face would have in the open, so the ambient pass needs no colours.
 // Near what was just dug or built the average starts nearly afresh (pc.changed). Where light changes otherwise (a piece
 // falls), a second, quick average runs away from the long one, and the long one starts again.
 
@@ -37,6 +40,19 @@ layout(rgba32f, set = 0, binding = 7) uniform restrict readonly image2D sky_befo
 layout(rg16f, set = 0, binding = 8) uniform restrict writeonly image2D sky_soft;  // open sky, the face
 
 layout(r32f, set = 0, binding = 9) uniform restrict readonly image2D in_prev_depth;
+#ifdef BOUNCE
+layout(rgba32f, set = 0, binding = 10) uniform restrict image2D bounce_now;
+layout(rgba32f, set = 0, binding = 11) uniform restrict readonly image2D bounce_before;
+layout(rgba16f, set = 0, binding = 12) uniform restrict writeonly image2D bounce_soft;
+layout(set = 0, binding = 13, std140) uniform Light {  // VoxelRenderer::run_sky
+	vec4 sun_dir;
+	vec4 sun_color;
+	vec4 sky_color;
+	vec4 ground_color;
+} light;
+#define RAY_KEEP
+#define RING_VALUES
+#endif
 
 struct Object {  // as voxel_objects.glsl
 	vec4 rot[3];
@@ -99,12 +115,49 @@ vec4 before_at(ivec2 q) {
 	return imageLoad(sky_before, clamp(q, ivec2(0), half_size() - 1));
 }
 
+#ifdef BOUNCE
+vec3 srgb_to_linear(vec3 c) {
+	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+}
+
+// The light of the day where `up` is (voxel_planet_march.glsl).
+float day_at(vec3 up) {
+	return smoothstep(-0.12, 0.05, dot(up, light.sun_dir.xyz));
+}
+
+// What the ray `way` met sends back of the sun, over the ambient light of the face it left (at `rel`, normal n).
+vec3 thrown_back(vec3 rel, vec3 n, vec3 way) {
+	if (!g_hit.hit) {
+		return vec3(0.0);  // a loose piece: too small to matter
+	}
+	const Hit h = g_hit;
+	const vec3 cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
+	const vec3 p = g_from + way * h.t;
+	const vec3 hn = hit_normal(h, cam + p);
+	const float lit = dot(hn, light.sun_dir.xyz) * day_at(normalize(cam + p));
+	if (lit <= 0.0) {
+		return vec3(0.0);
+	}
+	const uint code = uint(h.level | (h.axis << 3) | (h.side > 0 ? 32 : 0));
+	if (ground_in_the_way(p, hn, code, light.sun_dir.xyz) || piece_in_the_way(p, hn, light.sun_dir.xyz)) {
+		return vec3(0.0);
+	}
+	const vec3 albedo = srgb_to_linear(value_rgb(ring_value(h.level, h.cell)));
+	const vec3 up = normalize(cam + rel);
+	const vec3 ambient = mix(light.ground_color.rgb, light.sky_color.rgb, dot(n, up) * 0.5 + 0.5) * (0.15 + 0.85 * day_at(up));
+	return albedo * light.sun_color.rgb * lit / max(ambient, vec3(0.01));
+}
+#endif
+
 void trace(ivec2 h) {
 	const uint turn = pc.frame >> 1u;
 	const ivec2 px = min(h * 2 + ivec2((turn ^ (turn >> 1u)) & 1u, (turn >> 1u) & 1u), pc.size - 1);
 	const float depth = imageLoad(in_depth, px).r;
 	if (depth <= 0.0) {
 		imageStore(sky_now, h, vec4(1.0, 1.0, 0.0, SURFACE_NONE));
+#ifdef BOUNCE
+		imageStore(bounce_now, h, vec4(0.0));
+#endif
 		return;
 	}
 	const vec2 ndc = (vec2(px) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
@@ -124,6 +177,9 @@ void trace(ivec2 h) {
 
 	// What was found on this face before.
 	vec4 old = vec4(0.0);
+#ifdef BOUNCE
+	vec3 thrown = vec3(0.0), thrown_around = vec3(0.0);
+#endif
 	float weights = 0.0;
 	const vec2 motion = imageLoad(in_velocity, px).xy;
 	if (pc.before != 0u && !is_new(px, depth, motion)) {
@@ -136,6 +192,9 @@ void trace(ivec2 h) {
 					const vec4 t = before_at(base + ivec2(i, j));
 					const float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * same_surface(id, t.a, wide);
 					old += w * t;
+#ifdef BOUNCE
+					thrown += w * imageLoad(bounce_before, clamp(base + ivec2(i, j), ivec2(0), half_size() - 1)).rgb;
+#endif
 					weights += w;
 				}
 			}
@@ -147,15 +206,24 @@ void trace(ivec2 h) {
 					const vec4 t = before_at(mid + ivec2(i, j));
 					const float w = same_surface(id, t.a, wide);
 					around += w * t;
+#ifdef BOUNCE
+					thrown_around += w * imageLoad(bounce_before, clamp(mid + ivec2(i, j), ivec2(0), half_size() - 1)).rgb;
+#endif
 					all_w += w;
 				}
 			}
 			if (weights < 0.1) {
+#ifdef BOUNCE
+				thrown = thrown_around;
+#endif
 				old = around;  // it shows another of its pixels now, a texel on
 				weights = all_w;
 			}
 			if (weights > 0.1) {
 				old /= weights;
+#ifdef BOUNCE
+				thrown /= weights;
+#endif
 				around /= max(all_w, 1e-4);
 				// The two averages further apart around here than chance puts them: the light has changed.
 				const float p = clamp(around.r, 0.0, 1.0);
@@ -166,6 +234,9 @@ void trace(ivec2 h) {
 					old.b = DUG_RAYS;
 				}
 			} else {
+#ifdef BOUNCE
+				thrown = vec3(0.0);
+#endif
 				old = vec4(0.0);
 			}
 		}
@@ -174,6 +245,9 @@ void trace(ivec2 h) {
 		old.b = min(old.b, DUG_RAYS);
 	}
 	const ivec2 tile = h >> 3;
+#ifdef BOUNCE
+	imageStore(bounce_now, h, vec4(thrown, 0.0));  // unless a ray adds to it, below
+#endif
 	if (old.b >= SURE_RAYS && ((uint(tile.x + tile.y) ^ pc.frame) & 1u) != 0u) {
 		imageStore(sky_now, h, vec4(old.rgb, id));
 		return;
@@ -193,6 +267,9 @@ void trace(ivec2 h) {
 	}
 
 	const float rays = min(old.b + 1.0, float(pc.rays));
+#ifdef BOUNCE
+	imageStore(bounce_now, h, vec4(mix(thrown, open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way), 1.0 / rays), 0.0));
+#endif
 	imageStore(sky_now, h, vec4(mix(old.r, open, 1.0 / rays), mix(old.g, open, 1.0 / min(rays, QUICK_RAYS)), rays, id));
 }
 
@@ -200,6 +277,9 @@ void soften(ivec2 h) {
 	const vec4 here = imageLoad(sky_now, h);
 	if (here.a < 0.0) {
 		imageStore(sky_soft, h, vec4(1.0, SURFACE_NONE, 0.0, 0.0));
+#ifdef BOUNCE
+		imageStore(bounce_soft, h, vec4(0.0));
+#endif
 		return;
 	}
 	const ivec2 px = min(h * 2, pc.size - 1);
@@ -209,14 +289,24 @@ void soften(ivec2 h) {
 	const float narrow = mix(0.08, 0.8, clamp(here.b / float(pc.rays), 0.0, 1.0));  // the more it knows itself, the less it asks
 	const int apart = here.b < 6.0 ? 3 : here.b < 16.0 ? 2 : 1;  // and the wider it asks: a face just come into view
 	float sum = 0.0, weights = 0.0;
+#ifdef BOUNCE
+	vec3 thrown = vec3(0.0);
+#endif
 	for (int j = -2; j <= 2; j++) {
 		for (int i = -2; i <= 2; i++) {
-			const vec4 t = imageLoad(sky_now, clamp(h + ivec2(i, j) * apart, ivec2(0), half_size() - 1));
+			const ivec2 q = clamp(h + ivec2(i, j) * apart, ivec2(0), half_size() - 1);
+			const vec4 t = imageLoad(sky_now, q);
 			const float w = same_surface(here.a, t.a, wide) * exp(-narrow * float(i * i + j * j)) * t.b;
 			sum += w * t.r;
 			weights += w;
+#ifdef BOUNCE
+			thrown += w > 0.0 ? w * imageLoad(bounce_now, q).rgb : vec3(0.0);
+#endif
 		}
 	}
+#ifdef BOUNCE
+	imageStore(bounce_soft, h, vec4(weights > 0.0 ? thrown / weights : vec3(0.0), 0.0));
+#endif
 	imageStore(sky_soft, h, weights > 0.0 ? vec4(sum / weights, here.a, 0.0, 0.0) : vec4(1.0, SURFACE_NONE, 0.0, 0.0));
 }
 

@@ -226,6 +226,14 @@ public:
 	Dictionary get_island_stats() const;
 	// A voxel value: colour (RGB565) and material id.
 	static int make_value(Color color, int material);
+	static String material_name(int material);  // "" for one the generator does not make
+	// What digs take (Docs/PlanetPlan.md section 24): with count_digs on, every carve played in (edit_sphere, edit_box) has
+	// its voxels counted on a worker. take_dug: {material: voxels} counted since the last call, empty when none is done.
+	void set_count_digs(bool on) { count_digs_ = on; }
+	bool get_count_digs() const { return count_digs_; }
+	Dictionary take_dug();
+	bool is_counting_digs() const;
+	double get_dig_count_ms() const { return set_ ? set_->dig_count_ms() : 0.0; }
 	// The first solid voxel of ring 0 along a ray (metres), at most `max_dist` m: {hit: Vector3i,
 	// before: Vector3i (level-0 voxels), position: Vector3 (the hit voxel's centre, metres)}, or empty.
 	Dictionary raycast(Vector3 origin, Vector3 dir, float max_dist) const;
@@ -325,6 +333,8 @@ private:
 	std::vector<vox::RingSet::Detached> detached_;
 	double island_ms_last_ = 0.0;
 	void after_edit(const vox::EditOp &op);
+	void count_dig(const vox::EditOp &op);  // before it is in the log
+	bool count_digs_ = false;
 	// Carves waiting for ring 0 to have them applied (big ops are spread over frames) before their
 	// islands are looked for: (log size just after the op, the op).
 	std::deque<std::pair<size_t, vox::EditOp>> detach_waiting_;

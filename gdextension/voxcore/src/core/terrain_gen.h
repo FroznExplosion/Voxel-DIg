@@ -23,7 +23,13 @@ enum GenMaterial : uint32_t {
 	GMAT_ROCK = 3,
 	GMAT_SAND = 7,
 	GMAT_SNOW = 8,
+	GMAT_COAL = 9,
+	GMAT_IRON = 10,
+	GMAT_COPPER = 11,
+	GMAT_GOLD = 12,
 };
+// What a material is called ("" for one the generator does not make).
+const char *material_name(uint32_t m);
 
 // The generated sea (Docs/WaterPlan.md 3.2, step 4): a level-0 voxel is sea water when it is open, under
 // SEA_LEVEL and at or above its column's generated surface, and that surface is under SEA_LEVEL. Water
@@ -105,6 +111,10 @@ public:
 	bool cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const;
 	bool cave_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const;
 
+	// Ore (Docs/PlanetPlan.md section 24): deposits in the planet's rock, placed at points of the world as the
+	// caves are, so every grid shows the same ones. May brick (bx, by, bz) at `level` hold any (false proves not)?
+	bool ore_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const;
+
 	// One voxel at `level` (for probes): the value fill_brick would write.
 	Value voxel(int level, int32_t x, int32_t y, int32_t z) const;  // level-L voxel coordinates
 
@@ -114,6 +124,9 @@ private:
 	bool planet_ = false;
 	float chart_q_[4] = { 0, 0, 0, 1 };
 	PlanetFace chart_ = {};
+	// The deposits that may reach into a brick; how many.
+	int ore_near(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, struct Deposit found[8]) const;
+	void add_ore(const BrickColumn &col, int32_t by, Value *dense) const;
 	bool blocks(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, struct CaveBlocks &out) const;
 	// The planet's cave noise bits of a brick (as fill_brick's `hit`): bit 0 tunnel, bit 1 chamber.
 	using CaveLattice = int32_t[4][5 * 5 * 5];  // CAVE_LAT samples an axis of the four noises

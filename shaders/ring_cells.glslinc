@@ -45,3 +45,35 @@ bool ring_solid(int L, ivec3 cell) {
 	}
 	return mask_bit(rc_mask, child_index(uvec3(cell & 3)));
 }
+
+#ifdef RING_VALUES
+// The value of a solid cell (0: open, or in no ring).
+uint ring_value(int L, ivec3 cell) {
+	const ivec3 sc = cell >> 6;
+	if (!in_window(L, cell, 0)) {
+		return 0u;
+	}
+	const uvec4 s = sectors[uint(L) * SLOTS_PER_RING + uint(sc.x & 15) + 16u * (uint(sc.y & 15) + 16u * uint(sc.z & 15))];
+	if ((s.w & UNIFORM_FLAG) != 0u) {
+		return s.w & VALUE_MASK;
+	}
+	const uint bi = child_index(uvec3((cell >> 4) & 3));
+	if (s.w == 0u || !mask_bit(s.xy, bi)) {
+		return 0u;
+	}
+	const uint r = refs[s.z + popc_below(s.xy, bi)];
+	if ((r & UNIFORM_FLAG) != 0u) {
+		return r & VALUE_MASK;
+	}
+	const uvec4 b = bricks[2u * r], f = bricks[2u * r + 1u];
+	const uint li = child_index(uvec3((cell >> 2) & 3)), vi = child_index(uvec3(cell & 3));
+	if (!mask_bit(b.xy, li)) {
+		return 0u;
+	}
+	if (mask_bit(f.xy, li)) {
+		return f.z;
+	}
+	const uint lidx = b.z + popc_below(b.xy & ~f.xy, li);
+	return mask_bit(leaf_masks[lidx], vi) ? fetch_voxel(b, lidx, leaf_masks[lidx], vi) : 0u;
+}
+#endif

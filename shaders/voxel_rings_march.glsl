@@ -88,6 +88,7 @@ float material_variation(uint mat) {
 	if (mat == 2u) return 0.06;  // dirt
 	if (mat == 3u) return 0.05;  // rock
 	if (mat == 8u) return 0.02;  // snow
+	if (mat >= 9u && mat <= 12u) return 0.22;  // ore: it glitters
 	if (mat == 255u) return 0.0;
 	return 0.04;
 }

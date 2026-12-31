@@ -22,6 +22,9 @@ extends RefCounted
 ##     rays from each; a sealed room is dark, flat ground in the open keeps its light, a hole in the roof lets it in.
 ##   --part=ambient-pieces: a loose block over a slab keeps the sky from it as exact rays through its box say; the passes' GPU
 ##     time with 0 to 32 blocks about.
+##   --part=ambient-bounce (the planet): the light sunlit ground throws back (debug view "Bounce light") at points in dug
+##     views against exact CPU rays, each looked at from where it lands to the sun; the sky pass's GPU time with it and without.
+##   --part=ambient-bounce-shots: those views as the game draws them, without and with: shots/bounce_<what>_<off|on>.png.
 ##   --part=ambient-time: GPU ms of the march, the ambient pass and the sun pass, with corner shade and without (medians), and how
 ##     the frames spread. Whole passes slower by the same 0.24 ms, some and not others: another program is using the card
 ##     (nvidia-smi's utilization.gpu is 0% before a run on a quiet desktop).
@@ -56,6 +59,10 @@ func run(part: String) -> void:
 			await _sky()
 		"ambient-pieces":
 			await _pieces()
+		"ambient-bounce":
+			await _bounce()
+		"ambient-bounce-shots":
+			await _bounce_shots()
 		"ambient-room":
 			await _room()
 		"ambient-time":
@@ -963,3 +970,112 @@ func _hollow() -> void:
 		p._check("%s: a hollow deep in the ground sees no sky" % place, l[0] < 0.005 and l[2] == 0, "%.5f on average (the haze in front of it), %.3f at most, %d pixels over 0.02" % l)
 		_sky_view(false)
 	p._exact(false)
+
+
+func _bounced(on: bool) -> void:
+	_each(func(r: VoxelRenderer) -> void: r.set_bounce_light(on))
+
+
+func _bounce_shots() -> void:
+	p.scene.world.islands_enabled = false
+	var views := await dig_views()
+	_shade(2)
+	_each(func(r: VoxelRenderer) -> void: r.set_sky_floor(0.0))
+	_each(func(r: VoxelRenderer) -> void: r.set_sun_shadows(1))
+	for v: String in views:
+		p.scene.camera.look_from(views[v][0], views[v][1])
+		await p._settle()
+		for on: bool in [false, true]:
+			_bounced(on)
+			await p._frames(150)
+			p._image().save_png("res://shots/bounce_%s_%s.png" % [v, "on" if on else "off"])
+	_bounced(false)
+	_shade(0)
+	p.scene.world.islands_enabled = true
+
+
+## What a point's rays bring back by the CPU: rays into its half dome, each that meets ground looked at from there to the
+## sun; the ground's own colour, over the ambient light the point's face has in the open.
+func _bounce_truth(m: Array, sun: Vector3) -> Color:
+	var w: VoxelRings = p.scene.world
+	var dirs := _dome(m[1], 256)
+	var sum := Color(0, 0, 0)
+	for d in dirs:
+		var from: Vector3 = p._off(m, d)
+		var h: Dictionary = w.raycast(from, d, 3000.0)
+		if h.is_empty():
+			continue
+		var a: Vector3 = w.grid_to_world(Vector3(h.before) + Vector3.ONE * 0.5)
+		var b: Vector3 = w.grid_to_world(Vector3(h.hit) + Vector3.ONE * 0.5)
+		var n := (a - b).normalized()
+		var lit := n.dot(sun)
+		# On the face itself (h.position is somewhere in the voxel's skin).
+		var on := from + d * ((a + b) * 0.5 - from).dot(n) / d.dot(n)
+		if lit <= 0.0 or not w.raycast(on + n * 0.001 + sun * 0.001, sun, 3000.0).is_empty():
+			continue
+		var v := w.expected_voxel(0, h.hit)
+		var c := Color(((v >> 11) & 31) / 31.0, ((v >> 5) & 63) / 63.0, (v & 31) / 31.0).srgb_to_linear()
+		sum += c * p.scene.SUN_COLOR * lit
+	sum = sum / float(dirs.size())
+	var up: Vector3 = (m[0] as Vector3).normalized()
+	var amb: Color = p.scene.GROUND_COLOR.lerp(p.scene.SKY_COLOR, m[1].dot(up) * 0.5 + 0.5)
+	return Color(sum.r / amb.r, sum.g / amb.g, sum.b / amb.b)
+
+
+func _bounce() -> void:
+	p.scene.world.islands_enabled = false
+	var views := await dig_views()
+	var sun: Vector3 = p._sun(45.0)
+	_shade(2, 0.0)
+	_bounced(true)
+	var points: Array[Vector2i] = []
+	for y in range(13, p._image().get_height(), 41):
+		for x in range(11, p._image().get_width(), 53):
+			points.append(Vector2i(x, y))
+	seed(5)
+	points.shuffle()
+	var env: Environment = p.scene.environment.environment
+	for v: String in ["ground", "pit", "overhang"]:
+		p.scene.camera.look_from(views[v][0], views[v][1])
+		await p._settle()
+		var ms := {}
+		for turn in 8:
+			_bounced(turn % 2 == 1)
+			await p._frames(12)
+			for i in 20:
+				await p.get_tree().process_frame
+				ms.get_or_add(turn % 2, []).append(p.scene.renderer.get_stats().sky_gpu_ms)
+		p._exact(true)
+		_each(func(r: VoxelRenderer) -> void: r.set_debug_view(9))
+		var tone := env.tonemap_mode
+		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+		await p._frames(300)
+		var img: Image = p._image()
+		img.save_png("res://shots/bounce_%s_view.png" % v)
+		var n := 0
+		var off := 0.0
+		var bias := 0.0
+		var truth := 0.0
+		for px in points:
+			if n >= 100:
+				break
+			var m: Array = p._meet(px, 18.0)
+			if m.is_empty():
+				continue
+			var want := _bounce_truth(m, sun)
+			var got := img.get_pixelv(px).srgb_to_linear()
+			if maxf(want.r, maxf(want.g, want.b)) > 0.95:
+				continue  # over what the picture can show
+			n += 1
+			var e := (got.r - want.r + got.g - want.g + got.b - want.b) / 3.0
+			off += absf(e)
+			bias += e
+			truth += (want.r + want.g + want.b) / 3.0
+		p._check("%s: the light thrown back is what exact rays bring" % v, n >= 60 and off / n < 0.05 and absf(bias / n) < 0.025,
+				"%d points: off by %.3f on average, %+.3f all told, of %.3f of the ambient light; sky pass %.3f ms without, %.3f with" % [n, off / maxi(1, n), bias / maxi(1, n), truth / maxi(1, n), p._median(ms[0]), p._median(ms[1])])
+		env.tonemap_mode = tone
+		_each(func(r: VoxelRenderer) -> void: r.set_debug_view(0))
+		p._exact(false)
+	_bounced(false)
+	_shade(0)
+	p.scene.world.islands_enabled = true

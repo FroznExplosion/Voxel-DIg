@@ -9,6 +9,7 @@
 #define PIECE_END 1e30
 #endif
 
+// RAY_KEEP (PLANET): g_hit is what the ground ray came to, g_from where it started (metres from the camera).
 #ifdef PLANET
 #define TOP_MARGIN_M 8.0  // as voxel_planet_march.glsl
 ivec3 g_cam;  // the grid position rays start from (planet_ray.glslinc): cell and fraction
@@ -16,6 +17,10 @@ vec3 g_frac;
 #define PL_CAM g_cam
 #define PL_FRAC g_frac
 #include "planet_walk.glslinc"
+#ifdef RAY_KEEP
+Hit g_hit;
+vec3 g_from;
+#endif
 #else
 #include "rings_walk.glslinc"
 #endif
@@ -77,6 +82,9 @@ bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
 #ifdef PLANET
 // The ground between the point and the sun, on the planet. `code`: the normal image's alpha.
 bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
+#ifdef RAY_KEEP
+	g_hit.hit = false;
+#endif
 	pl_chart(pc.chart, g_N, g_U, g_V);
 	const vec3 cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
 	const bool piece = code == 255u;
@@ -138,7 +146,13 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 #else
 	const float t_end = -ray.od + sqrt(disc);
 #endif
+#ifdef RAY_KEEP
+	g_hit = march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece || slope);
+	g_from = rel;
+	return ray_hit(g_hit);
+#else
 	return ray_hit(march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece || slope));
+#endif
 }
 #else
 bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {

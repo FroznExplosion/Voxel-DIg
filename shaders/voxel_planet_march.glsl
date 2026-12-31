@@ -105,6 +105,7 @@ float material_variation(uint mat) {
 	if (mat == 2u) return 0.06;  // dirt
 	if (mat == 3u) return 0.05;  // rock
 	if (mat == 8u) return 0.02;  // snow
+	if (mat >= 9u && mat <= 12u) return 0.22;  // ore: it glitters
 	if (mat == 255u) return 0.0;
 	return 0.04;
 }
@@ -119,18 +120,6 @@ vec3 heat(float t) {
 }
 
 #include "planet_walk.glslinc"
-
-// The world normal of the side the ray came in through: the cell's low side on `axis` when side > 0.
-vec3 hit_normal(Hit h, vec3 p) {
-	int L = h.level;
-	if (h.axis == 1) {
-		return normalize(p) * (h.side > 0 ? -1.0 : 1.0);
-	}
-	int A = (h.side > 0 ? h.cell[h.axis] : h.cell[h.axis] + 1) << L;
-	float xa = pl_warp(float(A) / PL_FACE_HALF);
-	vec3 m = normalize((h.axis == 0 ? g_U : g_V) - xa * g_N);
-	return m * (h.side > 0 ? -1.0 : 1.0);
-}
 
 void main() {
 	uint lid = gl_LocalInvocationIndex;

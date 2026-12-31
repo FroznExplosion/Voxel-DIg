@@ -107,6 +107,9 @@ public:
 	float get_eye_open() const { return eye_open_; }
 	void set_sky_rays(int v) { sky_rays_ = v; }
 	int get_sky_rays() const { return sky_rays_; }
+	// The planet: sunlit ground throws its light on what is around it (voxel_sky.glsl BOUNCE). With ambient_shade 2 only.
+	void set_bounce_light(bool on) { bounce_light_ = on; }
+	bool get_bounce_light() const { return bounce_light_; }
 	void set_ambient_shade(int v) { ambient_shade_ = v; }
 	int get_ambient_shade() const { return ambient_shade_; }
 	void set_corner_dark(float v) { corner_dark_ = v; }
@@ -178,6 +181,8 @@ private:
 	std::atomic<float> corner_dark_{ 0.5f };
 	std::atomic<float> sky_floor_{ 0.15f };
 	std::atomic<int> sky_rays_{ 48 };
+	std::atomic<bool> bounce_light_{ false };
+	bool bounce_seen_ = false;  // the last sky pass had it
 	std::atomic<float> eye_open_{ 1.0f };
 	std::atomic<float> ambient_share_{ -1.0f };
 	std::atomic<float> lod_distance_{ 40.0f };
@@ -253,6 +258,7 @@ private:
 	// The sky pass, before it: open sky over each face at half the width and height, averaged in img_sky_ (this frame's)
 	// and img_prev_sky_, and smoothed into img_sky_soft_.
 	RID sky_shader_, sky_pipeline_, planet_sky_shader_, planet_sky_pipeline_;
+	RID planet_bounce_shader_, planet_bounce_pipeline_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_;
 	RID img_sky_, img_prev_sky_, img_sky_soft_;
 	int32_t changed_lo_[3] = {}, changed_hi_[3] = {};  // what was dug or built last, level-0 voxels
 	int changed_frames_ = 0;                          // frames it is still told to the sky pass

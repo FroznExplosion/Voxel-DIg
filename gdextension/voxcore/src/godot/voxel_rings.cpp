@@ -63,6 +63,13 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_pool_room", "uints"), &VoxelRings::set_pool_room);
 	ClassDB::bind_method(D_METHOD("debug_count_solid", "lo", "hi"), &VoxelRings::debug_count_solid);
 	ClassDB::bind_static_method("VoxelRings", D_METHOD("make_value", "color", "material"), &VoxelRings::make_value);
+	ClassDB::bind_static_method("VoxelRings", D_METHOD("material_name", "material"), &VoxelRings::material_name);
+	ClassDB::bind_method(D_METHOD("set_count_digs", "on"), &VoxelRings::set_count_digs);
+	ClassDB::bind_method(D_METHOD("get_count_digs"), &VoxelRings::get_count_digs);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "count_digs"), "set_count_digs", "get_count_digs");
+	ClassDB::bind_method(D_METHOD("take_dug"), &VoxelRings::take_dug);
+	ClassDB::bind_method(D_METHOD("is_counting_digs"), &VoxelRings::is_counting_digs);
+	ClassDB::bind_method(D_METHOD("get_dig_count_ms"), &VoxelRings::get_dig_count_ms);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);
 	ClassDB::bind_method(D_METHOD("expected_voxel", "ring", "p"), &VoxelRings::expected_voxel);
 	ClassDB::bind_method(D_METHOD("debug_far_mismatch", "sector"), &VoxelRings::debug_far_mismatch);
@@ -1042,6 +1049,7 @@ float VoxelRings::play(const vox::EditOp &op) {
 		incoming_.push_back(std::move(in));
 		return 0.0f;
 	}
+	count_dig(op);
 	const double ms = set_->add_edit(op);
 	after_edit(op);
 	return float(ms);
@@ -1059,11 +1067,49 @@ void VoxelRings::take_incoming() {
 			all_edits_ = false;
 			continue;
 		}
+		if (in->cut) {
+			count_dig(in->op);
+		}
 		set_->add_edit(in->op, 0.0);
 		if (in->cut) {
 			after_edit(in->op);
 		}
 	}
+}
+
+void VoxelRings::count_dig(const vox::EditOp &op) {
+	if (count_digs_ && op.mode == vox::EditMode::Carve) {
+		set_->count_dig(op);
+	}
+}
+
+Dictionary VoxelRings::take_dug() {
+	Dictionary d;
+	std::array<uint64_t, 256> n{};
+	if (set_ && set_->take_dug(n)) {
+		for (int m = 1; m < 256; ++m) {
+			if (n[size_t(m)] > 0) {
+				d[m] = int64_t(n[size_t(m)]);
+			}
+		}
+	}
+	return d;
+}
+
+bool VoxelRings::is_counting_digs() const {
+	if (set_ && set_->digs_counting() > 0) {
+		return true;
+	}
+	for (const auto &in : incoming_) {
+		if (count_digs_ && in->cut && in->op.mode == vox::EditMode::Carve) {
+			return true;  // not in the log yet
+		}
+	}
+	return false;
+}
+
+String VoxelRings::material_name(int material) {
+	return String(vox::material_name(uint32_t(material)));
 }
 
 void VoxelRings::after_edit(const vox::EditOp &op) {

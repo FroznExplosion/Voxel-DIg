@@ -309,3 +309,15 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 	h.t = t;
 	return h;
 }
+
+// The world normal of the side the ray came in through: the cell's low side on `axis` when side > 0.
+vec3 hit_normal(Hit h, vec3 p) {
+	int L = h.level;
+	if (h.axis == 1) {
+		return normalize(p) * (h.side > 0 ? -1.0 : 1.0);
+	}
+	int A = (h.side > 0 ? h.cell[h.axis] : h.cell[h.axis] + 1) << L;
+	float xa = pl_warp(float(A) / PL_FACE_HALF);
+	vec3 m = normalize((h.axis == 0 ? g_U : g_V) - xa * g_N);
+	return m * (h.side > 0 ? -1.0 : 1.0);
+}
