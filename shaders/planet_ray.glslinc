@@ -65,9 +65,10 @@ float plane_t(PRay r, int axis, int A) {
 	return -r.oN * diff / den;
 }
 
-// The ray against the sphere of level-0 radial coordinate Y: both roots (stable form), or 1e30s.
-vec2 sphere_t(PRay r, int Y) {
-	float dy = (float(PL_CAM[1] - Y) + PL_FRAC[1]) * PL_VOXEL_M;  // |o| - rho, exactly
+// The ray against the sphere of level-0 radial coordinate Y, or `down` voxels under it: both roots (stable
+// form), or 1e30s.
+vec2 sphere_t(PRay r, int Y, float down) {
+	float dy = (float(PL_CAM[1] - Y) + PL_FRAC[1] + down) * PL_VOXEL_M;  // |o| - rho, exactly
 	float rho = r.r_cam - dy;
 	float c = dy * (r.r_cam + rho);  // |o|^2 - rho^2
 	float disc = r.od * r.od - c;
@@ -78,6 +79,10 @@ vec2 sphere_t(PRay r, int Y) {
 	float t1 = q;
 	float t2 = abs(q) > 1e-20 ? c / q : 1e30;
 	return vec2(min(t1, t2), max(t1, t2));
+}
+
+vec2 sphere_t(PRay r, int Y) {
+	return sphere_t(r, Y, 0.0);
 }
 
 // The ring-L cell of the ray's point at t, worked out from the camera's own grid position: each axis as

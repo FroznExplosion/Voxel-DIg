@@ -63,9 +63,10 @@
 //   water tiles  a table of WATER_TABLE_EDGE^2 uvec4 {tx, tz, flags, column_vox}: the water tile (a
 //                sector footprint, 64 x 64 level-0 voxels) held in entry (tx & 63) + 64 * (tz & 63): a
 //                64 x 64 window of tiles around the camera (205 m: the simulation region). flags bit 0:
-//                it has water; bits 8-31: its slot in the column pool. An entry whose tx, tz is not the
+//                it has water; bits 8-19: its slot in the column pool; 20-31: when it was sent, on the water
+//                pass's clock (1/64 s, going round each minute).  An entry whose tx, tz is not the
 //                tile asked for is no water there.
-//   water cols   WATER_POOL_UINTS uints (4 MB) in slots of water_slot_uints(column_vox) = n * n * 4,
+//   water cols   WATER_POOL_UINTS uints (6 MB) in slots of water_slot_uints(column_vox) = n * n * 6,
 //                water_pool_slots(column_vox) of them (256 at 10 cm, 1024 at 20, 4096 at 40): the wet
 //                tiles' columns (n = 64 / column_vox per edge), column (lx, lz) at (lz * n + lx) * 2
 //                in its slot, its two spans lowest
@@ -81,7 +82,11 @@
 //                beside water drawn wet, over any water of its own: bits 0-15 its cells, (x, z) at
 //                z * e + x, e = min(column_vox, 4) along an edge; 16-25 its top over the tile's bank
 //                base; 26-31 its depth. The tile's column_vox word holds the base in bits 8-31 (signed)
-//                and flags bit 1 says the banks at the sea's level are sea. The nearest wet tiles get slots; past the pool's slots the
+//                and flags bit 1 says the banks at the sea's level are sea. Then two ease words (WaterPlan
+//                section 25): the drawn surface is a little under the packed top, and moves from where it
+//                was a tick ago to where it is now over WATER_EASE_S from the tile's time. In 1/16 voxel
+//                under the top, from and to, a byte each: at n * n * 4 + lz * n + lx the first span's
+//                (bits 0-7, 8-15) and the second's (16-23, 24-31), at n * n * 5 + lz * n + lx the bank's. The nearest wet tiles get slots; past the pool's slots the
 //                rest are not drawn.
 //                After the table, two more uvec4: the box of every drawn span (level-0 voxels: lo.xyz,
 //                then hi.xyz, as ints; lo > hi: none), so rays that miss it skip the walk.
@@ -114,11 +119,11 @@ constexpr uint32_t WATER_SPLASH_BASE = WATER_TABLE + 2;
 constexpr uint32_t WATER_WAVES = WATER_SPLASH_BASE + WATER_SPLASHES * 2;
 constexpr uint32_t WATER_EXTRA_UINTS = WATER_SPLASHES * 8 + 4;  // the splashes and the waves, uploaded together
 constexpr uint32_t WATER_TABLE_UVEC4 = WATER_WAVES + 1;  // the table, the water's box, the splashes, the waves
-constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 4u;  // 256 tiles of 10 cm columns (the finest)
-// A tile's columns x (2 spans + the motion word + the bank word); a flood down a valley at 20 cm is about 450 tiles.
+constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 6u;  // 256 tiles of 10 cm columns (the finest)
+// A tile's columns x (2 spans + the motion word + the bank word + 2 ease words); a flood down a valley at 20 cm is about 450 tiles.
 constexpr uint32_t water_slot_uints(int column_vox) {
 	const uint32_t n = 64u / uint32_t(column_vox);
-	return n * n * 4u;
+	return n * n * 6u;
 }
 constexpr uint32_t water_pool_slots(int column_vox) {
 	return WATER_POOL_UINTS / water_slot_uints(column_vox);

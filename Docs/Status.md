@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-31: Water off every edge, without jitter
+
+[WaterPlan.md](WaterPlan.md) section 25. Water finds the gaps between the stones of a ragged edge and falls down cliffs of any depth; sloshing dies out; its surface is drawn moving smoothly between ticks.
+Water lost in a shaft filling under falling water is fixed. New: `water_edge_probe` 7, `--planet-shots --part=edge` 1. Worst flood tick 30.7 -> 38.3 ms mean on the worker.
+
 ## 2026-12-31: Inventory, crafting, ore put to use, the ore scanner
 
 [Inventory.md](Inventory.md), ported from brickcity. On the planet: hotbars, off-hand, backpacks, chests, workbench, furnace, dropped things; creative (as planets start) and survival, where digs and builds are

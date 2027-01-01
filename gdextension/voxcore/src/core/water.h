@@ -223,7 +223,7 @@ constexpr uint8_t WATER_AUX_SEA = 1;  // a SOURCE span's aux: the sea
 struct WaterConfig {
 	int column_vox = 4;            // 2, 4, 8 or 16 voxels (10, 20, 40, 80 cm)
 	int budget_columns = 100000;   // columns processed a tick at most (0: no limit): a valley flood at 20 cm
-	int fall_vox = 0;              // voxels a falling span drops a tick (0: one column width)
+	int fall_vox = 10;             // voxels a falling span drops a tick (5 m/s: nothing runs in under it meanwhile; 0: one column width)
 	int reach_cm = 320;            // how far water on the level feels a drop (drop_dirs)
 	// Section 24: the way down.
 	int drop_visits = 20000;       // columns the searches for drops look at in a tick, at most
@@ -235,7 +235,8 @@ struct WaterConfig {
 	int dry_ticks_min = 150;       // a film dries after 15-45 s at 10 Hz
 	int dry_ticks_max = 450;
 	int level_max_columns = 200000;  // a body bigger than this is not levelled as one
-	int ground_scan_sectors = 16;  // how far down a floor is looked for (51 m); deeper is a wall
+	int ground_scan_sectors = 16;  // how far up a ceiling is looked for (51 m: past it the region may end)
+	int floor_scan_sectors = 32;   // how far down a floor is (102 m; deeper: run_floor)
 	// Finite water's momentum (virtual pipes, Docs/WaterPlan.md section 10). 0: off (step 1's head rule,
 	// a column a tick at most); -1: substeps a tick from the deepest water woken (2..16, the pipes'
 	// stability); n > 0: n substeps.
@@ -243,6 +244,9 @@ struct WaterConfig {
 	float flow_tick_s = 0.1f;            // seconds a tick stands for
 	float flow_friction = 0.3f;          // 1/s ...
 	float flow_friction_shallow = 0.03f; // ... plus this (m/s) over the depth (m): shallow water drags
+	float flow_friction_back = 6.f;      // 1/s more for deep water running on slowly against the head: a slosh dies, a flood does not feel it
+	float flow_damping = 0.045f;         // what stands against a surface rising faster than the one beside it: short waves
+	                                     // die in a few ticks, long ones in seconds (section 25; over 0.05 is not stable)
 	float flow_depth_cap_m = 3.f;        // substeps are picked for water up to this deep; deeper water
 	                                     // drives its pipes as if ~4 m deep (its waves no faster)
 	int flow_max_nodes = 400000;         // pipe nodes a tick at most (further water waits a tick)
@@ -398,6 +402,7 @@ public:
 	// (gpu_layout.h). False when the tile has nothing to draw.
 	// ... then n*n bank words (water_pack_bank), their tops over `bank_base`; `bank_sea`: those at the
 	// sea's level are the sea's.
+	// ... then 2 x n*n ease words (gpu_layout.h): the drawn surface under the packed tops, a tick ago and now.
 	bool pack_tile(int32_t tx, int32_t tz, uint32_t *out, int32_t &bank_base, bool &bank_sea) const;
 	// The tile's far summary (gpu_layout.h, far pool): WATER_FAR_SLOT_UINTS cells. False when no cell
 	// holds water (a dry tile, or only the sea).
@@ -411,6 +416,14 @@ public:
 	// top span's surface velocity. 0: still, nothing falling.
 	uint32_t motion_word(int32_t cx, int32_t cz) const;
 	int columns_per_tile() const { return n_; }
+	// The drawn surface (section 25) of the span at `bottom` in column (cx, cz): voxels; its top when it is not kept.
+	float shown_top(int32_t cx, int32_t cz, const WaterSpan &s) const;
+	// Probes: finite water `min_depth` voxels deep or more that stands at the brink of a fall it does not run
+	// down: {cx, cz, top, depth, why, calm} each. why: 1 a column beside it is open and that much lower; 2 the
+	// ground under that column is not known; 3 a way out between the voxels of partly solid columns, at most
+	// two columns on, over a fall of 8 voxels or more.
+	struct Perch { int32_t cx, cz, top; int depth, why; bool calm; };
+	std::vector<Perch> perched(int min_depth);
 	// The pipes' state of span slot k of column (cx, cz): outflows (voxels a tick) and fraction.
 	bool flow_state(int32_t cx, int32_t cz, int k, float q[4], uint8_t &frac) const;
 
@@ -438,6 +451,23 @@ private:
 		uint8_t frac = 0;                     // the span's volume past its depth, in 1/256 of a unit
 		uint8_t pad[3] = { 0, 0, 0 };
 	};
+	// A way out between the voxels of partly solid columns (find_slot): the column past them, its floor, and the
+	// lowest voxel layer of this column's water it is open at. dx = dz = 0: none.
+	struct Slot {
+		int32_t lo = 0, hi = 0;   // the layers looked at
+		int32_t sill = 0, floor = 0;
+		uint32_t ground = 0;      // ground_version_ then (0: never)
+		int8_t dx = 0, dz = 0;
+	};
+	// A span as it is drawn (section 25): its surface follows the water's, the parts of a voxel and the columns
+	// beside it counted, half the way a tick; a span that went away sinks to its floor before it is gone.
+	struct Shown {
+		int32_t bottom = 0;
+		float prev = 0.f, now = 0.f;  // its top a tick ago and now (voxels)
+		uint8_t kind = 0;             // 0: none
+		uint8_t gone = 0;
+	};
+	static constexpr int SHOWN = 3;  // kept a column: its spans and one on its way out
 	struct Drop { int32_t floor = 0; uint32_t tick = 0; uint8_t dirs = 0; };  // drop_dirs' last answer (tick 0: none)
 	// Water the pipes did not bring that came into a column lately (films, a source's): over which edges, which
 	// of them down a fall and from how high, and until when it is drawn moving.
@@ -451,6 +481,11 @@ private:
 		std::vector<uint8_t> edist;     // per column: columns to the spill's dry edge (relax_edge)
 		std::vector<Fell> fell;         // per column (empty until a film came down)
 		std::vector<Drop> drop;         // per column (empty until asked)
+		std::vector<Shown> shown;       // per column x SHOWN (empty until its water moves)
+		std::vector<uint8_t> shown_waits;  // per column: is it on shown_next_?
+		int32_t ghosts = 0;             // columns drawn with water that went away
+		std::vector<Slot> slot;         // per column x 4 (empty until one beside a partly solid column asked)
+		std::vector<uint32_t> slot_from;  // per column: whose slots lead here, a bit each (5 x 5 round it)
 		std::vector<uint8_t> sea;       // per column: generated sea (empty until first asked)
 		std::vector<Ground> ground;     // a few sector layers
 		int32_t mask_sy = INT32_MIN;    // the layer masks() found last (its buffer survives the vector growing)
@@ -539,10 +574,13 @@ private:
 		uint8_t wait;         // a neighbour was not known (ground) or over the cap: look again next tick
 		uint8_t dry;          // no water when the tick began
 		uint8_t dirs;         // the ways to its nearest drop (drop_dirs), where it has dry ground beside it
+		uint8_t slots;        // bit k: link k runs through a slot (find_slot), one way
+		float dd;             // how much d changed in the last substep
 		int32_t nb[4];        // the neighbour's node, FN_WALL or FN_UNRES
 		float out[4];         // outflow a substep toward each neighbour
 		// Cold: the tick's set-up and write-back.
 		Col c;
+		int32_t sill[4];      // a slot's lowest open layer
 		int32_t ceil;
 		int32_t V0, V;        // volume in 1/256 units, at the start and as written back
 		float moved[4];       // ... summed over the tick
@@ -579,6 +617,14 @@ private:
 	void flow_release(const Col &c, const WaterSpan *s);  // a span goes: its fraction to the pool
 	bool flow_moving(const Col &c) const;
 	void normalize(const Col &c);
+	// The drawn surface.
+	std::vector<Col> shown_next_, shown_cur_;  // columns whose drawn water may move
+	std::unordered_set<uint64_t> ghost_tiles_; // tiles with ghosts > 0
+	void shown_touch(const Col &c);
+	void shown_fell(const Col &c, int32_t from, int32_t to);  // a falling span: what is drawn falls with it
+	float shown_target(const Col &c, int k) const;
+	void update_shown();
+	const Shown *shown_of(const Tile &t, int i, int32_t bottom) const;
 	// drop_dirs' search.
 	int drop_left_ = 0;  // columns the searches may still look at this tick
 	struct Probe { Col c; uint8_t first; };
@@ -618,6 +664,12 @@ private:
 	// The highest blocked voxel in [lo, hi); INT32_MIN when none.
 	int32_t highest_blocked(const Col &c, int32_t lo, int32_t hi);
 
+	// The way from c toward d through the gaps of partly solid columns, for its water in layers [lo, hi), to the
+	// first column past them that is open there: two columns on at most. nullptr: none.
+	const Slot *find_slot(const Col &c, int d, int32_t lo, int32_t hi);
+	uint32_t ground_version_ = 1;  // bumped by every ground_changed
+	std::vector<uint8_t> slot_seen_;
+	std::vector<uint16_t> slot_q_;
 	// Bit d set: from floor f in c the nearest drop within reach is that way. 0: none, or not known yet.
 	uint8_t drop_dirs(const Col &c, int32_t f);
 	void note_came(const Col &from, const Col &to, int32_t top);

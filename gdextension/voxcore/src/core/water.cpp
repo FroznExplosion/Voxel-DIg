@@ -190,17 +190,26 @@ bool WaterSim::blocked(const Col &c, int32_t y) {
 int32_t WaterSim::run_floor(const Col &c, int32_t y) {
 	int32_t sy = y >> 6;
 	int ly = y & 63;
-	for (int k = 0; k < cfg_.ground_scan_sectors; ++k, --sy, ly = 63) {
+	// Open for 10 m and then not known (past the region) or too deep: a fall all the same. What goes down it
+	// waits at the lowest place known, and falls on from there. Nearer, unknown ground is a wall until it is known.
+	constexpr int32_t DEEP = 192;
+	const bool missing_before = ground_missing_;
+	for (int k = 0; k < cfg_.floor_scan_sectors; ++k, --sy, ly = 63) {
 		const uint64_t *m = masks(*c.t, sy);
 		if (!m) {
-			return INT32_MIN;  // unknown ground below: a wall until it is known
+			const int32_t lowest = (sy + 1) * 64;
+			if (y - lowest < DEEP) {
+				return INT32_MIN;
+			}
+			ground_missing_ = missing_before;
+			return lowest;
 		}
 		const uint64_t bits = m[c.i] & bit_range(0, ly);
 		if (bits) {
 			return sy * 64 + (63 - std::countl_zero(bits)) + 1;
 		}
 	}
-	return INT32_MIN;
+	return y - (sy + 1) * 64 < DEEP ? INT32_MIN : (sy + 1) * 64;
 }
 
 int32_t WaterSim::run_ceil(const Col &c, int32_t y, int32_t cap) {
@@ -311,7 +320,14 @@ void WaterSim::mark_changed(const Col &c) {
 	}
 	bump(c);
 	bank_touch(c);
+	shown_touch(c);
 	wake_around(c);
+	if (!c.t->slot_from.empty()) {  // and those whose way out leads here (find_slot)
+		for (uint32_t m = c.t->slot_from[size_t(c.i)]; m; m &= m - 1) {
+			const int k = std::countr_zero(m);
+			wake(col(c.cx + k % 5 - 2, c.cz + k / 5 - 2));
+		}
+	}
 }
 
 void WaterSim::bump(const Col &c) {
@@ -621,6 +637,7 @@ void WaterSim::ground_changed(const int32_t lo[3], const int32_t hi[3]) {
 	if (hi[0] <= lo[0] || hi[1] <= lo[1] || hi[2] <= lo[2]) {
 		return;
 	}
+	ground_version_++;
 	const int32_t sy0 = lo[1] >> 6, sy1 = (hi[1] - 1) >> 6;
 	const int32_t tx0 = floor_div(lo[0], WATER_TILE_VOX), tx1 = floor_div(hi[0] - 1, WATER_TILE_VOX);
 	const int32_t tz0 = floor_div(lo[2], WATER_TILE_VOX), tz1 = floor_div(hi[2] - 1, WATER_TILE_VOX);
@@ -660,7 +677,8 @@ void WaterSim::ground_changed(const int32_t lo[3], const int32_t hi[3]) {
 			const int i = (cz - floor_div(cz, n_) * n_) * n_ + (cx - floor_div(cx, n_) * n_);
 			const WaterSpan *s = &t->spans[size_t(i) * WATER_SPANS];
 			for (int k = 0; k < WATER_SPANS; ++k) {
-				if (s[k].depth > 0 && s[k].kind != WATER_FINITE) {
+				// (Finite water only as far as a slot reaches, find_slot: the rest looks when it moves.)
+				if (s[k].depth > 0 && (s[k].kind != WATER_FINITE || (cx >= cx0 - 2 && cx <= cx1 + 2 && cz >= cz0 - 2 && cz <= cz1 + 2))) {
 					wake(col(cx, cz));
 					break;
 				}
@@ -947,6 +965,7 @@ void WaterSim::tick() {
 		return true;
 	});
 	update_banks();
+	update_shown();
 	st_.bank_ms_total += ms_since(t1);
 	st_.ticks++;
 	st_.processed_last = uint32_t(cur_.size());
@@ -1168,7 +1187,11 @@ void WaterSim::film_down(const Col &c, const WaterSpan &a) {
 		}
 		Col b = nbr(c, d);
 		if (blocked(b, a.bottom)) {
-			continue;
+			const Slot *v = find_slot(c, d, a.bottom, a.bottom + 1);
+			if (!v) {
+				continue;
+			}
+			b = col(c.cx + v->dx, c.cz + v->dz);
 		}
 		const int32_t fb = run_floor(b, a.bottom);
 		if (fb == INT32_MIN || fb > a.bottom) {
@@ -1212,8 +1235,10 @@ void WaterSim::note_came(const Col &from, const Col &to, int32_t top) {
 	if (f.mask == 0) {
 		falling_.push_back(to);
 	}
+	const int ox = from.cx - to.cx, oz = from.cz - to.cz;  // through a slot: over the side nearest to it
+	const int side = std::abs(ox) >= std::abs(oz) ? (ox > 0 ? 0 : 1) : (oz > 0 ? 2 : 3);
 	for (int d = 0; d < 4; ++d) {
-		if (from.cx == to.cx + DX[d] && from.cz == to.cz + DZ[d]) {
+		if (d == side) {
 			f.mask |= uint8_t(1u << d);
 			if (top - land >= 2) {
 				f.falls |= uint8_t(1u << d);
@@ -1268,6 +1293,105 @@ void WaterSim::source_gives(const Col &c, const WaterSpan &a) {
 	wake(c);
 }
 
+// A column is blocked where any of its voxels is solid, so along a ragged edge (the lips and teeth a dig leaves,
+// one to three voxels wide) the columns stood as a wall and water stayed on the brink. This walks the gaps voxel
+// by voxel, a layer at a time from the water's top down, and keeps the lowest layer with a way through.
+const WaterSim::Slot *WaterSim::find_slot(const Col &c, int d, int32_t lo, int32_t hi) {
+	lo = std::max(lo, hi - 8);
+	if (hi <= lo) {
+		return nullptr;
+	}
+	Tile &t = *c.t;
+	if (t.slot.empty()) {
+		t.slot.assign(size_t(n_) * size_t(n_) * 4, Slot());
+	}
+	Slot &rec = t.slot[size_t(c.i) * 4 + size_t(d)];
+	if (rec.ground == ground_version_ && rec.lo == lo && rec.hi == hi) {
+		return rec.dx || rec.dz ? &rec : nullptr;
+	}
+	constexpr int RC = 2;
+	const int W = (2 * RC + 1) * C_;
+	const uint64_t all = C_ * C_ >= 64 ? ~0ull : (1ull << (C_ * C_)) - 1;
+	const bool missing_before = ground_missing_;
+	ground_missing_ = false;
+	Slot got;
+	got.lo = lo;
+	got.hi = hi;
+	got.ground = ground_version_;
+	Col cols[(2 * RC + 1) * (2 * RC + 1)];
+	uint64_t solid[(2 * RC + 1) * (2 * RC + 1)] = {};  // a column's once it is looked at
+	for (int32_t y = hi - 1; y >= lo; --y) {
+		for (Col &v : cols) {
+			v = Col();
+		}
+		const auto look = [&](int ci) {
+			if (!cols[ci].t) {
+				cols[ci] = col(c.cx + ci % (2 * RC + 1) - RC, c.cz + ci / (2 * RC + 1) - RC);
+				solid[ci] = solid_bits(cols[ci], y);
+			}
+			return solid[ci];
+		};
+		slot_seen_.assign(size_t(W) * W, 0);
+		slot_q_.clear();
+		// In over the side of this column toward d.
+		for (int k = 0; k < C_; ++k) {
+			const int x = RC * C_ + (d == 0 ? C_ : (d == 1 ? -1 : k)), z = RC * C_ + (d == 2 ? C_ : (d == 3 ? -1 : k));
+			slot_q_.push_back(uint16_t(z * W + x));
+			slot_seen_[size_t(z * W + x)] = 1;
+		}
+		bool found = false;
+		for (size_t h = 0; h < slot_q_.size() && !found; ++h) {
+			const int x = slot_q_[h] % W, z = slot_q_[h] / W;
+			const int ccx = x / C_, ccz = z / C_, ci = ccz * (2 * RC + 1) + ccx;
+			const int ox = ccx - RC, oz = ccz - RC;
+			if (ox == 0 && oz == 0) {
+				continue;
+			}
+			const uint64_t sb = look(ci);
+			if (sb == all || ((sb >> ((z % C_) * C_ + x % C_)) & 1ull)) {
+				continue;
+			}
+			if (sb == 0) {
+				// Open: past the gaps. (One beside this column is its own neighbour: not a way through them.)
+				if (std::abs(ox) + std::abs(oz) > 1) {
+					const int32_t fb = run_floor(cols[ci], y);
+					if (fb != INT32_MIN) {
+						got.dx = int8_t(ox);
+						got.dz = int8_t(oz);
+						got.sill = y;
+						got.floor = fb;
+						found = true;
+					}
+				}
+				continue;
+			}
+			for (int e = 0; e < 4; ++e) {
+				const int nx = x + DX[e], nz = z + DZ[e];
+				if (nx >= 0 && nz >= 0 && nx < W && nz < W && !slot_seen_[size_t(nz * W + nx)]) {
+					slot_seen_[size_t(nz * W + nx)] = 1;
+					slot_q_.push_back(uint16_t(nz * W + nx));
+				}
+			}
+		}
+		if (!found && (got.dx || got.dz)) {
+			break;  // the layer over this one is the lowest
+		}
+	}
+	if (got.dx || got.dz) {
+		const Col e = col(c.cx + got.dx, c.cz + got.dz);
+		if (e.t->slot_from.empty()) {
+			e.t->slot_from.assign(size_t(n_) * size_t(n_), 0);
+		}
+		e.t->slot_from[size_t(e.i)] |= 1u << ((RC - got.dz) * (2 * RC + 1) + (RC - got.dx));
+	}
+	if (ground_missing_) {
+		got.ground = 0;  // asked again
+	}
+	ground_missing_ = ground_missing_ || missing_before;
+	rec = got;
+	return rec.dx || rec.dz ? &rec : nullptr;
+}
+
 // "Toward the nearest drop", as Minecraft's: a breadth-first search over the columns open on the same
 // floor, out to the reach R_, each column labelled with the first step(s) that reached it at its
 // distance. The first ring where some column is a drop (open at f, its floor lower and not full of water)
@@ -1294,15 +1418,27 @@ uint8_t WaterSim::drop_dirs(const Col &c, int32_t f) {
 	bfs_first_.assign(size_t(W) * W, 0);
 	const auto at = [&](const Col &b) { return size_t(b.cz - c.cz + K) * W + size_t(b.cx - c.cx + K); };
 	bfs_dist_[at(c)] = 0;
-	// 0 wall, 1 flat, 2 drop.
-	const auto kind = [&](const Col &b) -> int {
+	// 0 wall, 1 flat, 2 drop, 3 a wall from this side, for now: of the column beside `from` toward d, or the one
+	// past it through a slot (`b` is then that).
+	const auto kind = [&](const Col &from, int d, Col &b) -> int {
 		drop_left_--;
+		bool slot = false;
 		if (blocked(b, f)) {
-			return 0;
+			const uint64_t sb = solid_bits(b, f);
+			if (sb == (C_ * C_ >= 64 ? ~0ull : (1ull << (C_ * C_)) - 1)) {
+				return 0;
+			}
+			drop_left_ -= 2;
+			const Slot *v = find_slot(from, d, f, f + 1);
+			if (!v) {
+				return 3;
+			}
+			b = col(from.cx + v->dx, from.cz + v->dz);
+			slot = true;
 		}
 		const int32_t fb = run_floor(b, f);
 		if (fb == INT32_MIN) {
-			return 0;
+			return slot ? 3 : 0;
 		}
 		if (fb >= f) {
 			return 1;
@@ -1315,16 +1451,22 @@ uint8_t WaterSim::drop_dirs(const Col &c, int32_t f) {
 		}
 		return 2;
 	};
+	const auto within = [&](const Col &b) { return std::abs(b.cx - c.cx) <= K && std::abs(b.cz - c.cz) <= K; };
 	uint8_t found = 0;
 	bfs_a_.clear();
 	for (int d = 0; d < 4; ++d) {
 		Col b = nbr(c, d);
-		const int kb = kind(b);
+		const int kb = kind(c, d, b);
 		if (kb == 2) {
 			found |= uint8_t(1u << d);
-		} else if (kb == 1) {
-			bfs_dist_[at(b)] = 1;
-			bfs_first_[at(b)] = uint8_t(1u << d);
+		} else if (kb == 1 && within(b)) {
+			const size_t i = at(b);
+			if (bfs_dist_[i] == 1) {
+				bfs_first_[i] |= uint8_t(1u << d);
+				continue;
+			}
+			bfs_dist_[i] = 1;
+			bfs_first_[i] = uint8_t(1u << d);
 			bfs_a_.push_back({ b, uint8_t(1u << d) });
 		}
 	}
@@ -1334,10 +1476,10 @@ uint8_t WaterSim::drop_dirs(const Col &c, int32_t f) {
 			const uint8_t first = bfs_first_[at(p.c)];  // all the first steps that reached it
 			for (int d = 0; d < 4; ++d) {
 				Col b = nbr(p.c, d);
-				if (std::abs(b.cx - c.cx) > K || std::abs(b.cz - c.cz) > K) {
+				if (!within(b)) {
 					continue;
 				}
-				const size_t i = at(b);
+				size_t i = at(b);
 				if (bfs_dist_[i] < dist) {
 					continue;  // nearer already (or the start)
 				}
@@ -1345,14 +1487,25 @@ uint8_t WaterSim::drop_dirs(const Col &c, int32_t f) {
 					bfs_first_[i] |= first;
 					continue;
 				}
-				const int kb = kind(b);
+				const int kb = kind(p.c, d, b);
 				if (kb == 2) {
 					found |= first;
 				} else if (kb == 1) {
+					if (!within(b)) {
+						continue;
+					}
+					i = at(b);  // past a slot: another column
+					if (bfs_dist_[i] < dist) {
+						continue;
+					}
+					if (bfs_dist_[i] == dist) {
+						bfs_first_[i] |= first;
+						continue;
+					}
 					bfs_dist_[i] = uint16_t(dist);
 					bfs_first_[i] = first;
 					bfs_b_.push_back({ b, first });
-				} else {
+				} else if (kb == 0) {
 					bfs_dist_[i] = 0;  // a wall: never looked at again
 				}
 			}
@@ -1437,6 +1590,7 @@ void WaterSim::apply() {
 			continue;
 		}
 		const WaterSpan v = *s;
+		shown_fell(f.c, f.from, f.to);
 		WaterSpan *r = nullptr;
 		WaterSpan *all = f.c.spans();
 		for (int k = 0; k < WATER_SPANS; ++k) {
@@ -1892,7 +2046,11 @@ int32_t WaterSim::flow_new(const Col &c, int32_t floor) {
 	ground_missing_ = ground_missing_ || missing_before;
 	if (const WaterSpan *s = c.spans()) {
 		for (int k = 0; k < WATER_SPANS; ++k) {
-			if (s[k].depth == 0 || s[k].bottom < floor || s[k].bottom >= ceil) {
+			if (s[k].depth == 0 || s[k].bottom < floor) {
+				continue;
+			}
+			// Over the ceiling; or falling from higher than it was looked up to, in the same open run.
+			if (s[k].bottom >= ceil && (ceil < top + 64 || run_ceil(c, ceil - 1, s[k].bottom + 1) <= s[k].bottom)) {
 				continue;
 			}
 			if (s[k].bottom != floor) {
@@ -1918,10 +2076,13 @@ int32_t WaterSim::flow_new(const Col &c, int32_t floor) {
 	n.wait = 0;
 	n.dry = own ? 0 : 1;
 	n.dirs = 0;
+	n.slots = 0;
+	n.dd = 0.f;
 	for (int k = 0; k < 4; ++k) {
 		n.out[k] = 0.f;
 		n.moved[k] = 0.f;
 		n.nb[k] = FN_UNRES;
+		n.sill[k] = 0;
 		n.T[k] = 0;
 		n.lhi[k] = LINK_REDO;
 		n.ly[k] = INT32_MIN;
@@ -1980,7 +2141,30 @@ int32_t WaterSim::flow_resolve(int32_t i, int k) {
 			hi_ok = std::max(hi, run_ceil(b, y, hi + 64));
 		}
 	}
+	if (y == INT32_MIN && !ground_missing_) {
+		// Nothing open beside it: through the gaps of a partly solid column, one way, while this side is higher.
+		const int32_t top = f + int32_t(fnodes_[size_t(i)].d);
+		if (const Slot *v = top > f + 1 ? find_slot(c, k, f, top) : nullptr) {
+			const int32_t sill = v->sill, fe = v->floor;
+			const Col e = col(c.cx + v->dx, c.cz + v->dz);
+			j = flow_find(e, fe);
+			if (j < 0) {
+				j = flow_new(e, fe);
+			}
+			FNode &a = fnodes_[size_t(i)];
+			a.nb[k] = j;
+			a.sill[k] = sill;
+			a.slots |= uint8_t(1u << k);
+			a.lhi[k] = LINK_REDO;  // looked up each tick (the slot itself is kept)
+			a.wait |= j < 0 ? 1 : 0;
+			if (j >= 0) {
+				fone_.push_back(uint32_t(i) * 4u + uint32_t(k));
+			}
+			return j;
+		}
+	}
 	FNode &a = fnodes_[size_t(i)];
+	a.slots &= uint8_t(~(1u << k));
 	if (j < 0 && (ground_missing_ || st_.flow_capped_last != capped)) {
 		a.wait = 1;  // its ground is being worked out, or the cap: this water looks again next tick
 	}
@@ -2046,8 +2230,8 @@ void WaterSim::flow_keep() {
 						continue;
 					}
 					count++;
-					if (s[k].bottom < a.floor || s[k].bottom >= a.ceil) {
-						continue;
+					if (s[k].bottom < a.floor || (s[k].bottom >= a.ceil && a.ceil < a.ccap)) {
+						continue;  // (past a ceiling only looked up so far: flow_new tells)
 					}
 					if (s[k].bottom != a.floor) {
 						falling = true;  // water falling in the run: a wall until it lands
@@ -2270,6 +2454,7 @@ void WaterSim::flow() {
 	// The way down, for water with dry ground beside it (it spreads there first, section 24).
 	const float pull = float(std::max(0, cfg_.drop_pull));
 	for (FNode &a : fnodes_) {
+		a.dd = 0.f;
 		a.dry = a.V0 == 0 && !a.sink ? 1 : 0;
 		a.dirs = 0;
 	}
@@ -2288,6 +2473,9 @@ void WaterSim::flow() {
 	}
 	st_.flow_build_ms_total += ms_since(tp);
 	tp = Clock::now();
+	constexpr float DEEP = 4.f;   // voxels: shallower water runs on over small heads
+	constexpr float SLOW = 0.2f;  // of a wave's speed
+	const float damp = cfg_.flow_damping, back = cfg_.flow_friction_back;
 	const float k0 = cfg_.flow_friction, k1 = cfg_.flow_friction_shallow / vm;
 	constexpr float THETA = 0.5f;  // voxels of head that start a still pipe
 	constexpr float EPS = 0.01f;   // voxels a substep under which a pipe with less head stops
@@ -2354,7 +2542,21 @@ void WaterSim::flow() {
 						continue;
 					}
 					FNode &b = fnodes_[size_t(j)];
-					const bool pair = b.nb[k ^ 1] == int32_t(i);
+					if ((a.slots >> k) & 1u) {
+						// Through a slot: one way, from this side while it stands a voxel over the sill's film
+						// and the water there (the other side has a link of its own).
+						const float sill = float(a.sill[k]);
+						const float hu = a.surf - sill;
+						const float h = a.surf - std::max(b.surf, sill) - 1.f;
+						float q = 0.f;
+						if (h > 0.f && hu > 0.f) {
+							q = a.out[k] * std::max(0.f, 1.f - fdt_ * (k0 + k1 / std::max(hu, 1.f)));
+							q = std::min(q + fG_ * std::min(hu, fhu_) * std::min(h, hu), std::min(h, b.room));
+						}
+						a.out[k] = q;
+						continue;
+					}
+					const bool pair = b.nb[k ^ 1] == int32_t(i) && !((b.slots >> (k ^ 1)) & 1u);
 					if (pair && size_t(j) < i) {
 						continue;  // done from b
 					}
@@ -2368,10 +2570,21 @@ void WaterSim::flow() {
 					}
 					float q = a.out[k] - (pair ? b.out[k ^ 1] : 0.f);
 					const float hq = q > 0.f ? hda : (q < 0.f ? hdb : (h >= 0.f ? hda : hdb));
-					q *= std::max(0.f, 1.f - fdt_ * (k0 + k1 / std::max(hq, 1.f)));
+					float drag = k0 + k1 / std::max(hq, 1.f);
+					if (q * h < 0.f && std::min(hda, hdb) >= DEEP) {
+						// Running on against the head, slowly for its depth (q over hq sqrt(G hq) is its speed over a
+						// wave's): a slosh, and it dies. A flood runs near a wave's own speed: left alone.
+						const float fr = std::fabs(q) / (hq * std::sqrt(fG_ * hq));
+						drag += back * std::max(0.f, 1.f - fr / SLOW);
+					}
+					q *= std::max(0.f, 1.f - fdt_ * drag);
 					const float hu = h >= 0.f ? hda : hdb;  // the head is capped by the depth over a drop
 					if (hu > 0.f) {
 						q += fG_ * std::min(hu, fhu_) * std::clamp(h, -hu, hu);
+					}
+					if (std::min(hda, hdb) >= DEEP) {
+						// Against the turn of short waves (columns trading voxels every tick, section 25).
+						q += damp * (a.dd - b.dd);
 					}
 					q = std::clamp(q, -std::max(hdb, 0.f), std::max(hda, 0.f));
 					if (a.sink) {
@@ -2383,11 +2596,11 @@ void WaterSim::flow() {
 					// No more than the room under the receiver's ceiling (a flooded cave passage): the
 					// write-back took the rest back every tick, in chains.
 					q = std::clamp(q, -a.room, b.room);
-					// A small pipe between deep water still running against a tiny head is the turn of a slosh
+					// A small pipe between deep water under a tiny head (either way: section 25) is the turn of a slosh
 					// the rounding to 1/256 keeps alive: it stops there. (At 20 cm two columns 11 deep traded
 					// 11/256 of a voxel every two ticks for ever, never calm; section 22.) Thin water is left
 					// its momentum: a spreading sheet runs on it against small heads.
-					const bool slosh = q * h < 0.f && std::fabs(q) < 4.f * EPS && std::fabs(h) < 0.125f && std::min(hda, hdb) >= 4.f;
+					const bool slosh = std::fabs(q) < 4.f * EPS && std::fabs(h) < 0.125f && std::min(hda, hdb) >= 4.f;
 					if ((std::fabs(q) < EPS && std::fabs(h) < THETA) || slosh) {
 						q = 0.f;
 					}
@@ -2430,11 +2643,12 @@ void WaterSim::flow() {
 					const int32_t j = a.nb[k];
 					if (j >= 0) {
 						const FNode &b = fnodes_[size_t(j)];
-						if (b.nb[k ^ 1] == int32_t(i) && !b.sink && b.out[k ^ 1] > 0.f) {
+						if (b.nb[k ^ 1] == int32_t(i) && !((b.slots >> (k ^ 1)) & 1u) && !b.sink && b.out[k ^ 1] > 0.f) {
 							d += b.out[k ^ 1];
 						}
 					}
 				}
+				a.dd = d - a.d;
 				a.d = d;
 			}
 		});
@@ -2442,7 +2656,9 @@ void WaterSim::flow() {
 			const FNode &a = fnodes_[e / 4];
 			const float o = a.out[e % 4];
 			if (!a.sink && o > 0.f) {
-				fnodes_[size_t(a.nb[e % 4])].d += o;
+				FNode &b = fnodes_[size_t(a.nb[e % 4])];
+				b.d += o;
+				b.dd += o;
 			}
 		}
 	}
@@ -2662,6 +2878,9 @@ void WaterSim::flow() {
 			if (seen && !changed) {
 				bump(a.c);
 			}
+			if (!changed && a.V != a.V0) {
+				shown_touch(a.c);
+			}
 		}
 		st_.flow_moving_last += moving ? 1 : 0;
 		if (changed) {
@@ -2669,6 +2888,13 @@ void WaterSim::flow() {
 		} else if (moving || a.wait) {
 			wake(a.c);
 			a.c.t->changed[a.c.i] = tick_;  // not dried or levelled while it moves
+		}
+	}
+	// What went through a slot is drawn falling in where it comes out.
+	for (const uint32_t e : fone_) {
+		const FNode &a = fnodes_[e / 4];
+		if (((a.slots >> (e % 4)) & 1u) && a.T[e % 4] > 0) {
+			note_came(a.c, fnodes_[size_t(a.nb[e % 4])].c, a.sill[e % 4] + 1);
 		}
 	}
 	st_.units_absorbed += absorbed;
@@ -3061,6 +3287,12 @@ void WaterSim::for_each_wet_tile(const std::function<void(int32_t tx, int32_t tz
 			fn(t->tx, t->tz, t->version, false);
 		}
 	}
+	for (const uint64_t k : ghost_tiles_) {
+		const Tile *t = tile_c(int32_t(uint32_t(k >> 32)), int32_t(uint32_t(k)));
+		if (t && t->wet == 0 && t->banks == 0) {
+			fn(t->tx, t->tz, t->version, false);
+		}
+	}
 }
 
 void WaterSim::tile_info(int32_t tx, int32_t tz, uint32_t &version, uint32_t &wet) const {
@@ -3073,49 +3305,293 @@ bool WaterSim::pack_tile(int32_t tx, int32_t tz, uint32_t *out, int32_t &bank_ba
 	const Tile *t = tile_c(tx, tz);
 	bank_base = 0;
 	bank_sea = false;
-	if (!t || ((t->wet == 0 || t->spans.empty()) && t->banks == 0)) {
+	if (!t || ((t->wet == 0 || t->spans.empty()) && t->banks == 0 && t->ghosts == 0)) {
 		return false;
 	}
 	pack_epoch_++;
 	const size_t cols = size_t(n_) * size_t(n_);
 	const size_t n = cols * WATER_SPANS;
-	std::fill(out, out + n + cols * 2, 0u);
+	std::fill(out, out + n + cols * 4, 0u);
+	// The voxel top over a drawn surface, and the surface under it as the ease words hold it.
+	const auto over = [](const Shown &w) { return int32_t(std::ceil(std::max(w.prev, w.now) - 1e-3f)); };
+	const auto ease = [](const Shown &w, int32_t top) {
+		const auto q = [top](float y) { return uint32_t(std::clamp(int(std::lround((float(top) - y) * 16.f)), 0, 255)); };
+		return q(w.prev) | (q(w.now) << 8);
+	};
+	struct Top { int32_t top = 0; uint32_t ease = 0; };
+	std::vector<Top> bank_top;
 	const bool banks = t->banks > 0 && !t->bank.empty();
 	if (banks) {
 		bank_base = INT32_MAX;
-		for (const Bank &b : t->bank) {
-			if (b.open) {
-				bank_base = std::min(bank_base, b.top);
-				bank_sea = bank_sea || (b.kind == WATER_SOURCE && b.top == sea_level_);
+		bank_top.resize(cols);
+		for (size_t i = 0; i < cols; ++i) {
+			const Bank &b = t->bank[i];
+			if (!b.open) {
+				continue;
 			}
+			bank_top[i].top = b.top;
+			if (b.kind == WATER_SOURCE && b.top == sea_level_) {
+				bank_sea = true;
+			} else {
+				// As high as the water it comes from is drawn.
+				const int32_t cx = tx * n_ + int32_t(i) % n_ + b.dx, cz = tz * n_ + int32_t(i) / n_ + b.dz;
+				const int32_t ox = floor_div(cx, n_), oz = floor_div(cz, n_);
+				const Tile *o = ox == tx && oz == tz ? t : tile_c(ox, oz);
+				const size_t oi = size_t((cz - oz * n_) * n_ + (cx - ox * n_));
+				for (int k = 0; o && !o->shown.empty() && k < SHOWN; ++k) {
+					const Shown &w = o->shown[oi * SHOWN + size_t(k)];
+					if (w.kind && !w.gone && w.bottom == b.rest && over(w) > b.bottom && over(w) - b.top < 16) {
+						bank_top[i] = { over(w), ease(w, over(w)) };
+					}
+				}
+			}
+			bank_base = std::min(bank_base, bank_top[i].top);
 		}
 	}
 	for (size_t i = 0; i < cols; ++i) {
 		const WaterSpan *s = t->spans.empty() ? nullptr : &t->spans[i * WATER_SPANS];
 		const bool own = s && (s[0].depth > 0 || s[1].depth > 0);
-		if (own) {
-			for (size_t k = 0; k < WATER_SPANS; ++k) {
-				WaterSpan v = s[k];
-				if (v.depth > 0 && !t->low.empty()) {
-					const Low &l = t->low[i * WATER_SPANS + k];
-					if (l.bottom == v.bottom && v.depth + l.drop <= 1023) {  // down to its rough floor
-						v.bottom -= l.drop;
-						v.depth = uint16_t(v.depth + l.drop);
-					}
-				}
-				out[i * WATER_SPANS + k] = water_pack_span(v);
+		uint32_t eased = 0;
+		for (size_t k = 0; own && k < WATER_SPANS; ++k) {
+			WaterSpan v = s[k];
+			if (v.depth == 0) {
+				continue;
 			}
+			if (const Shown *w = v.aux == WATER_AUX_SEA && v.kind == WATER_SOURCE ? nullptr : shown_of(*t, int(i), v.bottom)) {
+				const int32_t top = std::max(over(*w), v.bottom + 1);
+				v.depth = uint16_t(std::min(top - v.bottom, 65535));
+				eased |= ease(*w, top) << (16 * k);
+			}
+			if (!t->low.empty()) {
+				const Low &l = t->low[i * WATER_SPANS + k];
+				if (l.bottom == v.bottom && v.depth + l.drop <= 1023) {  // down to its rough floor
+					v.bottom -= l.drop;
+					v.depth = uint16_t(v.depth + l.drop);
+				}
+			}
+			out[i * WATER_SPANS + k] = water_pack_span(v);
+		}
+		// Water on its way out, where a span's place is free.
+		for (size_t k = 0; t->ghosts > 0 && !t->shown.empty() && k < SHOWN; ++k) {
+			const Shown &w = t->shown[i * SHOWN + k];
+			if (!w.kind || !w.gone) {
+				continue;
+			}
+			for (size_t j = 0; j < WATER_SPANS; ++j) {
+				if (out[i * WATER_SPANS + j] == 0) {
+					WaterSpan v;
+					const int32_t top = std::max(over(w), w.bottom + 1);
+					v.bottom = w.bottom;
+					v.depth = uint16_t(std::min(top - w.bottom, 65535));
+					v.kind = w.kind;
+					if (!t->low.empty() && t->low[i * WATER_SPANS + j].bottom == v.bottom && v.depth < 900) {
+						v.bottom -= t->low[i * WATER_SPANS + j].drop;
+						v.depth = uint16_t(v.depth + t->low[i * WATER_SPANS + j].drop);
+					}
+					out[i * WATER_SPANS + j] = water_pack_span(v);
+					eased |= ease(w, top) << (16 * j);
+					break;
+				}
+			}
+		}
+		out[n + cols * 2 + i] = eased;
+		if (own) {
 			out[n + i] = motion(*t, int(i));
 		}
 		if (banks && t->bank[i].open) {
 			const Bank &b = t->bank[i];
-			out[n + cols + i] = water_pack_bank(bank_cells(b.open), b.top - bank_base, b.top - b.bottom);
+			const Top &bt = bank_top[i];
+			out[n + cols + i] = water_pack_bank(bank_cells(b.open), bt.top - bank_base, bt.top - b.bottom);
+			out[n + cols * 3 + i] = bt.ease;
 			if (!own) {  // it foams and drifts as the water it comes from; nothing falls into it
 				out[n + i] = motion_word(tx * n_ + int(i) % n_ + b.dx, tz * n_ + int(i) / n_ + b.dz) & 0xFFFF0000u;
 			}
 		}
 	}
 	return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The drawn surface (Docs/WaterPlan.md section 25)
+//
+// The simulation moves whole voxels ten times a second, and drawn as it is every tick was a jump: a pond
+// filling twitched up and down a voxel a column at a time, and a film on its way blinked from column to
+// column. What is drawn follows it instead, as brickcity's water does: the surface's real height (the
+// parts of a voxel too), evened with the columns beside it, half the way there each tick, and the shader moves it
+// between the two ticks. New water is there at once at its height; water that went away sinks.
+
+const WaterSim::Shown *WaterSim::shown_of(const Tile &t, int i, int32_t bottom) const {
+	for (int k = 0; !t.shown.empty() && k < SHOWN; ++k) {
+		const Shown &w = t.shown[size_t(i) * SHOWN + size_t(k)];
+		if (w.kind && !w.gone && w.bottom == bottom) {
+			return &w;
+		}
+	}
+	return nullptr;
+}
+
+float WaterSim::shown_top(int32_t cx, int32_t cz, const WaterSpan &s) const {
+	const int32_t tx = floor_div(cx, n_), tz = floor_div(cz, n_);
+	const Tile *t = tile_c(tx, tz);
+	const Shown *w = t ? shown_of(*t, int((cz - tz * n_) * n_ + (cx - tx * n_)), s.bottom) : nullptr;
+	return w ? w->now : float(s.top());
+}
+
+void WaterSim::shown_touch(const Col &c) {
+	Tile &t = *c.t;
+	if (t.shown.empty()) {
+		t.shown.assign(size_t(n_) * size_t(n_) * SHOWN, Shown());
+		t.shown_waits.assign(size_t(n_) * size_t(n_), 0);
+	}
+	if (!t.shown_waits[size_t(c.i)]) {
+		t.shown_waits[size_t(c.i)] = 1;
+		shown_next_.push_back(c);
+	}
+}
+
+void WaterSim::shown_fell(const Col &c, int32_t from, int32_t to) {
+	for (int k = 0; !c.t->shown.empty() && k < SHOWN; ++k) {
+		Shown &w = c.t->shown[size_t(c.i) * SHOWN + size_t(k)];
+		if (w.kind && !w.gone && w.bottom == from) {
+			w.bottom = to;
+			w.now += float(to - from);
+		}
+	}
+}
+
+// Where the surface of span k of a column wants to be drawn.
+float WaterSim::shown_target(const Col &c, int k) const {
+	const Tile &t = *c.t;
+	const WaterSpan &s = t.spans[size_t(c.i) * WATER_SPANS + size_t(k)];
+	const auto height = [](const Tile &o, size_t at) {
+		const WaterSpan &v = o.spans[at];
+		return float(v.top()) + (v.kind == WATER_FINITE && !o.flow.empty() ? float(o.flow[at].frac) / 256.f : 0.f);
+	};
+	const float h = height(t, size_t(c.i) * WATER_SPANS + size_t(k));
+	if (s.kind != WATER_FINITE) {
+		return h;
+	}
+	float sum = 2.f * h, n = 2.f;
+	const int lx = c.i % n_, lz = c.i / n_;
+	for (int d = 0; d < 4; ++d) {
+		int nx = lx + DX[d], nz = lz + DZ[d];
+		const Tile *o = &t;
+		if (nx < 0 || nx >= n_ || nz < 0 || nz >= n_) {
+			o = t.nb[d] ? t.nb[d] : tile_c(t.tx + DX[d], t.tz + DZ[d]);
+			nx -= DX[d] * n_;
+			nz -= DZ[d] * n_;
+		}
+		if (!o || o->spans.empty()) {
+			continue;
+		}
+		for (int j = 0; j < WATER_SPANS; ++j) {
+			const size_t at = size_t(nz * n_ + nx) * WATER_SPANS + size_t(j);
+			if (o->spans[at].depth == 0) {
+				continue;
+			}
+			const float g = height(*o, at);
+			if (std::fabs(g - h) <= 2.f) {  // the same surface, near enough
+				sum += g;
+				n += 1.f;
+				break;
+			}
+		}
+	}
+	return std::max(sum / n, float(s.bottom) + 0.75f);
+}
+
+void WaterSim::update_shown() {
+	// The columns beside one that moved are evened with it: they look again too.
+	const size_t moved = shown_next_.size();
+	for (size_t q = 0; q < moved; ++q) {
+		const Col c = shown_next_[q];
+		if (c.t->changed[size_t(c.i)] != tick_) {
+			continue;
+		}
+		for (int d = 0; d < 4; ++d) {
+			const Col b = nbr(c, d);
+			if (b.t->wet > 0) {
+				shown_touch(b);
+			}
+		}
+	}
+	shown_cur_.swap(shown_next_);
+	shown_next_.clear();
+	for (const Col &c : shown_cur_) {
+		c.t->shown_waits[size_t(c.i)] = 0;
+	}
+	for (const Col &c : shown_cur_) {
+		Tile &t = *c.t;
+		Shown *w = &t.shown[size_t(c.i) * SHOWN];
+		const WaterSpan *s = c.spans();
+		int had = 0, has = 0;
+		bool used[SHOWN] = {};
+		bool live = false;
+		for (int k = 0; k < SHOWN; ++k) {
+			had += w[k].kind && w[k].gone;
+		}
+		for (int k = 0; s && k < WATER_SPANS; ++k) {
+			if (s[k].depth == 0) {
+				continue;
+			}
+			// What it was drawn as: on the same floor, or where it stands now (its floor filled in or dug).
+			int at = -1;
+			for (int j = 0; j < SHOWN && at < 0; ++j) {
+				at = !used[j] && w[j].kind && w[j].bottom == s[k].bottom ? j : -1;
+			}
+			for (int j = 0; j < SHOWN && at < 0; ++j) {
+				at = !used[j] && w[j].kind && w[j].bottom < s[k].top() && float(s[k].bottom) < w[j].now ? j : -1;
+			}
+			const float goal = shown_target(c, k);
+			const bool made = at < 0;
+			for (int j = 0; j < SHOWN && at < 0; ++j) {
+				at = !used[j] && !w[j].kind ? j : -1;
+			}
+			for (int j = 0; j < SHOWN && at < 0; ++j) {
+				at = !used[j] ? j : -1;
+			}
+			used[at] = true;
+			Shown &v = w[at];
+			const float from = made ? goal : v.now;
+			const float gap = goal - from;
+			v.bottom = s[k].bottom;
+			v.kind = s[k].kind;
+			v.gone = 0;
+			// Slower to turn round than to go on: what swings is drawn standing.
+			const float way = made ? 0.f : v.now - v.prev;
+			v.now = std::fabs(gap) < 1.f / 32.f ? goal : from + (gap * way < 0.f ? 0.15f : 0.45f) * gap;
+			v.prev = from;
+			live |= v.prev != v.now;
+		}
+		for (int k = 0; k < SHOWN; ++k) {
+			if (used[k] || !w[k].kind) {
+				continue;
+			}
+			const float left = w[k].now - float(w[k].bottom);
+			if (left <= 0.1f || left > 12.f) {
+				w[k] = Shown();
+				live = true;  // sent without it
+				continue;
+			}
+			w[k].gone = 1;
+			w[k].prev = w[k].now;
+			w[k].now = float(w[k].bottom) + std::max(0.05f, std::min(left * 0.6f, left - 0.2f));
+			has++;
+			live = true;
+		}
+		if ((had > 0) != (has > 0)) {
+			t.ghosts += has > 0 ? 1 : -1;
+			if (t.ghosts > 0) {
+				ghost_tiles_.insert(key(t.tx, t.tz));
+			} else {
+				ghost_tiles_.erase(key(t.tx, t.tz));
+			}
+		}
+		bump(c);
+		if (live) {
+			shown_touch(c);  // until it stands: sent once more with both heights the same
+		}
+	}
 }
 
 bool WaterSim::pack_far(int32_t tx, int32_t tz, uint32_t *out) const {

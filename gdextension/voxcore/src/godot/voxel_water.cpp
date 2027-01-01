@@ -71,6 +71,8 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
 	ClassDB::bind_method(D_METHOD("debug_drawn", "voxel"), &VoxelWater::debug_drawn);
+	ClassDB::bind_method(D_METHOD("debug_shown", "x0", "z0", "x1", "z1"), &VoxelWater::debug_shown);
+	ClassDB::bind_method(D_METHOD("debug_perched", "min_depth"), &VoxelWater::debug_perched);
 	ClassDB::bind_static_method("VoxelWater", D_METHOD("hold_clock", "seconds"), &VoxelWater::hold_clock);
 }
 
@@ -233,6 +235,30 @@ int64_t VoxelWater::debug_motion(Vector2i column) const {
 
 bool VoxelWater::debug_drawn(Vector3i voxel) const {
 	return !busy_.load() && sim_->drawn_at(voxel.x, voxel.y, voxel.z);
+}
+
+PackedFloat32Array VoxelWater::debug_shown(int x0, int z0, int x1, int z1) const {
+	PackedFloat32Array out;
+	const PackedInt32Array a = spans_in(x0, z0, x1, z1);
+	for (int64_t k = 0; k + 5 < a.size(); k += 6) {
+		vox::WaterSpan s;
+		s.bottom = a[k + 2];
+		s.depth = uint16_t(a[k + 3]);
+		out.push_back(sim_->shown_top(a[k], a[k + 1], s));
+	}
+	return out;
+}
+
+PackedInt32Array VoxelWater::debug_perched(int min_depth) {
+	PackedInt32Array out;
+	if (!busy_.load()) {
+		for (const vox::WaterSim::Perch &p : sim_->perched(min_depth)) {
+			for (const int v : { int(p.cx), int(p.cz), int(p.top), p.depth, p.why, p.calm ? 1 : 0 }) {
+				out.push_back(v);
+			}
+		}
+	}
+	return out;
 }
 
 int VoxelWater::get_flow_substeps() const {
@@ -481,6 +507,9 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 			}
 			const int32_t ccx = int32_t(uint32_t(it->first >> 32)), ccz = int32_t(uint32_t(it->first));
 			it->second.n = sim_->column_spans_c(ccx, ccz, it->second.sp);
+			for (int k = 0; k < it->second.n; ++k) {
+				it->second.top[k] = sim_->shown_top(ccx, ccz, it->second.sp[k]);
+			}
 			it->second.motion = it->second.n > 0 ? sim_->motion_word(ccx, ccz) : 0u;
 			++it;
 		}
@@ -504,8 +533,9 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	const int n = sim_->columns_per_tile();
 	const size_t spans = size_t(n) * size_t(n) * vox::WATER_SPANS;
-	const size_t uints = spans + size_t(n) * size_t(n) * 2;  // the spans, the motion words, the bank words
+	const size_t uints = spans + size_t(n) * size_t(n) * 4;  // the spans, the motion, bank and ease words
 	const uint32_t C = uint32_t(sim_->column_vox());
+	const uint32_t stamp = uint32_t(pass_time() * 64.0f) % 3840u;  // gpu_layout.h: a tile's time
 	constexpr int32_t E = int32_t(vox::WATER_TABLE_EDGE), HALF = E / 2;
 	auto entry = [](int32_t tx, int32_t tz) { return uint32_t(tx & (E - 1)) + uint32_t(E) * uint32_t(tz & (E - 1)); };
 	std::vector<vox::WaterUpload> ups;
@@ -603,7 +633,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 		t.tx = w.tx;
 		t.tz = w.tz;
 		t.version = w.version;
-		vox::WaterUpload u = header(e, w.tx, w.tz, 1u | (uint32_t(t.pool) << 8));
+		vox::WaterUpload u = header(e, w.tx, w.tz, 1u | (uint32_t(t.pool) << 8) | (stamp << 20));
 		u.cols.resize(uints);
 		int32_t bank_base = 0;
 		bool bank_sea = false;
@@ -625,7 +655,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 				}
 			}
 		}
-		for (size_t k = spans / vox::WATER_SPANS * 3; k < uints; ++k) {
+		for (size_t k = spans / vox::WATER_SPANS * 3; k < spans / vox::WATER_SPANS * 4; ++k) {
 			if (const uint32_t b = u.cols[k]) {
 				const int32_t top = bank_base + int32_t((b >> 16) & 1023u);
 				const int32_t d = int32_t(b >> 26);
@@ -1067,6 +1097,9 @@ float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi
 	col.used = surf_frame_;
 	if (!busy_.load()) {
 		col.n = sim_->column_spans_c(cx, cz, col.sp);
+		for (int k = 0; k < col.n; ++k) {
+			col.top[k] = sim_->shown_top(cx, cz, col.sp[k]);
+		}
 		col.motion = col.n > 0 ? sim_->motion_word(cx, cz) : 0u;
 	}
 	float best = sea;
@@ -1075,7 +1108,7 @@ float VoxelWater::surface_between(double x_m, double z_m, double lo_m, double hi
 	for (int k = 0; k < col.n; ++k) {
 		if (col.sp[k].bottom <= h && col.sp[k].top() >= f) {
 			const bool sea_span = col.sp[k].kind == vox::WATER_SOURCE && col.sp[k].top() == L;
-			const float top = sea_span ? float(sea_top) : float(col.sp[k].top() * vs);
+			const float top = sea_span ? float(sea_top) : float(double(col.top[k]) * vs);
 			if (std::isnan(best) || top >= best) {
 				from_span = k == col.n - 1;  // the motion word's velocity is the top span's
 				from_sea = sea_span;

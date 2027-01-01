@@ -55,6 +55,8 @@ layout(push_constant, std430) uniform Params {
 	ivec4 sea;           // x: sea level (level-0 voxels), z: ring count, w: flags (as voxel_water.glsl)
 } pc;
 
+#define EASE_S 0.108  // a tick, and the frame it comes late by: the surface moves for this long
+
 #define FLAG_LAMP 1u  // the lamp is lit
 #define FLAG_SKY 2u   // in_sky holds this frame's
 
@@ -68,6 +70,7 @@ struct WaterHit {
 	int side;        // as the march's: +1 in through the low side
 	uint kind;
 	int top;
+	float down;      // its surface is this far under `top` (voxels)
 	ivec2 col;       // the near water's column
 };
 
@@ -96,9 +99,10 @@ void slab(PRay r, int ax, int lo, int hi, inout float enter, inout float leave, 
 }
 
 // The part of the ray between the spheres of radial coordinates lo < hi (the first stretch of it).
-void shell(PRay r, int lo, int hi, inout float enter, inout float leave, inout int axis, inout int side) {
-	vec2 sh = sphere_t(r, hi), sl = sphere_t(r, lo);
-	if (float(pc.cam.y - hi) + pc.cam_frac.y > 0.0) {
+// `down`: voxels the upper one is under `hi`.
+void shell(PRay r, int lo, int hi, float down, inout float enter, inout float leave, inout int axis, inout int side) {
+	vec2 sh = sphere_t(r, hi, down), sl = sphere_t(r, lo);
+	if (float(pc.cam.y - hi) + pc.cam_frac.y + down > 0.0) {
 		if (sh.x <= 0.0 || sh.x >= 1e29) {
 			enter = 1e30;
 			return;
@@ -153,6 +157,22 @@ void leave_box(PRay r, inout ivec3 c, ivec2 lo, ivec2 hi, inout float t, inout i
 	c = nc;
 }
 
+// In through a side at a: no side at all where the surface only goes up by part of a voxel (or one) from the
+// column before, `was` its surfaces and `top` this one (voxels over the camera's): one surface, seen as such.
+void level_step(PRay r, float a, float top, vec3 was, inout WaterHit h) {
+	if (h.axis == 1 || a <= 0.0) {
+		return;
+	}
+	float y = grid_rel(r, a).y;
+	for (int i = 0; i < 3; i++) {
+		if (abs(top - was[i]) < 1.1 && y > was[i] - 0.05) {
+			h.axis = 1;
+			h.side = -1;
+			return;
+		}
+	}
+}
+
 // The simulated water near the camera, a column at a time, a dry tile in one step. t_sea: where the ray went
 // into the sea (1e30: nowhere): what is past that is under it, and other water there (a pocket under a
 // ledge) has no surface of its own to see.
@@ -166,23 +186,25 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 	int axis = 1, side = -1;
 	slab(ray, 0, blo.x, bhi.x, t, t_max, axis, side);
 	slab(ray, 2, blo.z, bhi.z, t, t_max, axis, side);
-	shell(ray, blo.y - 1, bhi.y + 1, t, t_max, axis, side);
+	shell(ray, blo.y - 1, bhi.y + 1, 0.0, t, t_max, axis, side);
 	if (t >= t_max) {
 		return;
 	}
 	int C = pc.cam.w, n = 64 / C;
 	ivec3 c = cell_at_t(0, ray, t, -1);
 	c.xz = clamp(c.xz, blo.xz, max(bhi.xz - 1, blo.xz));
+	vec3 last = vec3(-1e9);  // the surfaces in the column before (voxels over the camera's)
 	for (int i = 0; i < 320 && t <= t_max; i++) {
 		ivec2 col = ivec2(pw_floor_div(c.x, C), pw_floor_div(c.z, C));
 		ivec2 tile = ivec2(pw_floor_div(col.x, n), pw_floor_div(col.y, n));
 		uvec4 hd = tiles[uint(tile.x & 63) + 64u * uint(tile.y & 63)];
 		if (int(hd.x) != tile.x || int(hd.y) != tile.y || (hd.z & 1u) == 0u || int(hd.w & 255u) != C) {
 			leave_box(ray, c, tile * 64, tile * 64 + 64, t, axis, side, t_max);
+			last = vec3(-1e9);
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint slot = (hd.z >> 8u) * uint(n * n * 4);
+		uint slot = ((hd.z >> 8u) & 0xFFFu) * uint(n * n * 6);
 		uint base = slot + uint(l.y * n + l.x) * 2u;
 		uint s0 = cols[base], s1 = cols[base + 1u];
 		uint bank = cols[slot + uint(n * n * 3) + uint(l.y * n + l.x)];
@@ -196,6 +218,13 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 			continue;
 		}
 		float best = 1e30;
+		// How far under their tops the surfaces are drawn now (gpu_layout.h): on their way from a tick ago.
+		float way = clamp(mod(pc.sun_dir.w - float(hd.z >> 20u) / 64.0, 60.0) / EASE_S, 0.0, 1.0);
+		uint ew = cols[slot + uint(n * n * 4) + uint(l.y * n + l.x)], eb = cols[slot + uint(n * n * 5) + uint(l.y * n + l.x)];
+		vec3 down = mix(vec3(ew & 255u, (ew >> 16u) & 255u, eb & 255u), vec3((ew >> 8u) & 255u, ew >> 24u, (eb >> 8u) & 255u), way) / 16.0;
+		vec3 was = last;
+		last = vec3(s0 != 0u ? float(pw_top(s0) - pc.cam.y) - down.x : -1e9, s1 != 0u ? float(pw_top(s1) - pc.cam.y) - down.y : -1e9,
+				bank != 0u ? float(pw_bank_top(bank, hd.zw) - pc.cam.y) - down.z : -1e9);
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = k == 0u ? s0 : s1;
 			if (s == 0u) {
@@ -203,7 +232,7 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 			}
 			float a = t_in, b = t;
 			int ax = ax_in, sd = side_in;
-			shell(ray, pw_bottom(s), pw_top(s), a, b, ax, sd);
+			shell(ray, pw_bottom(s), pw_top(s), down[k], a, b, ax, sd);
 			if ((s >> 30u) == 2u && pw_top(s) == pc.sea.x) {
 				// A sea column is the planet pass's, but for a side it has where the sea ends (core/water motion).
 				uint edge = ax == 1 ? 0u : 1u << uint((ax == 0 ? 0 : 2) + (sd > 0 ? 1 : 0));
@@ -219,6 +248,8 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 				h.side = sd;
 				h.kind = (s >> 30u) & 3u;
 				h.top = pw_top(s);
+				h.down = down[k];
+				level_step(ray, a, last[k], was, h);
 			}
 		}
 		// Sheets falling in over the column's edges (voxel_water.glsl).
@@ -226,6 +257,7 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 		uint land = cols[base + ((mo >> 14u) & 1u)];
 		if ((mo & 15u) != 0u && land != 0u) {
 			int top = pw_top(land), fall = int((mo >> 4u) & 255u);
+			float ldown = down[(mo >> 14u) & 1u];
 			int th = max(C * int(((mo >> 12u) & 3u) + 1u) / 4, 1);
 			for (int e = 0; e < 4; e++) {
 				if ((mo & (1u << uint(e))) == 0u) {
@@ -245,7 +277,7 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 				int ax = ax_in, sd = side_in;
 				slab(ray, 0, lo.x, hi.x, a, b, ax, sd);
 				slab(ray, 2, lo.y, hi.y, a, b, ax, sd);
-				shell(ray, top, top + fall, a, b, ax, sd);
+				shell(ray, top - int(ceil(ldown)), top + fall, 0.0, a, b, ax, sd);
 				if (a < b && a < best) {
 					best = a;
 					h.t_out = b;
@@ -253,6 +285,7 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 					h.side = sd;
 					h.kind = 4u;
 					h.top = top + fall;
+					h.down = 0.0;
 				}
 			}
 		}
@@ -269,7 +302,7 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 				leave_box(ray, c_in, lo, lo + cs, tb, bax, bsd, t_max);
 				if (pw_bank_in(bank, lo - clo, C)) {
 					float b = tb;
-					shell(ray, bot, top, a, b, ax, sd);
+					shell(ray, bot, top, down.z, a, b, ax, sd);
 					if (a < b && sea_bank) {
 						t_sea = min(t_sea, a);
 						break;
@@ -281,6 +314,10 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 						h.side = sd;
 						h.kind = 1u;
 						h.top = top;
+						h.down = down.z;
+						if (ax == ax_in && a == t_in) {
+							level_step(ray, a, last.z, was, h);
+						}
 						break;
 					}
 				}
@@ -312,7 +349,7 @@ void far_walk(uint tbl, uint boxo, uint pool, int FC, int CELLS, int EDGE, PRay 
 	int axis = 1, side = -1;
 	slab(ray, 0, blo.x, bhi.x, t, t_max, axis, side);
 	slab(ray, 2, blo.z, bhi.z, t, t_max, axis, side);
-	shell(ray, blo.y - 1, bhi.y + 1, t, t_max, axis, side);
+	shell(ray, blo.y - 1, bhi.y + 1, 0.0, t, t_max, axis, side);
 	if (t >= t_max) {
 		return;
 	}
@@ -338,7 +375,7 @@ void far_walk(uint tbl, uint boxo, uint pool, int FC, int CELLS, int EDGE, PRay 
 			continue;
 		}
 		float b = t;
-		shell(ray, pw_bottom(s), pw_top(s), a, b, ax, sd);
+		shell(ray, pw_bottom(s), pw_top(s), 0.0, a, b, ax, sd);
 		if (a < b && a < t_lim) {
 			h.hit = true;
 			h.t = a;
@@ -347,6 +384,7 @@ void far_walk(uint tbl, uint boxo, uint pool, int FC, int CELLS, int EDGE, PRay 
 			h.side = sd;
 			h.kind = (s >> 30u) & 3u;
 			h.top = pw_top(s);
+			h.down = 0.0;
 			return;
 		}
 	}
@@ -385,6 +423,7 @@ void main() {
 	h.side = -1;
 	h.kind = 1u;
 	h.top = 0;
+	h.down = 0.0;
 	h.col = ivec2(0);
 	bool near_hit = false;
 	float t_sea = 1e30;
@@ -509,11 +548,11 @@ void main() {
 	// The lamp's light on the ground behind stands for its light on the water before it.
 	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? LAMP_TINT * imageLoad(in_lamp, px).a : vec3(0.0);
 	vec3 behind = t_terrain < 1e29 ? imageLoad(out_color, px).rgb : vec3(0.02, 0.08, 0.1) * day;
-	float over = (float(h.top - pc.cam.y) - pc.cam_frac.y) * PL_VOXEL_M;  // the surface over the camera (m)
+	float over = (float(h.top - pc.cam.y) - pc.cam_frac.y - h.down) * PL_VOXEL_M;  // the surface over the camera (m)
 	float t_water = h.kind == 4u ? min(h.t_out, t_end) : t_end;
 	bool exits_top = false;
 	if (under && h.kind != 4u && dot(rd, up) > 1e-4) {
-		float t_top = sphere_t(ray, h.top).y;
+		float t_top = sphere_t(ray, h.top, h.down).y;
 		if (t_top < t_water) {
 			t_water = max(t_top, 0.0);
 			exits_top = true;
@@ -531,7 +570,7 @@ void main() {
 		behind = mix(deep * 0.8, sky_in, window);
 	} else if (t_terrain < 1e29 && t_terrain <= t_water + 0.05 && h.kind != 4u) {
 		vec3 gp = cam + rd * t_terrain;
-		behind += behind * pw_caustic(gp, pl_radius_at(float(h.top)) - length(gp), time, t_terrain) * sun_up * day;
+		behind += behind * pw_caustic(gp, pl_radius_at(float(h.top) - h.down) - length(gp), time, t_terrain) * sun_up * day;
 	}
 	vec3 refr = behind * absorb + deep * (1.0 - absorb);
 	vec3 color = refr;

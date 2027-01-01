@@ -26,7 +26,7 @@
 //   far: wet tiles the table does not draw, out to 410 m, as 8 x 8 cells of 40 cm (a span each: the
 //         lowest bottom to the highest top of the columns over it), in a 256 x 256 tile table
 //         {key, slot + 1}, with their box; walked like the columns after them (flag bit 3).
-//   cols: n * n * 4 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
+//   cols: n * n * 6 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
 //         each bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none. Then at n * n * 2 + lz * n + lx
 //         the column's motion word: bits 0-3 water falls in over its +x, -x, +z, -z edge, 4-11 the fall's
 //         height over the landing span's top (voxels), 12-13 the sheet's thickness - 1 (quarters of a
@@ -114,11 +114,11 @@ float box_hit(vec3 o, vec3 inv_d, vec3 lo, vec3 hi, out int axis, out float t_ex
 }
 
 // The water box of span `s` in column `col` (absolute column coords), camera-relative level-0 voxels.
-float span_hit(vec3 o, vec3 inv_d, ivec2 col, int C, uint s, out int axis, out float t_exit) {
+float span_hit(vec3 o, vec3 inv_d, ivec2 col, int C, uint s, float down, out int axis, out float t_exit) {
 	int bottom = int(s << 12) >> 12;  // sign-extend bits 0-19
 	int depth = int((s >> 20u) & 0x3FFu);
 	vec3 lo = vec3(float(col.x * C - pc.cam.x), float(bottom - pc.cam.y), float(col.y * C - pc.cam.z));
-	vec3 hi = lo + vec3(float(C), float(depth), float(C));
+	vec3 hi = lo + vec3(float(C), float(depth) - down, float(C));
 	return box_hit(o, inv_d, lo, hi, axis, t_exit);
 }
 
@@ -137,7 +137,7 @@ bool column_at(ivec2 col, int C, out uint base, out uint motion) {
 		return false;
 	}
 	ivec2 l = col - tile * n;
-	uint slot = (h.z >> 8u) * uint(n * n * 4);
+	uint slot = ((h.z >> 8u) & 0xFFFu) * uint(n * n * 6);
 	uint i = uint(l.y * n + l.x);
 	base = slot + i * 2u;
 	motion = cols[slot + uint(n * n * 2) + i];
@@ -485,7 +485,7 @@ bool far_walk(uint tbl, uint boxo, uint pool, int FC, int CELLS, int EDGE, vec3 
 		if (s != 0u) {
 			int ax;
 			float te;
-			float tn = span_hit(o, inv_d, cell, FC, s, ax, te);
+			float tn = span_hit(o, inv_d, cell, FC, s, 0.0, ax, te);
 			if (te > 0.0 && tn < t_lim) {
 				t_hit = max(tn, 0.0);
 				axis = ax;
@@ -584,9 +584,13 @@ void main() {
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint slot = (h.z >> 8u) * uint(n * n * 4);
+		uint slot = ((h.z >> 8u) & 0xFFFu) * uint(n * n * 6);
 		uint base = slot + uint(l.y * n + l.x) * 2u;
 		float best = 1e30;
+		// How far under their tops the surfaces are drawn now (gpu_layout.h; voxel_planet_water.glsl).
+		uint ew = cols[slot + uint(n * n * 4) + uint(l.y * n + l.x)], eb = cols[slot + uint(n * n * 5) + uint(l.y * n + l.x)];
+		vec3 down = mix(vec3(ew & 255u, (ew >> 16u) & 255u, eb & 255u), vec3((ew >> 8u) & 255u, ew >> 24u, (eb >> 8u) & 255u),
+				clamp(mod(pc.sun_dir.w - float(h.z >> 20u) / 64.0, 60.0) / 0.108, 0.0, 1.0)) / 16.0;
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = cols[base + k];
 			if (s == 0u) {
@@ -594,7 +598,7 @@ void main() {
 			}
 			int ax;
 			float te;
-			float tn = span_hit(o, inv_d, col, C, s, ax, te);
+			float tn = span_hit(o, inv_d, col, C, s, k == 0u ? down.x : down.y, ax, te);
 			if (sea_waves_on && (s >> 30u) == 2u && (int(s << 12) >> 12) + int((s >> 20u) & 0x3FFu) == pc.sea.x) {
 				t_sea_in = te > 0.0 ? min(t_sea_in, tn) : t_sea_in;
 				continue;  // a sea column: the sea's waves draw it (section 18)
@@ -617,7 +621,7 @@ void main() {
 			vec3 blo = vec3(ivec3(col.x * C, btop - bdep, col.y * C) - pc.cam.xyz);
 			int bax;
 			float bte;
-			float btn = box_hit(o, inv_d, blo, blo + vec3(float(C), float(bdep), float(C)), bax, bte);
+			float btn = box_hit(o, inv_d, blo, blo + vec3(float(C), float(bdep) - down.z, float(C)), bax, bte);
 			for (int j = 0; j < e * e && bte > 0.0 && btn < best; j++) {
 				if ((bank & (1u << uint(j))) == 0u) {
 					continue;
@@ -625,7 +629,7 @@ void main() {
 				vec3 lo = vec3(ivec3(col.x * C + (j % e) * cs, btop - bdep, col.y * C + (j / e) * cs) - pc.cam.xyz);
 				int ax;
 				float te;
-				float tn = box_hit(o, inv_d, lo, lo + vec3(float(cs), float(bdep), float(cs)), ax, te);
+				float tn = box_hit(o, inv_d, lo, lo + vec3(float(cs), float(bdep) - down.z, float(cs)), ax, te);
 				if (te > 0.0 && sb) {
 					t_sea_in = min(t_sea_in, tn);
 				} else if (te > 0.0 && tn < best) {

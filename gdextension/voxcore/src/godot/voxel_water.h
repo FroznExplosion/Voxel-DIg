@@ -63,6 +63,10 @@ public:
 	int64_t debug_motion(Vector2i column) const;
 	// Is this voxel drawn full of water (its column's, or a bank's)? False while a tick runs.
 	bool debug_drawn(Vector3i voxel) const;
+	// Probes: the surfaces as drawn (core/water.cpp section 25) of spans_in's spans, in its order (voxels).
+	PackedFloat32Array debug_shown(int x0, int z0, int x1, int z1) const;
+	// Probes: water standing at the brink of a fall (core/water.h perched), 6 ints each. Empty while a tick runs.
+	PackedInt32Array debug_perched(int min_depth);
 	// One volume unit (a column one voxel deep) in cubic metres.
 	double get_unit_m3() const;
 
@@ -302,6 +306,7 @@ private:
 	uint64_t ops_woken_ = 0;
 	struct SurfCol {
 		vox::WaterSpan sp[vox::WATER_SPANS];
+		float top[vox::WATER_SPANS] = { 0.f, 0.f };  // as drawn (voxels)
 		uint32_t motion = 0;  // the column's motion word (its surface velocity)
 		int n = 0;
 		uint32_t used = 0;  // surf_frame_ when last asked about (dropped 120 frames later)
