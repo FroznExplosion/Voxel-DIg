@@ -9,8 +9,8 @@ extends "res://tools/probes/probe.gd"
 ## Bricks per level 0..7: the surface brick of random columns (mixed: every branch of value_for,
 ## grass, dry grass, cliff, dirt, strata, snow on mountains), the bricks just above and below it,
 ## a deep uniform one, and columns far out (+-100 km, negative coordinates: floor division and
-## arithmetic shifts). Levels 0-1 (the levels that carve caves, CAVE_LEVELS) add bricks in their cave band
-## (ring 0: 4-40 m down; ring 1: the top 5 m, tunnels only) (4-40 m under the surface): a
+## arithmetic shifts). Levels 0-2 (the levels that carve caves, CAVE_LEVELS) add bricks in their cave band
+## (ring 0: 4-40 m down; rings 1 and 2: near the surface): a
 ## deep brick that comes out mixed has a cave in it (Docs/CavePlan.md), and some must. Sea bricks
 ## (Docs/WaterPlan.md step 4): at levels 0-1, the surface brick and the cave band of columns under the
 ## sea level + SEA_SEAL (sand, caves sealed under the sea).
@@ -25,13 +25,13 @@ extends "res://tools/probes/probe.gd"
 const SEEDS := [7, 1234567]
 const PER_LEVEL := 24
 const CAVE_BRICKS := 192  ## per level that carves caves
-const CAVE_LEVELS := 2    ## CAVE_MAX_LEVEL + 1 (core/terrain_gen.cpp, TG_CAVE_MAX_LEVEL)
+const CAVE_LEVELS := 3    ## cave_max_level + 1 (core/terrain_gen.h, TG_CAVE_MAX_LEVEL)
 const SEA_BRICKS := 48    ## per cave level, before the cave bricks
 const SEA_TOP := 3660     ## terrain_gen.h SEA_LEVEL + SEA_SEAL
 const PLANET_FACES := [0, 2, 5]
 const PLANET_RANDOM_CHARTS := 3
 const PLANET_COLUMNS := 32  ## per chart and level
-const PLANET_CAVE_BRICKS := 160  ## per chart and cave level
+const PLANET_CAVE_BRICKS := 260  ## per chart and cave level
 
 var rd: RenderingDevice
 
@@ -54,7 +54,7 @@ func _run() -> void:
 		var bad_bricks := 0
 		var kinds := {"empty": 0, "uniform": 0, "mixed": 0}
 		var first := ""
-		var cave_bricks := [0, 0]
+		var cave_bricks := [0, 0, 0]
 		for i in bricks.size() / 4:
 			var b := [bricks[4 * i], bricks[4 * i + 1], bricks[4 * i + 2], bricks[4 * i + 3]]
 			var cpu: PackedInt32Array = VoxCore.gen_brick_dense(seed, b[3], b[0], b[1], b[2])

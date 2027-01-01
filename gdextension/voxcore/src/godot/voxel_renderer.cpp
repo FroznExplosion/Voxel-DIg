@@ -1156,7 +1156,7 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		// The planet (Docs/PlanetPlan.md sections 5, 12): the passes compiled for it; the
 		// rings' chart in the push constant.
 		std::memcpy(p.chart, gen_chart_, sizeof(p.chart));
-		const int caves = gen_cave_level_ == 0 ? 0 : 1;
+		const int caves = gen_cave_level_ == 0 ? 0 : 2;
 		auto it = gen_planet_.find(caves);
 		if (it == gen_planet_.end()) {
 			make_gen_planet(caves);

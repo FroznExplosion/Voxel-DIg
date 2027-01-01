@@ -1,6 +1,6 @@
 extends SceneTree
 
-## The planet's caves (Docs/PlanetPlan.md section 16), headless, from the generator (VoxCore.gen_brick_dense):
+## The planet's caves (Docs/CavePlan.md), headless, from the generator (VoxCore.gen_brick_dense):
 ##  1. One shape in every area: caves found on one area's grid are air at the same world points on a
 ##     neighbouring area's (its cells turned and placed otherwise), but for the voxels at their walls. A
 ##     brick wrongly ruled out as cave-free on either grid would show as a missing block.
@@ -76,9 +76,6 @@ func _run() -> void:
 				var col := VoxCore.gen_height(SEED, v.x, v.z, 0, charts[0])
 				if v.y >= col:
 					continue
-				if col < 3660 and v.y < 3600:
-					sea_seen += 1
-					sea_open += 1 if dense[i] == 0 else 0
 				var w := planet.chart_to_world(charts[0], Vector3(v) + Vector3.ONE * 0.5)
 				var g2 := planet.chart_to_grid(charts[1], w)
 				var other := _voxel(charts[1], 1, 0, Vector3i(floori(g2.x), floori(g2.y), floori(g2.z)))
@@ -119,10 +116,28 @@ func _run() -> void:
 		if dense[16 * ((h - 2) & 15)] == 0:
 			entrances += 1
 			print("[planet_cave]    an entrance at direction %s, %.0f m over the sea" % [d, r - 2000.0])
+	# Under the sea and its shore (the cave noises are as likely to carve there), and as deep well inland.
+	var inland_open := 0
+	for k in 60000:
+		if sea_seen > 400000 or Time.get_ticks_msec() > t_end + 20000:
+			break
+		var d := Vector3(rng.randfn(), rng.randfn(), rng.randfn()).normalized()
+		var r := planet.surface_radius(d)
+		if r < 1990.0 or r > 2015.0:
+			continue
+		var chart := planet.chart_centred(d, d.cross(Vector3(0.2, 0.5, 0.8)).normalized())
+		var h := VoxCore.gen_height(SEED, 8, 8, 0, chart)
+		var by := (mini(h, 3600) - rng.randi_range(40, 400)) >> 4
+		var dense: PackedInt32Array = VoxCore.gen_brick_dense(SEED, 0, 0, by, 0, chart)
+		if h < 3630:
+			sea_seen += 4096
+			sea_open += dense.count(0)
+		elif h > 3700:
+			inland_open += dense.count(0)
 	check("caves have one shape in every area", cave_bricks >= 30 and air_same > air * 0.93 and rock_same > rock * 0.93,
 			"%d of %d bricks hold one; %d of %d cave voxels are air on a neighbouring area's grid, %d of %d rock ones rock" % [
 				cave_bricks, bricks, air_same, air, rock_same, rock])
-	check("no cave opens under the sea", sea_open == 0, "%d of %d voxels" % [sea_open, sea_seen])
+	check("no cave opens under the sea", sea_open == 0 and sea_seen > 100000 and inland_open > 0, "%d of %d voxels; %d inland" % [sea_open, sea_seen, inland_open])
 	check("ring 1 shows ring 0's shallow tunnels", shallow > 200 and shallow_same > shallow * 0.93, "%d of %d open in both" % [shallow_same, shallow])
 	check("tunnels break the surface", entrances >= 3, "%d entrances" % entrances)
 	var chart := planet.chart_centred(Vector3(0.3, 1.0, 0.2).normalized(), Vector3.RIGHT)

@@ -3,7 +3,7 @@
 #extension GL_ARB_gpu_shader_int64 : require
 
 // The small passes of GPU terrain generation (Docs/GpuGenPlan.md step 3), one per `pc.mode`:
-//   0 HEIGHTS  one workgroup per (column job, brick column): its 18 x 18 heights, hmin and hmax into
+//   0 HEIGHTS  one workgroup per (column job, brick column): its 18 x 18 heights, hmin and hmax and its caves into
 //              the column-heights cache (skipped when the cache already holds this column: vertical
 //              moves), and its cell of the ring's height pyramid (level 0).
 //   1 FREE     one thread per sector job: push the slot's old pages back, empty the slot.
@@ -18,6 +18,13 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 shared int s_hmin, s_hmax;
 shared int s_lv1[256];
 shared int s_lv2[16];
+
+#if TG_CAVE_MAX_LEVEL > 0
+uint g_base;
+#define CAVE_PUT(i, v) gen_scratch[g_base + GEN_SCRATCH_CAVES + uint(i)] = (v)
+#define CAVE_HEIGHT(x, z) gen_scratch[g_base + uint(((z) + 1) * 18 + (x) + 1)]
+#include "caves_make.glslinc"
+#endif
 
 void heights_pass() {
 	const uint w = gl_WorkGroupID.x;
@@ -48,7 +55,14 @@ void heights_pass() {
 			}
 		}
 	}
+	memoryBarrierBuffer();
 	barrier();
+#if TG_CAVE_MAX_LEVEL > 0
+	if (!cached) {
+		g_base = base;
+		make_caves(pc.seed, level, bx, bz, s_hmin, s_hmax);
+	}
+#endif
 	if (t == 0u) {
 		if (cached) {
 			s_hmax = gen_scratch[base + 325u];

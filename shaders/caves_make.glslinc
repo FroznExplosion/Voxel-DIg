@@ -1,0 +1,69 @@
+// Makes a brick column's caves (TerrainGen::brick_caves) with one workgroup of 256 threads, from its heights. The includer
+// defines CAVE_PUT(i, v), word i of the column's caves (caves_read.glslinc), and CAVE_HEIGHT(x, z), the column's heights.
+
+shared int cm_open[TG_CAVE_TRIES * 25];
+shared int cm_big[TG_CAVE_TRIES * 25];
+shared int cm_most[TG_CAVE_TRIES];
+shared uint cm_at[TG_CAVE_TRIES * 25];
+
+void make_caves(uint seed, int level, int bx, int bz, int hmin, int hmax) {
+	const uint t = gl_LocalInvocationIndex;
+	if (level > TG_CAVE_MAX_LEVEL || hmin < -100000) {
+		if (t == 0u) {
+			CAVE_PUT(0, 0);
+		}
+		return;
+	}
+	const int s = 1 << level;
+	const int top = tg_fdiv(hmax + TG_CAVE_UNDER, TG_CAVE_STOREY);
+	const int bottom = max(tg_fdiv(hmin - tg_cave_depth_max(level) - TG_CAVE_OVER, TG_CAVE_STOREY), top - TG_CAVE_TRIES);
+	const int tries = top - bottom;
+	if (t < uint(TG_CAVE_TRIES)) {
+		cm_most[t] = -1000;
+	}
+	barrier();
+	const int j = int(t) / 25, i = int(t) % 25;
+	const int x = (i % 5) * 4, z = (i / 5) * 4, storey = top - j;
+	ivec3 p = ivec3(0);
+	if (j < tries) {
+		p = tg_cave_map_point((bx * 16 + x) * s, (bz * 16 + z) * s);
+		int big;
+		const int open = tg_cave_opening(seed, p, storey, CAVE_HEIGHT(x, z), big);
+		cm_open[t] = open;
+		cm_big[t] = big;
+		atomicMax(cm_most[j], open);
+	}
+	barrier();
+	if (j < tries && cm_most[j] > TG_CAVE_OPEN_MIN * 3 / 4) {
+		cm_at[t] = tg_cave_finish(seed, p, storey, cm_open[t], cm_big[t]);
+	}
+	barrier();
+	if (t == 0u) {
+		int n = 0;
+		for (int k = 0; k < tries && n < TG_CAVE_LAYERS; ++k) {
+			if (cm_most[k] <= TG_CAVE_OPEN_MIN * 3 / 4) {
+				continue;
+			}
+			const int base = (top - k) * TG_CAVE_STOREY;
+			int lo = 0x7FFFFFFF, hi = -0x7FFFFFFF, most = -1000;
+			for (int q = 0; q < 25; ++q) {
+				const uint v = cm_at[k * 25 + q];
+				const int f = base + tg_cave_floor(v), o = tg_cave_open(v);
+				most = max(most, o);
+				lo = min(lo, f - 2);
+				hi = max(hi, f + o + 2);
+			}
+			if (most > TG_CAVE_OPEN_MIN && hi > hmin - tg_cave_depth_max(level) && lo < hmax) {
+				const int at = 1 + n * TG_CAVE_LAYER_INTS;
+				CAVE_PUT(at, base);
+				CAVE_PUT(at + 1, lo);
+				CAVE_PUT(at + 2, hi);
+				for (int q = 0; q < 25; ++q) {
+					CAVE_PUT(at + 3 + q, int(cm_at[k * 25 + q]));
+				}
+				n++;
+			}
+		}
+		CAVE_PUT(0, n);
+	}
+}

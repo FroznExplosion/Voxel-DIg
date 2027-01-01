@@ -23,6 +23,12 @@ layout(push_constant, std430) uniform Push {
 
 shared int hs[18 * 18];
 shared int s_hmin, s_hmax;
+shared int s_caves[TG_CAVE_INTS];
+#define CAVE_PUT(i, v) s_caves[i] = (v)
+#define CAVE_HEIGHT(x, z) hs[((z) + 1) * 18 + (x) + 1]
+#define CAVE_WORD(i) s_caves[i]
+#include "caves_make.glslinc"
+#include "caves_read.glslinc"
 
 void main() {
 #ifdef TG_PLANET
@@ -51,8 +57,11 @@ void main() {
 		}
 	}
 	barrier();
-	uint u, cf;
-	const uint kind = tg_classify(pc.seed, level, b.x, b.y, b.z, s_hmin, s_hmax, u, cf);
+	make_caves(pc.seed, level, b.x, b.z, s_hmin, s_hmax);
+	barrier();
+	uint u;
+	const uint cf = cr_flag(level, b.y, s_hmin, s_hmax) | tg_ore_flag(pc.seed, level, b.x, b.y, b.z, s_hmin, s_hmax);
+	const uint kind = tg_classify_flags(pc.seed, level, b.x, b.y, b.z, s_hmin, s_hmax, cf, u);
 	for (uint v = t; v < 4096u; v += 256u) {
 		uint value = 0u;
 		if (kind == 1u) {
@@ -63,6 +72,9 @@ void main() {
 			const int slope = max(max(abs(hs[(z + 1) * 18 + (x + 2)] - h), abs(hs[(z + 1) * 18 + x] - h)),
 					max(abs(hs[(z + 2) * 18 + (x + 1)] - h), abs(hs[z * 18 + (x + 1)] - h)));
 			value = tg_fill_voxel(pc.seed, level, b.x, b.y, b.z, x, y, z, h, slope, cf);
+			if ((cf & 1u) != 0u && value != 0u && cr_cave(level, x, z, (b.y * 16 + y) * (1 << level) + ((1 << level) >> 1), h)) {
+				value = 0u;
+			}
 		}
 		dense[bi * 4096u + v] = value;
 	}

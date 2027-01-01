@@ -214,7 +214,7 @@ constexpr uint32_t GPU_ELEM_BYTES[BUF_ALL] = { 16, 4, 32, 8, 4, 4, 4, 32, 4, 16,
 //            {column job index, sy, global slot, 0}. BUF_GEN_SCRATCH (int): the column-heights cache,
 //            per GPU ring, per sector-column slot (sx & 15) + 16 (sz & 15), per brick column (16)
 //            GEN_SCRATCH_COLUMN ints: 18 x 18 heights, hmin, hmax (inner 16 x 16), then the column
-//            it holds as sx + GEN_SCRATCH_TAG, sz + GEN_SCRATCH_TAG (zero: none). Vertical ring
+//            it holds as sx + GEN_SCRATCH_TAG, sz + GEN_SCRATCH_TAG (zero: none), then its caves (gen_common.glslinc). Vertical ring
 //            moves find their columns there and skip the heights (as the CPU's ColumnHeights cache).
 constexpr uint32_t GEN_BRICK_PAGE = 64;
 constexpr uint32_t GEN_LEAF_PAGE = 256;
@@ -223,7 +223,7 @@ constexpr uint32_t GEN_SLOT_LIST = 64;
 constexpr uint32_t GEN_MAX_LEAF_PAGES = 16;
 constexpr uint32_t GEN_MAX_PAYLOAD_PAGES = 44;
 constexpr uint32_t GEN_HEADER = 16;
-constexpr uint32_t GEN_SCRATCH_COLUMN = 328;
+constexpr uint32_t GEN_SCRATCH_COLUMN = 470;
 constexpr int32_t GEN_SCRATCH_TAG = 0x10000000;
 constexpr uint32_t GEN_MAX_SECTORS = 256;
 // Edit ops on the GPU (Docs/EditPlan.md step 2). BUF_GEN_OPS: op i at ivec4 2i, 2i+1:
