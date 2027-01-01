@@ -634,7 +634,8 @@ func _far_edits() -> void:
 			var h1: Dictionary = scene.world.raycast(eye, dir, 2000.0)
 			var d0 := eye.distance_to(h0.position) if not h0.is_empty() else -1.0
 			var d1 := eye.distance_to(h1.position) if not h1.is_empty() else -1.0
-			check("a 20 m fill %.0f m away stands in the view" % arc, built and d1 > 0.0 and absf(d0 - d1 - 20.0) < 3.0,
+			# (The map drawn that far off has a height every 3 m.)
+			check("a 20 m fill %.0f m away stands in the view" % arc, built and d1 > 0.0 and absf(d0 - d1 - 20.0) < 4.0,
 					"the view met the ground %.1f m away, the fill %.1f m" % [d0, d1])
 
 
@@ -2743,6 +2744,41 @@ func _light_maps() -> void:
 		_bounce(on)
 		await _frames(20)
 		print("[planet]    bounce %s: sky pass %.3f ms, lamp pass %.3f" % ["on " if on else "off", await _median_of("sky_gpu_ms", 60), await _median_of("lamp_gpu_ms", 60)])
+	# The flashlight in the hand swung round: its light on the walls, and what they throw back, must not drag behind.
+	placed.clear()
+	scene.items.held.force_visible = true
+	var hand := Inventory.addr(&"offhand", 0)
+	scene.items.inv.set_slot(hand, ItemStack.make(&"flashlight"))
+	var late := []
+	for on: bool in [false, true]:
+		_bounce(on)
+		var look := func(a: float) -> void: cam.look_from(mid + d * 0.5 - north * 1.5, mid + d * 0.3 - north * 1.5 + (east * cos(a) + north * sin(a)) * 4.0)
+		look.call(-1.2)
+		await _frames(120)
+		for k in 20:
+			look.call(-1.2 + 1.6 * (k + 1) / 20.0)
+			await _frames(1)
+		await _frames(3)
+		var pair := []
+		for k in 2:
+			var img := _grab()
+			if k == 0 and on:
+				await _shot_here("maps_swung")
+			img.resize(img.get_width() / 16, img.get_height() / 16, Image.INTERPOLATE_TRILINEAR)
+			pair.append(img)
+			await _frames(200)
+		var ghost := 0
+		for y in pair[0].get_height():
+			for x in pair[0].get_width():
+				ghost += 1 if pair[0].get_pixel(x, y).get_luminance() > pair[1].get_pixel(x, y).get_luminance() + 0.04 else 0
+		late.append([100.0 * ghost / (pair[0].get_width() * pair[0].get_height()), 100.0 * _changed_share(pair[0], pair[1], 0.05)])
+	var held := _grab()
+	await _frames(7)
+	var grain := 100.0 * _changed_share(held, _grab(), 0.04)
+	scene.items.inv.set_slot(hand, null)
+	scene.items.held.force_visible = false
+	check("a flashlight swung round drags no light behind it", late[1][0] < late[0][0] + 2.0 and late[1][1] < late[0][1] + 6.0 and grain < 1.0,
+			"3 frames after, %.2f%% of the view is still brighter than what it settles to (%.2f%% without light thrown back); %.1f%% is not settled yet; held still %.2f%% flickers" % [late[1][0], late[0][0], late[1][1], grain])
 	# A red pane round the torch: what comes through is red, by rays and by maps.
 	placed.clear()
 	scene.edit_sphere(mid, 5.0, 0, 0)

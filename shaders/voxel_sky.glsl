@@ -307,14 +307,19 @@ void trace(ivec2 h) {
 #ifdef BOUNCE
 	imageStore(bounce_now, h, vec4(thrown, 0.0));  // unless a ray adds to it, below
 #endif
-	if (old.b >= SURE_RAYS && ((uint(tile.x + tile.y) ^ pc.frame) & 1u) != 0u) {
+#ifdef BOUNCE
+	const bool every = light.lamps.y > 0u && light.lamps.y < 10u;  // the light is changing: a ray every frame
+#else
+	const bool every = false;
+#endif
+	if (!every && old.b >= SURE_RAYS && ((uint(tile.x + tile.y) ^ pc.frame) & 1u) != 0u) {
 		imageStore(sky_now, h, vec4(old.rgb, id));
 		return;
 	}
 
 	// Blue noise over the screen, each texel's own going on by the R2 sequence, as the soft sun's.
 	// (By its own turns: every other point of the sequence is not even over the dome.)
-	const float k = float((old.b >= SURE_RAYS ? pc.frame >> 1u : pc.frame) & 1023u);
+	const float k = float((!every && old.b >= SURE_RAYS ? pc.frame >> 1u : pc.frame) & 1023u);
 	const float a = 6.28318531 * fract(blue_noise(h + ivec2(29, 37)) + k * 0.5698402910);
 	const float r2 = fract(blue_noise(h) + k * 0.7548776662);
 	const vec3 side = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));

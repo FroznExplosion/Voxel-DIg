@@ -310,6 +310,7 @@ private:
 	uint64_t light_frame_ = 0, lights_changed_ = 0;
 	uint64_t ground_changed_ = 0;  // the frame something was dug or built last
 	bool light_held_ = false;      // one is in the hand
+	uint64_t light_swung_ = 0;     // the frame that one moved last
 	MarchVariant light_map_, glass_light_map_;
 	RID light_maps_buf_, img_lamp_fall_;
 	bool sky_seen_ = false;  // this frame: img_sky_soft_ holds the sky seen

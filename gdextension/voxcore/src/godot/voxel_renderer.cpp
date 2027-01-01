@@ -2313,6 +2313,9 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 			m.asked = light_frame_;
 			const Vector3 at = Vector3(lights[i].at[0], lights[i].at[1], lights[i].at[2]), way(lights[i].way[0], lights[i].way[1], lights[i].way[2]);
 			const bool held = lights[i].core[3] > 0.5f;
+			if (held && ((at + cam.origin).distance_to(m.at) > 0.004 || way.distance_to(m.way) > 0.002)) {
+				light_swung_ = light_frame_;
+			}
 			const bool moved = !held && ((at + cam.origin).distance_to(m.at) > 0.01 || way.distance_to(m.way) > 0.01);
 			m.at = at + cam.origin;
 			m.way = way;
@@ -2485,7 +2488,7 @@ bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_
 			v[12 + k] = rp.ground_color[k];
 		}
 		// A light that moves with the hand, or one put down or put out just now: a short average, or it drags behind.
-		const uint32_t lamps[4] = { lights_seen_, lights_seen_ > 0 && light_held_ ? 14u : light_frame_ - lights_changed_ < 40 ? 6u : 0u, 0u, 0u };
+		const uint32_t lamps[4] = { lights_seen_, lights_seen_ > 0 && light_held_ && light_frame_ - light_swung_ < 12 ? 4u : lights_seen_ > 0 && light_held_ ? 14u : light_frame_ - lights_changed_ < 40 ? 6u : 0u, 0u, 0u };
 		std::memcpy(l.ptrw() + 64, lamps, 16);
 		rd_->buffer_update(bounce_light_buf_, 0, 80, l);
 		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 14, lights_buf_));
