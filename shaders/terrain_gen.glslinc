@@ -154,36 +154,33 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 	return tg_make_value(tg_rock_band(uint(band) % 6u), TG_ROCK);
 }
 
-// ---- Caves (as TerrainGen::cave_at / cave_possible / fill_brick; Docs/CavePlan.md) ----
+// ---- Caves (as TerrainGen::brick_caves / cave_possible / fill_brick; Docs/CavePlan.md) ----
 
-#ifndef TG_CAVE_MAX_LEVEL  // VoxelRenderer compiles a 0 variant when ring 1 has no caves (VoxelRings.ring1_caves)
-#define TG_CAVE_MAX_LEVEL 1
+#ifndef TG_CAVE_MAX_LEVEL  // VoxelRenderer compiles a 0 variant when the rings past ring 0 have no caves (VoxelRings.ring1_caves)
+#define TG_CAVE_MAX_LEVEL 2
 #endif
-#define TG_CAVE_DEPTH_MAX 800
-#define TG_CAVE_DEPTH_SHALLOW 100  // rings 1+: tunnels only, in the top 5 m (as terrain_gen.cpp)
+#define TG_CAVE_STOREY 260
+#define TG_CAVE_FADE 760
+#define TG_CAVE_OPEN_MIN 12
+#define TG_CAVE_UNDER 300
+#define TG_CAVE_OVER 640
+#define TG_CAVE_LAYERS 5
+#define TG_CAVE_TRIES 10
+#define TG_CAVE_LAT 5
+#define TG_CAVE_LAYER_INTS 28   // base, lo, hi, 5 x 5 points
+#define TG_CAVE_INTS (1 + TG_CAVE_LAYERS * TG_CAVE_LAYER_INTS)
 int tg_cave_depth_max(int level) {
-	return level == 0 ? TG_CAVE_DEPTH_MAX : TG_CAVE_DEPTH_SHALLOW;
+	return level < 2 ? 900 : 200;
 }
-#define TG_CHAMBER_DEPTH_MIN 80
-#define TG_TUNNEL_LOG2 9
-#define TG_TUNNEL_WIDTH 1800
-#define TG_CHAMBER_LOG2_A 8
-#define TG_CHAMBER_LOG2_B 6
-#define TG_CHAMBER_THRESHOLD 50000
 #ifdef TG_PLANET
-// The planet (Docs/PlanetPlan.md section 16): the cave noises are sampled at the world's points, in
-// quarter voxels (planet.h planet_cave_point), so their cells are 4x. tg_cave_point: grid point g (level-0
-// cells, continuous). tg_cave_box: the box, in that space, of the grid cube at g0 of side w (its corners'
-// and `margin`), its centre c and how far the box reaches from it.
 #define TG_CAVE_SHIFT 2
+// Grid point g (level-0 cells, continuous) in the world, in quarter voxels (planet.h planet_cave_point): the ore's space.
 ivec3 tg_cave_point(vec3 g);
-void tg_cave_box(vec3 g0, float w, int margin, out ivec3 lo, out ivec3 hi, out ivec3 c, out ivec3 ext);
-// The noise at a voxel's centre as ring 0 has it (TerrainGen::planet_cave_hits): blended between points
-// every 4 voxels.
-int tg_cave_lattice(uint seed, ivec3 p, int cl, uint salt);
 #else
 #define TG_CAVE_SHIFT 0
 #endif
+// Where the caves' noises are sampled for the point (x, z) of the map: on the sea's sphere.
+ivec3 tg_cave_map_point(int x, int z);
 
 uint tg_hash5(uint seed, int x, int y, int z, uint salt) {
 	uint h = seed * 0x9E3779B1u ^ uint(x) * 0x85EBCA77u ^ uint(y) * 0x165667B1u ^ uint(z) * 0xC2B2AE3Du ^ salt * 0x27D4EB2Fu;
@@ -222,45 +219,53 @@ int tg_noise3(uint seed, int x, int y, int z, int cell_log2, uint salt) {
 	return int(tg_lerp16(f[0], f[1], sx));
 }
 
-// The range of a cave noise over a brick (as NoiseBlock::init + range): the centre voxel's value
-// plus the most the noise can change within `ext` voxels, clipped to the corners' range.
-ivec2 tg_noise3_range(uint seed, ivec3 lo, ivec3 hi, ivec3 c, ivec3 ext, int cl, uint salt) {
-	const ivec3 base = lo >> cl;
-	const ivec3 n = min(ivec3(4), (hi >> cl) + ivec3(2) - base);
-	int v[64];
-	int mn = 65535, mx = 0;
-	for (int z = 0; z < n.z; ++z) {
-		for (int y = 0; y < n.y; ++y) {
-			for (int x = 0; x < n.x; ++x) {
-				const int h = int(tg_hash5(seed, base.x + x, base.y + y, base.z + z, salt) & 0xFFFFu);
-				v[x + 4 * (y + 4 * z)] = h;
-				mn = min(mn, h);
-				mx = max(mx, h);
-			}
-		}
+// A point of a storey (cave_opening, cave_finish): p its map point, h the surface there.
+int tg_cave_noise(uint seed, ivec3 p, int storey, int k, int cl) {
+	return tg_noise3(seed, p.x, p.y, p.z, cl + TG_CAVE_SHIFT, 500u + uint(storey & 63) * 16u + uint(k));
+}
+
+uint tg_cave_pack(int f, int open, int roof) {
+	return uint(clamp(f, -1024, 1023) + 1024) | (uint(clamp(open, -512, 1535) + 512) << 11) | (uint(roof) << 22);
+}
+int tg_cave_floor(uint v) { return int(v & 2047u) - 1024; }
+int tg_cave_open(uint v) { return int((v >> 11) & 2047u) - 512; }
+int tg_cave_roof(uint v) { return int(v >> 22); }
+
+const int TG_CAVE_NOISE_LOG2[10] = int[10](11, 9, 7, 10, 8, 9, 7, 6, 5, 8);
+
+// The first half: how high it is open; `big`: the caverns' part of it.
+int tg_cave_opening(uint seed, ivec3 p, int storey, int h, out int big) {
+	int n[5];
+	for (int k = 0; k < 5; ++k) {
+		n[k] = tg_cave_noise(seed, p, storey, k, TG_CAVE_NOISE_LOG2[k]);
 	}
-	int64_t e0 = 0, e1 = 0, e2 = 0;
-	for (int z = 0; z < n.z; ++z) {
-		for (int y = 0; y < n.y; ++y) {
-			for (int x = 0; x < n.x; ++x) {
-				const int w = v[x + 4 * (y + 4 * z)];
-				if (x + 1 < n.x) {
-					e0 = max(e0, int64_t(abs(v[x + 1 + 4 * (y + 4 * z)] - w)));
-				}
-				if (y + 1 < n.y) {
-					e1 = max(e1, int64_t(abs(v[x + 4 * (y + 1 + 4 * z)] - w)));
-				}
-				if (z + 1 < n.z) {
-					e2 = max(e2, int64_t(abs(v[x + 4 * (y + 4 * (z + 1))] - w)));
-				}
-			}
-		}
+	const int wide = 3000 * clamp((n[0] - 21000) / 30, 0, 256) / 256;
+	const int off = abs((5 * n[1] + n[2]) / 6 - 32768);
+	const int g = wide > 0 ? clamp((wide - off) * 256 / wide, -256, 256) : -256;
+	const int c = clamp(((5 * n[3] + n[4]) / 6 - 44000) * 256 / 11000, -256, 256);
+	const int og = (62 * g * (512 - g)) >> 16;
+	big = (320 * c * (512 - c)) >> 16;
+	const int open = og > 0 && big > 0 ? og + big : max(og, big);
+	big = max(big, 0);
+	return open - 3 * max(0, h - storey * TG_CAVE_STOREY - TG_CAVE_FADE);
+}
+
+uint tg_cave_finish(uint seed, ivec3 p, int storey, int open, int big) {
+	int n[5];
+	for (int k = 0; k < 5; ++k) {
+		n[k] = tg_cave_noise(seed, p, storey, k + 5, TG_CAVE_NOISE_LOG2[k + 5]);
 	}
-	const int64_t cell2 = int64_t(2) << cl;
-	const int64_t b = int64_t(32) + (int64_t(3) * e0 * int64_t(ext.x) + cell2 - int64_t(1)) / cell2 + (int64_t(3) * e1 * int64_t(ext.y) + cell2 - int64_t(1)) / cell2 +
-			(int64_t(3) * e2 * int64_t(ext.z) + cell2 - int64_t(1)) / cell2;
-	const int64_t vc = int64_t(tg_noise3(seed, c.x, c.y, c.z, cl, salt));
-	return ivec2(int(max(int64_t(mn), vc - b)), int(min(int64_t(mx), vc + b)));
+	int f = (((n[0] - 32768) * 140) >> 15) + (((n[1] - 32768) * 24) >> 15) - big * 3 / 10;
+	if (open > 0) {
+		open += ((n[2] - 32768) * (min(open, 64) >> 2)) >> 15;
+	}
+	if (open > 80 && n[3] > 46000) {
+		const int q = (n[3] - 46000) >> 6;
+		const int hang = (open * ((q * q) >> 8)) >> 8, stand = (hang * 102) >> 8;
+		f += stand;
+		open -= hang + stand;
+	}
+	return tg_cave_pack(f, open, clamp((n[4] - 21000) / 60, 0, 50));
 }
 
 // ---- Ore (as TerrainGen::ore_possible, add_ore; Docs/PlanetPlan.md section 24): the planet only ----
@@ -339,98 +344,9 @@ uint tg_ore_flag(uint seed, int level, int bx, int by, int bz, int hmin, int hma
 }
 #endif
 
-// Which caves brick (bx, by, bz) at `level` may hold (as cave_blocks): bit 0 tunnels, bit 1
-// chambers (ring 0 only), bit 2 set at rings 1+ (depth limit TG_CAVE_DEPTH_SHALLOW); 0 proves it
-// cave-free.
-uint tg_cave_flags(uint seed, int level, int bx, int by, int bz, int hmin, int hmax) {
-	if (level > TG_CAVE_MAX_LEVEL) {
-		return 0u;
-	}
-	const int s = 1 << level, hs = s >> 1;
-	ivec3 lo = ivec3(bx, by, bz) * (16 * s) + ivec3(hs);
-	ivec3 hi = lo + ivec3(15 * s);
-	const int dmin = hmin - hi.y, dmax = hmax - lo.y;
-	if (dmax < 0 || dmin > tg_cave_depth_max(level)) {
-		return 0u;
-	}
-	ivec3 c = lo + ivec3(7 * s);
-	ivec3 ext = ivec3(8 * s);
-#ifdef TG_PLANET
-	tg_cave_box(vec3(ivec3(bx, by, bz) * (16 * s)), float(16 * s), 4, lo, hi, c, ext);
-#endif
-	uint flags = 0u;
-	ivec2 r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2 + TG_CAVE_SHIFT, 210u);
-	if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
-		r = tg_noise3_range(seed, lo, hi, c, ext, TG_TUNNEL_LOG2 + TG_CAVE_SHIFT, 211u);
-		if (r.x - 32768 < TG_TUNNEL_WIDTH && r.y - 32768 > -TG_TUNNEL_WIDTH) {
-			flags |= 1u;
-		}
-	}
-	if (level == 0 && dmax >= TG_CHAMBER_DEPTH_MIN) {
-		const ivec2 a = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_A + TG_CAVE_SHIFT, 200u);
-		const ivec2 b = tg_noise3_range(seed, lo, hi, c, ext, TG_CHAMBER_LOG2_B + TG_CAVE_SHIFT, 201u);
-		if ((2 * a.y + b.y) / 3 > TG_CHAMBER_THRESHOLD) {
-			flags |= 2u;
-		}
-	}
-	return flags != 0u && level > 0 ? flags | 4u : flags;  // bit 2: the shallow limit (rings 1+)
-}
-
-// A cave noise at voxel centre p (a cell of `cl`); `lattice`: ring 0 on the planet.
-int tg_cave_noise(uint seed, ivec3 p, bool lattice, int cl, uint salt) {
-#ifdef TG_PLANET
-	if (lattice) {
-		return tg_cave_lattice(seed, p, cl, salt);
-	}
-	const ivec3 q = tg_cave_point(vec3(p));
-	return tg_noise3(seed, q.x, q.y, q.z, cl + TG_CAVE_SHIFT, salt);
-#else
-	return tg_noise3(seed, p.x, p.y, p.z, cl, salt);
-#endif
-}
-
-// Is the voxel centre p, `depth` under its column's surface, a cave (given the brick's flags)?
-bool tg_cave_at(uint seed, uint flags, ivec3 p, int depth) {
-	if (tg_sea_sealed(p.y, depth) || (flags & 3u) == 0u || depth < 0 || depth > ((flags & 4u) != 0u ? TG_CAVE_DEPTH_SHALLOW : TG_CAVE_DEPTH_MAX)) {
-		return false;
-	}
-	const bool ring0 = (flags & 4u) == 0u;
-	if ((flags & 1u) != 0u) {
-		const int a = tg_cave_noise(seed, p, ring0, TG_TUNNEL_LOG2, 210u) - 32768;
-		if (a > -TG_TUNNEL_WIDTH && a < TG_TUNNEL_WIDTH) {
-			const int b = tg_cave_noise(seed, p, ring0, TG_TUNNEL_LOG2, 211u) - 32768;
-			if (b > -TG_TUNNEL_WIDTH && b < TG_TUNNEL_WIDTH) {
-				return true;
-			}
-		}
-	}
-	if ((flags & 2u) == 0u || depth < TG_CHAMBER_DEPTH_MIN) {
-		return false;
-	}
-	const int n = (2 * tg_cave_noise(seed, p, ring0, TG_CHAMBER_LOG2_A, 200u) + tg_cave_noise(seed, p, ring0, TG_CHAMBER_LOG2_B, 201u)) / 3;
-	return n > TG_CHAMBER_THRESHOLD;
-}
-
 // Kind of brick (bx, by, bz) at `level` from its inner 16 x 16 heights' range (as classify_brick).
 // 0 empty, 1 uniform (value in `uniform_value`), 2 mixed.
-uint tg_classify(uint seed, int level, int bx, int by, int bz, int hmin, int hmax, out uint uniform_value, out uint cave_flags) {
-	const int s = 1 << level, th = tg_solid_threshold(s);
-	const int y0 = by * 16 * s;
-	uniform_value = 0u;
-	cave_flags = 0u;
-	if (hmax < y0 + th) {
-		return 0u;
-	}
-	const int top = y0 + 16 * s;
-	cave_flags = tg_cave_flags(seed, level, bx, by, bz, hmin, hmax) | tg_ore_flag(seed, level, bx, by, bz, hmin, hmax);
-	if (hmin >= top + th && top <= hmin - TG_DIRT_DEPTH && 2 * hmin - (2 * (top - s) + s) > 4 && cave_flags == 0u) {
-		uniform_value = tg_value_for(seed, level, bx * 16 * s, bz * 16 * s, y0, hmin, 0, false);
-		return 1u;
-	}
-	return 2u;
-}
-
-// tg_classify with the cave flags already known (a conservative superset is fine).
+// `cave_flags`: what it may hold: caves (1), ore (TG_ORE_FLAG). (Too many are fine.)
 uint tg_classify_flags(uint seed, int level, int bx, int by, int bz, int hmin, int hmax, uint cave_flags, out uint uniform_value) {
 	const int s = 1 << level, th = tg_solid_threshold(s);
 	const int y0 = by * 16 * s;
@@ -447,15 +363,12 @@ uint tg_classify_flags(uint seed, int level, int bx, int by, int bz, int hmin, i
 }
 
 // One voxel of a mixed brick (as fill_brick): `h` its column's height, `slope` the largest height
-// difference to its four neighbours, all at `level`; `cave_flags` from tg_classify. Local x, y, z in
-// 0..15. (The passes that test the caves themselves give it the ore's flag alone.)
+// difference to its four neighbours, all at `level`; `cave_flags`: as tg_classify_flags. Local x, y, z in
+// 0..15. (The caves: caves_read.glslinc.)
 uint tg_fill_voxel(uint seed, int level, int bx, int by, int bz, int x, int y, int z, int h, int slope, uint cave_flags) {
 	const int s = 1 << level, th = tg_solid_threshold(s), hs = s >> 1;
 	const int y_lo = (by * 16 + y) * s;
 	if (h < y_lo + th) {
-		return 0u;
-	}
-	if ((cave_flags & 3u) != 0u && tg_cave_at(seed, cave_flags, ivec3((bx * 16 + x) * s + hs, y_lo + hs, (bz * 16 + z) * s + hs), h - (y_lo + hs))) {
 		return 0u;
 	}
 	const bool surface = h < y_lo + s + th;
@@ -486,34 +399,9 @@ ivec3 tg_cave_point(vec3 g) {
 	return ivec3(floor(d * ((36400.0 + g.y) * 4.0) + 0.5));  // PL_R0_M / PL_VOXEL_M
 }
 
-void tg_cave_box(vec3 g0, float w, int margin, out ivec3 lo, out ivec3 hi, out ivec3 c, out ivec3 ext) {
-	c = tg_cave_point(g0 + vec3(0.5 * w));
-	lo = c;
-	hi = c;
-	for (int i = 0; i < 8; ++i) {
-		const ivec3 p = tg_cave_point(g0 + w * vec3(float(i & 1), float((i >> 1) & 1), float(i >> 2)));
-		lo = min(lo, p - ivec3(margin));
-		hi = max(hi, p + ivec3(margin));
-	}
-	ext = max(hi - c, c - lo);
-}
-
-int tg_cave_lattice(uint seed, ivec3 p, int cl, uint salt) {
-	const ivec3 b = (p >> 2) * 4, w = 2 * (p & 3) + 1;
-	int f[2];
-	for (int dx = 0; dx < 2; ++dx) {
-		int e[2];
-		for (int dy = 0; dy < 2; ++dy) {
-			int v[2];
-			for (int dz = 0; dz < 2; ++dz) {
-				const ivec3 q = tg_cave_point(vec3(b + 4 * ivec3(dx, dy, dz)));
-				v[dz] = tg_noise3(seed, q.x, q.y, q.z, cl + TG_CAVE_SHIFT, salt);
-			}
-			e[dy] = v[0] + (((v[1] - v[0]) * w.z) >> 3);
-		}
-		f[dx] = e[0] + (((e[1] - e[0]) * w.y) >> 3);
-	}
-	return f[0] + (((f[1] - f[0]) * w.x) >> 3);
+ivec3 tg_cave_map_point(int x, int z) {
+	const vec3 d = pl_dir_chart(tg_chart_n, tg_chart_u, tg_chart_v, float(x) / PL_FACE_HALF, float(z) / PL_FACE_HALF);
+	return ivec3(floor(d * 160000.0 + 0.5));  // planet.h PLANET_NOISE_RADIUS
 }
 
 const int TG_PLANET_OCT_AMP[6] = int[6](2400, 1100, 320, 90, 14, 2);  // terrain_gen.cpp PLANET_OCTAVES
@@ -562,6 +450,12 @@ uint tg_planet_value_for(uint seed, int level, int x, int z, int h, int slope, b
 	}
 	const uint dirt = tg_planet_blob(seed, p, 2, 114u) == 0u ? tg_rgb565(120u, 86u, 58u) : tg_rgb565(110u, 78u, 52u);
 	return tg_make_value(dirt, TG_DIRT);
+}
+#endif
+
+#ifndef TG_PLANET
+ivec3 tg_cave_map_point(int x, int z) {
+	return ivec3(x, 0, z);
 }
 #endif
 

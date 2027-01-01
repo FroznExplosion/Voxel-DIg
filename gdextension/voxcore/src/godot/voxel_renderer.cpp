@@ -168,12 +168,12 @@ constexpr int DEBUG_VIEW_AMBIENT = 8;  // setting debug_view "Ambient": the ambi
 struct LampPush {
 	int32_t cam[4];
 	float cam_frac[4];
-	float pad[4];
+	uint32_t many[4];
 	float sky_color[4];
 	float ground_color[4];
 	float chart[4];
 	int32_t size[2];
-	uint32_t flags;         // LAMP_*; bits 8-15: how many lights
+	uint32_t flags;         // LAMP_*
 	uint32_t objects;
 };
 static_assert(sizeof(LampPush) == 112, "push constant layout");
@@ -181,6 +181,7 @@ static_assert(sizeof(LampPush) == 112, "push constant layout");
 struct GpuLight {
 	float at[4], colour[4], way[4], core[4];
 };
+constexpr int LIGHT_MAP_EDGE = 64;  // lights.glslinc MAP_EDGE
 constexpr uint32_t LAMP_ADD = 1u, LAMP_ADD_SUN = 2u, LAMP_SHADOWS = 4u, LAMP_FOGGED = 8u;  // FLAG_* there
 // The water passes' flags: img_lamp_, img_sky_soft_ hold this frame's; bits 8-15 sky_floor, 16-23 eye_open.
 constexpr uint32_t WATER_LAMP = 1u, WATER_SKY = 2u;
@@ -392,6 +393,8 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bounce_light"), &VoxelRenderer::get_bounce_light);
 	ClassDB::bind_method(D_METHOD("set_lamp", "mode", "offset", "strength", "reach_m"), &VoxelRenderer::set_lamp);
 	ClassDB::bind_method(D_METHOD("set_lights", "mode", "lights"), &VoxelRenderer::set_lights);
+	ClassDB::bind_method(D_METHOD("set_light_rays", "count"), &VoxelRenderer::set_light_rays);
+	ClassDB::bind_method(D_METHOD("get_light_rays"), &VoxelRenderer::get_light_rays);
 	ClassDB::bind_method(D_METHOD("get_lamp_mode"), &VoxelRenderer::get_lamp_mode);
 	ClassDB::bind_method(D_METHOD("set_ambient_share", "share"), &VoxelRenderer::set_ambient_share);
 	ClassDB::bind_method(D_METHOD("get_ambient_share"), &VoxelRenderer::get_ambient_share);
@@ -431,7 +434,7 @@ void VoxelRenderer::_notification(int p_what) {
 	Array rids;
 	for (const RID &r : { comp_pipeline_, comp_shader_, march_pipeline_, march_shader_, march64_pipeline_, march64_shader_, rings_pipeline_, rings_shader_, img_color_, img_depth_, img_prev_depth_, img_normal_, img_velocity_, img_sun_, img_lamp_, lamp_pipeline_, lamp_shader_, planet_lamp_pipeline_, planet_lamp_shader_, shadow_pipeline_, shadow_shader_, planet_shadow_pipeline_, planet_shadow_shader_, ambient_pipeline_, ambient_shader_, planet_ambient_pipeline_, planet_ambient_shader_, sky_pipeline_, sky_shader_, planet_sky_pipeline_, planet_sky_shader_, img_sky_, img_prev_sky_, img_sky_soft_, planet_bounce_pipeline_, planet_bounce_shader_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_, air_pipeline_, air_shader_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_, air_params_buf_, stats_buf_,
 				 gen_passes_pipeline_, gen_passes_shader_, gen_sectors_pipeline_, gen_sectors_shader_, gen_bricks_pipeline_, gen_bricks_shader_, gen_state_read_buf_, sample_pipeline_, sample_shader_, sample_points_, sample_values_,
-				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_, lights_buf_,
+				 objects_pipeline_, objects_shader_, objects_buf_, pool_buf_, water_pipeline_, water_shader_, water_tiles_buf_, water_cols_buf_, water_far_buf_, lights_buf_, light_maps_buf_, img_lamp_fall_,
 				 gen_sectors0_pipeline_, gen_sectors0_shader_, gen_bricks0_pipeline_, gen_bricks0_shader_, planet_pipeline_, planet_shader_, planet_map_buf_, planet_march_pipeline_, planet_march_shader_, planet_water_pipeline_, planet_water_shader_ }) {
 		rids.push_back(r);
 	}
@@ -443,7 +446,7 @@ void VoxelRenderer::_notification(int p_what) {
 			rids.push_back(r);
 		}
 	}
-	for (const MarchVariant &v : { glass_march_, glass_shadow_, glass_sky_, glass_bounce_, glass_lamp_, glass_objects_, glass_air_, rays_air_ }) {
+	for (const MarchVariant &v : { glass_march_, glass_shadow_, glass_sky_, glass_bounce_, glass_lamp_, glass_objects_, glass_air_, rays_air_, light_map_, glass_light_map_ }) {
 		if (v.pipeline.is_valid()) {
 			rids.push_back(v.pipeline);
 		}
@@ -810,7 +813,7 @@ bool VoxelRenderer::ensure_init() {
 	}
 	if (planet_bounce_shader_.is_valid()) {
 		planet_bounce_pipeline_ = rd_->compute_pipeline_create(planet_bounce_shader_);
-		bounce_light_buf_ = rd_->uniform_buffer_create(64);
+		bounce_light_buf_ = rd_->uniform_buffer_create(80);
 	}
 	if (planet_sky_shader_.is_valid()) {
 		planet_sky_pipeline_ = rd_->compute_pipeline_create(planet_sky_shader_);
@@ -824,6 +827,7 @@ bool VoxelRenderer::ensure_init() {
 	if (pool_buf_.is_valid()) {
 		lamp_shader_ = compile("res://shaders/voxel_lamp.glsl", "VoxelLamp");
 		planet_lamp_shader_ = compile("res://shaders/voxel_lamp.glsl", "VoxelLampPlanet", "#define PLANET\n");
+		make_variant(light_map_, "res://shaders/voxel_lamp.glsl", "VoxelLightMap", "#define PLANET\n#define LIGHT_MAP\n");
 	}
 	if (lamp_shader_.is_valid()) {
 		lamp_pipeline_ = rd_->compute_pipeline_create(lamp_shader_);
@@ -835,6 +839,11 @@ bool VoxelRenderer::ensure_init() {
 	if (water_shader_.is_valid()) {
 		water_pipeline_ = rd_->compute_pipeline_create(water_shader_);
 		lights_buf_ = rd_->storage_buffer_create(uint32_t(sizeof(GpuLight)) * MAX_LIGHTS);
+		light_maps_buf_ = rd_->storage_buffer_create(uint32_t(LIGHT_MAPS * LIGHT_MAP_EDGE * LIGHT_MAP_EDGE * 8));
+		light_slots_.clear();
+		for (int k = LIGHT_MAPS - 1; k >= 0; --k) {
+			light_slots_.push_back(k);
+		}
 		water_tiles_buf_ = rd_->storage_buffer_create(vox::WATER_TABLE_UVEC4 * 16u);
 		water_cols_buf_ = rd_->storage_buffer_create(vox::WATER_POOL_UINTS * 4u);
 		rd_->buffer_clear(water_tiles_buf_, 0, vox::WATER_TABLE_UVEC4 * 16u);
@@ -898,7 +907,7 @@ void VoxelRenderer::free_images() {
 	prev_air_ok_ = false;
 	prev_sky_ok_ = false;
 	prev_depth_ok_ = false;
-	for (RID *r : { &img_sky_, &img_prev_sky_, &img_sky_soft_, &img_bounce_, &img_prev_bounce_, &img_bounce_soft_, &img_air_, &img_prev_air_, &img_way_, &img_prev_way_, &img_glass_, &img_glass_normal_, &img_color_, &img_depth_, &img_prev_depth_, &img_normal_, &img_velocity_, &img_sun_, &img_lamp_ }) {
+	for (RID *r : { &img_sky_, &img_prev_sky_, &img_sky_soft_, &img_bounce_, &img_prev_bounce_, &img_bounce_soft_, &img_air_, &img_prev_air_, &img_way_, &img_prev_way_, &img_glass_, &img_glass_normal_, &img_color_, &img_depth_, &img_prev_depth_, &img_normal_, &img_velocity_, &img_sun_, &img_lamp_, &img_lamp_fall_ }) {
 		if (r->is_valid()) {
 			rd_->free_rid(*r);
 			*r = RID();
@@ -930,6 +939,7 @@ void VoxelRenderer::ensure_images(Vector2i size) {
 	img_velocity_ = make(RenderingDevice::DATA_FORMAT_R16G16_SFLOAT);
 	img_sun_ = make(RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT);
 	img_lamp_ = make(RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT);
+	img_lamp_fall_ = make(RenderingDevice::DATA_FORMAT_R16G16B16A16_SFLOAT);
 	img_sky_ = make(RenderingDevice::DATA_FORMAT_R32G32B32A32_SFLOAT, true);
 	img_prev_sky_ = make(RenderingDevice::DATA_FORMAT_R32G32B32A32_SFLOAT, true);
 	img_sky_soft_ = make(RenderingDevice::DATA_FORMAT_R16G16_SFLOAT, true);
@@ -984,6 +994,7 @@ void VoxelRenderer::sync_world() {
 			std::copy(lo, lo + 3, changed_lo_);
 			std::copy(hi, hi + 3, changed_hi_);
 			changed_frames_ = dug_frames_ = SKY_CHANGE_FRAMES;
+			ground_changed_ = light_frame_;
 		}
 		gen |= 1ull << 63;  // rings and a world never share a generation number
 	} else {
@@ -1156,7 +1167,7 @@ void VoxelRenderer::run_gen_chunk(const vox::GenChunk &c) {
 		// The planet (Docs/PlanetPlan.md sections 5, 12): the passes compiled for it; the
 		// rings' chart in the push constant.
 		std::memcpy(p.chart, gen_chart_, sizeof(p.chart));
-		const int caves = gen_cave_level_ == 0 ? 0 : 1;
+		const int caves = gen_cave_level_ == 0 ? 0 : 2;
 		auto it = gen_planet_.find(caves);
 		if (it == gen_planet_.end()) {
 			make_gen_planet(caves);
@@ -1491,6 +1502,8 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	MarchPush pc{};
 	Lamp lamp;
 	lamp_lit_ = false;
+	lights_seen_ = 0;
+	light_frame_++;
 	sky_seen_ = false;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -1681,6 +1694,13 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 		const uint32_t drawn = run_objects(sd, push, size, chart);
 		if (drawn > 0) {
 			rd_->capture_timestamp("VoxelObjects end");
+		}
+		if (!lamp_lit_ && !light_maps_.empty()) {  // all out
+			for (const auto &m : light_maps_) {
+				light_slots_.push_back(m.second.slot);
+			}
+			light_maps_.clear();
+			lights_changed_ = light_frame_;
 		}
 		if (lamp_lit_) {
 			run_lamp(sd, push, world_uniforms, size, drawn, lamp, false, false, chart);
@@ -1922,6 +1942,7 @@ bool VoxelRenderer::make_glass(bool planet) {
 		make_variant(glass_shadow_, "res://shaders/voxel_shadow.glsl", "VoxelShadowGlass" + world, def);
 		make_variant(glass_sky_, "res://shaders/voxel_sky.glsl", "VoxelSkyGlass" + world, def);
 		if (planet) {
+			make_variant(glass_light_map_, "res://shaders/voxel_lamp.glsl", "VoxelLightMapGlass", def + String("#define LIGHT_MAP\n"));
 			make_variant(glass_bounce_, "res://shaders/voxel_sky.glsl", "VoxelSkyBounceGlass", def + String("#define BOUNCE\n"));
 		}
 		make_variant(glass_lamp_, "res://shaders/voxel_lamp.glsl", "VoxelLampGlass" + world, def);
@@ -2165,8 +2186,11 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, water_tiles_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, water_cols_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 7, water_far_buf_));
-	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_lamp_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_lamp_fall_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 9, img_sky_soft_));
+	if (chart) {
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 10, img_lamp_));
+	}
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const int64_t cl = rd_->compute_list_begin();
 	rd_->compute_list_bind_compute_pipeline(cl, chart ? planet_water_pipeline_ : water_pipeline_);
@@ -2230,6 +2254,7 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 	std::memcpy(lp.cam_frac, rp.cam_frac, sizeof(lp.cam_frac));
 	const Transform3D cam = sd->get_cam_transform();
 	GpuLight lights[MAX_LIGHTS] = {};
+	int64_t own[MAX_LIGHTS] = {};  // each one's number
 	uint32_t count = 0;
 	const auto put = [&](const Vector3 &p, float reach, float half, const float colour[3], const Vector3 &way, float edge, float core) {
 		GpuLight &l = lights[count++];
@@ -2247,11 +2272,81 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 		const float c[3] = { 1.0f * lamp.strength, 0.74f * lamp.strength, 0.44f * lamp.strength };  // LAMP_TINT (lamp.glslinc)
 		put(cam.basis.xform(lamp.offset), lamp.reach, 1.6f, c, Vector3(), -1.0f, 1.0f);
 	}
+	own[0] = -1;
+	for (uint32_t k = 0; k < count; ++k) {
+		lights[k].core[3] = 1.0f;
+	}
+	light_held_ = count > 0;
 	for (int64_t k = 0; k + LIGHT_FLOATS <= lamp.others.size() && count < uint32_t(MAX_LIGHTS); k += LIGHT_FLOATS) {
 		const float *f = lamp.others.ptr() + k;
 		const Vector3 p(f[0], f[1], f[2]), way(f[9], f[10], f[11]);
 		const bool held = f[3] > 0.5f;
 		put(held ? cam.basis.xform(p) : p - cam.origin, f[4], f[5], f + 6, held ? cam.basis.xform(way) : way, f[12], f[13]);
+		GpuLight &l = lights[count - 1];
+		l.core[2] = f[12] > -1.0f ? 1.03f * std::sqrt(std::max(0.0f, 1.0f - f[12] * f[12])) / std::max(f[12], 0.05f) : 0.0f;
+		l.core[3] = held ? 1.0f : 0.0f;
+		own[count - 1] = int64_t(f[14]);
+		light_held_ = light_held_ || held;
+	}
+	lights_seen_ = count;
+	// Which shadow maps are made this frame: those in the hand, then those that have none or have moved, then the oldest, those
+	// near by first once something was dug or built.
+	struct Make {
+		uint32_t light;
+		int slot;
+		uint64_t key;  // the smallest first
+	};
+	std::vector<Make> make;
+	if (!add && chart && lamp.mode == 2) {
+		for (uint32_t i = 0; i < count; ++i) {
+			auto it = light_maps_.find(own[i]);
+			if (it == light_maps_.end()) {
+				if (light_slots_.empty()) {
+					continue;
+				}
+				it = light_maps_.emplace(own[i], LightMap()).first;
+				it->second.slot = light_slots_.back();
+				light_slots_.pop_back();
+				lights_changed_ = light_frame_;
+			}
+			LightMap &m = it->second;
+			m.asked = light_frame_;
+			const Vector3 at = Vector3(lights[i].at[0], lights[i].at[1], lights[i].at[2]), way(lights[i].way[0], lights[i].way[1], lights[i].way[2]);
+			const bool held = lights[i].core[3] > 0.5f;
+			if (held && ((at + cam.origin).distance_to(m.at) > 0.004 || way.distance_to(m.way) > 0.002)) {
+				light_swung_ = light_frame_;
+			}
+			const bool moved = !held && ((at + cam.origin).distance_to(m.at) > 0.01 || way.distance_to(m.way) > 0.01);
+			m.at = at + cam.origin;
+			m.way = way;
+			if (moved && m.made != 0) {
+				lights_changed_ = light_frame_;
+				m.made = 1;  // the next to be made
+			}
+			const bool dug = m.made <= ground_changed_ && at.length() < 60.0;
+			make.push_back({ i, m.slot, held ? 0 : m.made <= 1 ? 1 + m.made : dug ? 3 : 16 + m.made });
+		}
+		for (auto it = light_maps_.begin(); it != light_maps_.end();) {
+			if (it->second.asked != light_frame_) {
+				light_slots_.push_back(it->second.slot);
+				lights_changed_ = light_frame_;
+				it = light_maps_.erase(it);
+			} else {
+				++it;
+			}
+		}
+		std::stable_sort(make.begin(), make.end(), [](const Make &a, const Make &b) { return a.key < b.key; });
+		size_t n = 0, others = 0;
+		// (Of those with nothing known to have changed one a frame: a loose piece may have come between.)
+		for (; n < make.size() && (make[n].key == 0 || others < (make[n].key < 16 ? size_t(MAPS_A_FRAME) : size_t(1))); ++n) {
+			others += make[n].key != 0 ? 1 : 0;
+			light_maps_[own[make[n].light]].made = std::max<uint64_t>(light_frame_, 2);
+		}
+		make.resize(n);
+		for (uint32_t i = 0; i < count; ++i) {
+			const auto it = light_maps_.find(own[i]);
+			lights[i].core[1] = it != light_maps_.end() && it->second.made > 1 ? float(it->second.slot + 1) : 0.0f;
+		}
 	}
 	if (!add) {
 		PackedByteArray bytes;
@@ -2273,7 +2368,10 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 	}
 	lp.size[0] = size.x;
 	lp.size[1] = size.y;
-	lp.flags = (add ? LAMP_ADD : 0u) | (add_sun ? LAMP_ADD_SUN : 0u) | (lamp.mode == 2 ? LAMP_SHADOWS : 0u) | (chart ? 0u : LAMP_FOGGED) | (count << 8);
+	lp.flags = (add ? LAMP_ADD : 0u) | (add_sun ? LAMP_ADD_SUN : 0u) | (lamp.mode == 2 ? LAMP_SHADOWS : 0u) | (chart ? 0u : LAMP_FOGGED);
+	lp.many[0] = count;
+	lp.many[1] = rp.frame;
+	lp.many[2] = uint32_t(int(light_rays_));
 	lp.objects = objects;
 	PackedByteArray push;
 	push.resize(sizeof(LampPush));
@@ -2289,9 +2387,38 @@ void VoxelRenderer::run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_lamp_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 8, lights_buf_));
+	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 10, img_lamp_fall_));
+	if (chart) {
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 9, light_maps_buf_));
+	}
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	const int64_t cl = rd_->compute_list_begin();
+	if (!make.empty()) {
+		const MarchVariant &v = glass_seen_ ? glass_light_map_ : light_map_;
+		TypedArray<Ref<RDUniform>> mu;
+		for (int k = 0; k < u.size(); ++k) {
+			if (k != 9) {  // (all but img_lamp_fall_, which that program does not have)
+				mu.push_back(u[k]);
+			}
+		}
+		const RID mset0 = UniformSetCacheRD::get_cache(v.shader, 0, mu);
+		const RID mset1 = UniformSetCacheRD::get_cache(v.shader, 1, world_uniforms);
+		rd_->compute_list_bind_compute_pipeline(cl, v.pipeline);
+		rd_->compute_list_bind_uniform_set(cl, mset0, 0);
+		rd_->compute_list_bind_uniform_set(cl, mset1, 1);
+		for (const Make &m : make) {
+			LampPush one = lp;
+			one.many[0] = m.light;
+			one.many[1] = uint32_t(m.slot);
+			PackedByteArray p;
+			p.resize(sizeof(LampPush));
+			std::memcpy(p.ptrw(), &one, sizeof(LampPush));
+			rd_->compute_list_set_push_constant(cl, p, uint32_t(p.size()));
+			rd_->compute_list_dispatch(cl, LIGHT_MAP_EDGE / 8, LIGHT_MAP_EDGE / 8, 1);
+		}
+		rd_->compute_list_add_barrier(cl);
+	}
 	rd_->compute_list_bind_compute_pipeline(cl, glass_seen_ ? glass_lamp_.pipeline : chart ? planet_lamp_pipeline_ : lamp_pipeline_);
 	rd_->compute_list_bind_uniform_set(cl, set0, 0);
 	rd_->compute_list_bind_uniform_set(cl, set1, 1);
@@ -2351,7 +2478,7 @@ bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 9, img_prev_depth_));
 	if (bounce) {
 		PackedByteArray l;
-		l.resize(64);
+		l.resize(80);
 		float *v = reinterpret_cast<float *>(l.ptrw());
 		const float len = std::max(1e-6f, std::sqrt(rp.sun_dir[0] * rp.sun_dir[0] + rp.sun_dir[1] * rp.sun_dir[1] + rp.sun_dir[2] * rp.sun_dir[2]));
 		for (int k = 0; k < 4; ++k) {
@@ -2360,7 +2487,12 @@ bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_
 			v[8 + k] = rp.sky_color[k];
 			v[12 + k] = rp.ground_color[k];
 		}
-		rd_->buffer_update(bounce_light_buf_, 0, 64, l);
+		// A light that moves with the hand, or one put down or put out just now: a short average, or it drags behind.
+		const uint32_t lamps[4] = { lights_seen_, lights_seen_ > 0 && light_held_ && light_frame_ - light_swung_ < 12 ? 4u : lights_seen_ > 0 && light_held_ ? 14u : light_frame_ - lights_changed_ < 40 ? 6u : 0u, 0u, 0u };
+		std::memcpy(l.ptrw() + 64, lamps, 16);
+		rd_->buffer_update(bounce_light_buf_, 0, 80, l);
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 14, lights_buf_));
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 15, light_maps_buf_));
 		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 10, img_bounce_));
 		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 11, img_prev_bounce_));
 		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 12, img_bounce_soft_));

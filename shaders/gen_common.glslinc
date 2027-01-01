@@ -24,7 +24,7 @@
 #define GEN_MAX_LEAF_PAGES 16u
 #define GEN_MAX_PAYLOAD_PAGES 44u
 #define GEN_HEADER 16u
-#define GEN_SCRATCH_COLUMN 328u
+#define GEN_SCRATCH_COLUMN 470u
 #define SLOTS_PER_RING 4096u
 #define HEIGHTS_PER_RING 4369u
 
@@ -81,8 +81,9 @@ uint leaf_stack() { return GEN_HEADER + pc.brick_pages; }
 uint payload_stack() { return GEN_HEADER + pc.brick_pages + pc.leaf_pages; }
 // The column-heights cache (BUF_GEN_SCRATCH, gpu_layout.h): per GPU ring, per sector-column slot
 // (sx & 15, sz & 15), per brick column, GEN_SCRATCH_COLUMN ints: 18 x 18 heights, hmin, hmax, then
-// the column it holds (sx, sz + GEN_SCRATCH_TAG; zero = nothing). Vertical moves reuse it.
+// the column it holds (sx, sz + GEN_SCRATCH_TAG; zero = nothing), then its caves from GEN_SCRATCH_CAVES on (caves_read.glslinc). Vertical moves reuse it.
 #define GEN_SCRATCH_TAG 0x10000000
+#define GEN_SCRATCH_CAVES 328u
 uint column_scratch(ivec4 col, uint bc) {
 	const uint ring_i = uint(col.z) - pc.slot_base / SLOTS_PER_RING;
 	return ((ring_i * 256u + uint(col.x & 15) + 16u * uint(col.y & 15)) * 16u + bc) * GEN_SCRATCH_COLUMN;

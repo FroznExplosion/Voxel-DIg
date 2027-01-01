@@ -55,8 +55,7 @@ layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_veloc
 layout(set = 0, binding = 5, std430) restrict readonly buffer Tiles { uvec4 tiles[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Cols { uint cols[]; };
 layout(set = 0, binding = 7, std430) restrict readonly buffer Far { uint far[]; };
-layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_lamp;  // the carried lamp's light (voxel_lamp.glsl)
-#include "lamp.glslinc"
+layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_lamp;  // the lamps' light as it falls there (voxel_lamp.glsl)
 layout(rg16f, set = 0, binding = 9) uniform restrict readonly image2D in_sky;  // open sky (voxel_sky.glsl)
 #include "sky_here.glslinc"
 
@@ -799,7 +798,7 @@ void main() {
 		spray = splash_spray(o, rd, hit ? t_hit : t_terrain, pc.sun_dir.w, vs, t_spray);
 	}
 	// The lamp's light on the ground behind stands for its light on the water before it.
-	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? LAMP_TINT * imageLoad(in_lamp, px).a : vec3(0.0);
+	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? imageLoad(in_lamp, px).rgb : vec3(0.0);
 	// The sky and the sun as they come here: in a cave the water is as dark as the ground behind it.
 	const float least = float((pc.flags >> 8u) & 255u) / 255.0;
 	const float open = (pc.flags & FLAG_SKY) != 0u ? open_here(px) : 1.0;

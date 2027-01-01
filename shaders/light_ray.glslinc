@@ -56,7 +56,14 @@ int ring_of(inout ivec3 cell) {
 }
 
 // A loose piece between the point (`rel`: metres from the camera, on a face with normal n) and the sun.
+// (PIECE_KEEP: g_piece_t, how far off the nearest is, metres.)
+#ifdef PIECE_KEEP
+float g_piece_t;
+#endif
 bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
+#ifdef PIECE_KEEP
+	g_piece_t = 1e30;
+#endif
 	for (uint i = 0u; i < pc.objects; ++i) {
 		const mat3 inv_t = mat3(objects[i].inv[0].xyz, objects[i].inv[1].xyz, objects[i].inv[2].xyz);
 		const vec3 corner = vec3(objects[i].rot[0].w, objects[i].rot[1].w, objects[i].rot[2].w);
@@ -73,10 +80,18 @@ bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
 		int axis, steps;
 		uint value;
 		if (object_walk(g, o, d, out_n * 0.5 + d * start_slack(length(rel)), PIECE_END, t, cell, axis, value, steps)) {
+#ifdef PIECE_KEEP
+			g_piece_t = min(g_piece_t, t * pc.cam_frac.w);
+#else
 			return true;
+#endif
 		}
 	}
+#ifdef PIECE_KEEP
+	return g_piece_t < 1e29;
+#else
 	return false;
+#endif
 }
 
 #ifdef PLANET

@@ -119,7 +119,7 @@ void VoxelRings::create(int rings, int seed, int threads) {
 	sim_changed_.clear();
 	set_ = std::make_unique<vox::RingSet>(rings, uint32_t(seed), threads, gpu_from);
 	// Before the region: it takes a copy of the generator.
-	set_->set_cave_max_level(ring1_caves_ ? 1 : 0);
+	set_->set_cave_max_level(ring1_caves_ ? 2 : 0);
 	if (planet_) {
 		set_->set_planet_chart(chart_q_);
 	}

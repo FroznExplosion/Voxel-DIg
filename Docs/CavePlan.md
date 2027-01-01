@@ -1,4 +1,25 @@
-# Caves: plan
+# Caves
+
+## What they are now (2027-01-01)
+
+Asked for by the user: the old caves "just generate weird", were only narrow, and should lie level with much larger caverns in places. Both worlds.
+
+- **Storeys** lie 13 m apart, level with the sea (`CAVE_STOREY`; `terrain_gen.cpp` and `terrain_gen.glslinc` `tg_cave_*`, change both). Each has, at every point of the map, a floor that rises and sinks
+  gently (about 8 m either way over 25 m) and an opening over it. All of it is noise over the map, none of it 3D: a column of bricks works its storeys out once, at 5 x 5 points, and a voxel only asks whether
+  it is between a floor and a roof.
+- **Galleries** run along the line where one noise is at its middle: about 5 m wide, 3 m high, in rings and forks; another noise says where there are any. **Caverns**, where a third noise is high: up to 16 m over a
+  hollowed floor, 20 to 50 m across, with stone hanging from the roof, standing on the floor, and pillars where the two meet.
+- Storeys meet where a floor sinks or a cavern is high. Where a storey meets a hillside it opens into it; elsewhere 2.5 m of rock stay over it (`roof`), or galleries would be trenches in flat ground.
+- Under 38 m they close up; under the sea and its shore they stay sealed.
+- **Rings 1 and 2** show them too (the GPU, in the heights pass): ring 1 all of them, or a cavern's far side would be a wall 25 m away; ring 2 the top 10 m, the mouths. The `ring1_caves` setting turns both off.
+- **Measured** (`cave_size_probe`, three blocks of 77 x 77 m): 5% of the ground down to 45 m, clear height 2.8 m in the middle and 11 m at the 90th percentile, width 7 and 23 m, 70% of the floor can be walked upright, the
+  largest cave of a block holds 79% of its room, some open to the air in every block. (Before: 2.25 m high, 2.95 m wide, 55%.) Ring 0 takes the workers as long as before.
+- **Checks:** `cave_size_probe` 6, `planet_cave_probe` 4, `gpu_gen_probe` 12 (the flat world to the bit at levels 0-2), `--planet-shots --part=caves` 6, `--part=cavern` 2.
+- **Old planets** get the new caves: what was dug and built stays, the old caves are gone.
+
+The rest of this file is the plan of the caves before.
+
+# The first caves: plan
 
 Written 2026-12-10 for Handoff-Phase2.md priority 4 (PerfAndVisuals D11: 3D noise only in cave and
 overhang bands, in both generators). The design authority stays SystemDesign.md.

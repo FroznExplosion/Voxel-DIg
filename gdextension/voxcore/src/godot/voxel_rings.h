@@ -134,7 +134,7 @@ public:
 	Vector3 grid_to_world_v(Vector3 g) const { return grid_to_world(g.x, g.y, g.z); }
 	void set_ring1_caves(bool on) { ring1_caves_ = on; }
 	bool get_ring1_caves() const { return ring1_caves_; }
-	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 1 : 0); }
+	int get_cave_max_level() const { return set_ ? set_->cave_max_level() : (ring1_caves_ ? 2 : 0); }
 	int get_gpu_from_ring() const { return gpu_from_ring_; }
 	// GPU generation budget in ms of GPU time a frame (0: none, send gpu_sectors_per_frame). The
 	// sectors sent follow the measured frames (the renderer's timestamps, report_gen_cost): scaled by

@@ -14,7 +14,8 @@
 // - SOFT: what the texels around on the same face found, together.
 // BOUNCE (the planet, setting bounce_light): a ray that meets ground looks from there to the sun; what the sun lights
 // throws its colour back. Averaged and smoothed with the open sky, in images of its own, as a share of the ambient light
-// this face would have in the open, so the ambient pass needs no colours.
+// this face would have in the open, so the ambient pass needs no colours. Ground the lamps light throws theirs back too: of
+// the LAMPS_ASKED nearest lights one is picked by chance, by what each gives there, and its shadow map asked (lights.glslinc).
 // Near what was just dug or built the average starts nearly afresh (pc.changed). Where light changes otherwise (a piece
 // falls), a second, quick average runs away from the long one, and the long one starts again.
 
@@ -44,12 +45,17 @@ layout(r32f, set = 0, binding = 9) uniform restrict readonly image2D in_prev_dep
 layout(rgba32f, set = 0, binding = 10) uniform restrict image2D bounce_now;
 layout(rgba32f, set = 0, binding = 11) uniform restrict readonly image2D bounce_before;
 layout(rgba16f, set = 0, binding = 12) uniform restrict writeonly image2D bounce_soft;
-layout(set = 0, binding = 13, std140) uniform Light {  // VoxelRenderer::run_sky
+layout(set = 0, binding = 13, std140) uniform DayLight {  // VoxelRenderer::run_sky
 	vec4 sun_dir;
 	vec4 sun_color;
 	vec4 sky_color;
 	vec4 ground_color;
+	uvec4 lamps;  // how many lights there are (lights.glslinc); the most rays in the light's average, 0: as the sky's
 } light;
+#define LIGHTS_BINDING 14
+#define MAPS_BINDING 15
+#define SHADOW_MAPS
+#include "lights.glslinc"
 #define RAY_KEEP
 #define RING_VALUES
 #endif
@@ -129,8 +135,44 @@ float day_at(vec3 up) {
 	return smoothstep(-0.12, 0.05, dot(up, light.sun_dir.xyz));
 }
 
-// What the ray `way` met sends back of the sun, over the ambient light of the face it left (at `rel`, normal n).
-vec3 thrown_back(vec3 rel, vec3 n, vec3 way) {
+#define LAMPS_ASKED 24u
+#define THROWN_ON 1.5  // what is thrown back is thrown on again and again, in a cave most of all: not followed, but counted
+
+// The lamps' light as it falls at `p`, normal n. `u`: 0 to 1, by chance.
+vec3 lamp_falls(vec3 p, vec3 n, float u) {
+	float all_w = 0.0, one = 0.0;
+	uint which = 0u;
+	const uint count = min(light.lamps.x, LAMPS_ASKED);
+	for (uint i = 0u; i < count; i++) {
+		const Light it = lights[i];
+		if (it.core.y <= 0.0) {
+			continue;  // no map yet
+		}
+		vec3 way;
+		float dist;
+		const float w = light_strength(it, p, way, dist) * max(dot(n, way), 0.0) * light_bright(it);
+		if (w <= 0.0) {
+			continue;
+		}
+		all_w += w;
+		const float share = w / all_w;
+		if (u < share) {
+			which = i;
+			one = w;
+			u /= share;
+		} else {
+			u = (u - share) / (1.0 - share);
+		}
+	}
+	if (all_w <= 0.0005) {
+		return vec3(0.0);
+	}
+	const Light it = lights[which];
+	return it.colour.rgb / light_bright(it) * all_w * THROWN_ON * map_light(it, p, n);
+}
+
+// What the ray `way` met sends back of the sun and the lamps, over the ambient light of the face it left (at `rel`, normal n).
+vec3 thrown_back(vec3 rel, vec3 n, vec3 way, float u) {
 	if (!g_hit.hit) {
 		return vec3(0.0);  // a loose piece: too small to matter
 	}
@@ -138,24 +180,31 @@ vec3 thrown_back(vec3 rel, vec3 n, vec3 way) {
 	const vec3 cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
 	const vec3 p = g_from + way * h.t;
 	const vec3 hn = hit_normal(h, cam + p);
-	const float lit = dot(hn, light.sun_dir.xyz) * day_at(normalize(cam + p));
-	if (lit <= 0.0) {
-		return vec3(0.0);
-	}
 #ifdef GLASS
 	const vec3 through = glass_left();
 #endif
-	const uint code = uint(h.level | (h.axis << 3) | (h.side > 0 ? 32 : 0));
-	if (ground_in_the_way(p, hn, code, light.sun_dir.xyz) || piece_in_the_way(p, hn, light.sun_dir.xyz)) {
+	vec3 falls = light.lamps.x > 0u ? lamp_falls(p, hn, u) : vec3(0.0);
+	const float lit = dot(hn, light.sun_dir.xyz) * day_at(normalize(cam + p));
+	if (lit > 0.0) {
+		const uint code = uint(h.level | (h.axis << 3) | (h.side > 0 ? 32 : 0));
+		if (!ground_in_the_way(p, hn, code, light.sun_dir.xyz) && !piece_in_the_way(p, hn, light.sun_dir.xyz)) {
+#ifdef GLASS
+			falls += glass_left() * light.sun_color.rgb * lit;  // (glass from there to the sun)
+#else
+			falls += light.sun_color.rgb * lit;
+#endif
+		}
+	}
+	if (falls == vec3(0.0)) {
 		return vec3(0.0);
 	}
 	vec3 albedo = srgb_to_linear(value_rgb(ring_value(h.level, h.cell)));
 #ifdef GLASS
-	albedo *= through * glass_left();  // (glass on the way to the ground, and from there to the sun)
+	albedo *= through;  // (glass on the way to the ground)
 #endif
 	const vec3 up = normalize(cam + rel);
 	const vec3 ambient = mix(light.ground_color.rgb, light.sky_color.rgb, dot(n, up) * 0.5 + 0.5) * (0.15 + 0.85 * day_at(up));
-	return albedo * light.sun_color.rgb * lit / max(ambient, vec3(0.01));
+	return albedo * falls / max(ambient, vec3(0.0005));
 }
 #endif
 
@@ -258,14 +307,19 @@ void trace(ivec2 h) {
 #ifdef BOUNCE
 	imageStore(bounce_now, h, vec4(thrown, 0.0));  // unless a ray adds to it, below
 #endif
-	if (old.b >= SURE_RAYS && ((uint(tile.x + tile.y) ^ pc.frame) & 1u) != 0u) {
+#ifdef BOUNCE
+	const bool every = light.lamps.y > 0u && light.lamps.y < 10u;  // the light is changing: a ray every frame
+#else
+	const bool every = false;
+#endif
+	if (!every && old.b >= SURE_RAYS && ((uint(tile.x + tile.y) ^ pc.frame) & 1u) != 0u) {
 		imageStore(sky_now, h, vec4(old.rgb, id));
 		return;
 	}
 
 	// Blue noise over the screen, each texel's own going on by the R2 sequence, as the soft sun's.
 	// (By its own turns: every other point of the sequence is not even over the dome.)
-	const float k = float((old.b >= SURE_RAYS ? pc.frame >> 1u : pc.frame) & 1023u);
+	const float k = float((!every && old.b >= SURE_RAYS ? pc.frame >> 1u : pc.frame) & 1023u);
 	const float a = 6.28318531 * fract(blue_noise(h + ivec2(29, 37)) + k * 0.5698402910);
 	const float r2 = fract(blue_noise(h) + k * 0.7548776662);
 	const vec3 side = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
@@ -283,7 +337,8 @@ void trace(ivec2 h) {
 
 	const float rays = min(old.b + 1.0, float(pc.rays));
 #ifdef BOUNCE
-	imageStore(bounce_now, h, vec4(mix(thrown, open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way), 1.0 / rays), 0.0));
+	const float light_rays = light.lamps.y > 0u ? min(rays, float(light.lamps.y)) : rays;
+	imageStore(bounce_now, h, vec4(mix(thrown, open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way, fract(blue_noise(h + ivec2(11, 53)) + k * 0.6180339887)), 1.0 / light_rays), 0.0));
 #endif
 	imageStore(sky_now, h, vec4(mix(old.r, open, 1.0 / rays), mix(old.g, open, 1.0 / min(rays, QUICK_RAYS)), rays, id));
 }

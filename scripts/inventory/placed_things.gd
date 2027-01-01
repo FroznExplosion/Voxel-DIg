@@ -14,6 +14,7 @@ const GRAVITY := 9.8
 
 var items: PlayerItems
 var things := {}  ## key -> {item, pos (the middle of its foot), yaw, slots, node, half (its box), vel, rest, furnace}
+var lights_changed := false  ## one came, went, or was switched (CarriedLights looks at once)
 var _last_key := 0
 var _look := 0
 var _settle_in := 0.0
@@ -62,6 +63,7 @@ func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], fo
 	_last_key += 1
 	var key := str(_last_key)
 	things[key] = t
+	lights_changed = true
 	_stand(t)
 	NodeShade.put(node, NodeShade.light_at(items.scene, _middle(t)))
 	return key
@@ -129,14 +131,14 @@ static func is_light(t: Dictionary) -> bool:
 	return ItemCatalog.kind(t.item) == "light"
 
 
-## Every light put down and lit: [item, where it shines from, a beam's direction].
+## Every light put down and lit: [item, where it shines from, a beam's direction, its key as a number].
 func lights() -> Array:
 	var out := []
 	for key: String in things:
 		var t: Dictionary = things[key]
 		if is_light(t) and not t.off:
 			var f := _frame(t)
-			out.append([t.item, f * (Vector3(0, t.half.y * 1.8, 0) if t.item == &"torch" else Vector3(0, t.half.y + 0.03, -t.half.z - 0.03)) + t.wall * 0.15, -f.basis.z])
+			out.append([t.item, f * (Vector3(0, t.half.y * 1.8, 0) if t.item == &"torch" else Vector3(0, t.half.y + 0.03, -t.half.z - 0.03)) + t.wall * 0.15, -f.basis.z, int(key)])
 	return out
 
 
@@ -151,6 +153,7 @@ func switch_light(key: String) -> bool:
 
 func _set_off(t: Dictionary, off: bool) -> void:
 	t.off = off
+	lights_changed = true
 	for n: Node in (t.node as Node).find_children("*", "MeshInstance3D", true, false):
 		var m := (n as MeshInstance3D).material_override as StandardMaterial3D
 		if m != null and m.emission_enabled and not m.has_meta(&"colour"):
@@ -198,6 +201,7 @@ func stations_near(p: Vector3) -> Array:
 func remove(key: String) -> void:
 	(things[key].node as Node).queue_free()
 	things.erase(key)
+	lights_changed = true
 	items.scene.saver.changed()
 
 
@@ -223,6 +227,7 @@ func clear() -> void:
 	for key: String in things:
 		(things[key].node as Node).queue_free()
 	things.clear()
+	lights_changed = true
 
 
 func _process(delta: float) -> void:

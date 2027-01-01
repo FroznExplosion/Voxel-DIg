@@ -1,0 +1,52 @@
+// A brick column's caves as they are kept (terrain_gen.glslinc TG_CAVE_INTS: how many storeys, then each one's base, lo, hi
+// and its 5 x 5 points), made by caves_make.glslinc. The includer defines CAVE_WORD(i), word i of the column at hand.
+
+// May brick `by` hold any (TerrainGen::cave_possible)? 1 or 0.
+uint cr_flag(int level, int by, int hmin, int hmax) {
+	if (level > TG_CAVE_MAX_LEVEL) {
+		return 0u;
+	}
+	const int s = 1 << level, y0 = by * 16 * s, y1 = y0 + 16 * s;
+	if (y0 > hmax || y1 < hmin - tg_cave_depth_max(level)) {
+		return 0u;
+	}
+	const int n = CAVE_WORD(0);
+	for (int k = 0; k < n; ++k) {
+		const int at = 1 + k * TG_CAVE_LAYER_INTS;
+		if (CAVE_WORD(at + 1) < y1 && CAVE_WORD(at + 2) > y0) {
+			return 1u;
+		}
+	}
+	return 0u;
+}
+
+int cr_mix(ivec4 v, int fx, int fz) {
+	const int a = v.x + (((v.y - v.x) * fx) >> 3), b = v.z + (((v.w - v.z) * fx) >> 3);
+	return a + (((b - a) * fz) >> 3);
+}
+
+// Is the voxel with its centre at y (level-0), in column (x, z) of the brick, open (as TerrainGen::fill_brick)?
+bool cr_cave(int level, int x, int z, int y, int h) {
+	const int depth = h - y;
+	if (depth < 0 || depth > tg_cave_depth_max(level) || tg_sea_sealed(y, depth)) {
+		return false;
+	}
+	const int n = CAVE_WORD(0);
+	const int i = (x >> 2) + TG_CAVE_LAT * (z >> 2), fx = 2 * (x & 3) + 1, fz = 2 * (z & 3) + 1;
+	for (int k = 0; k < n; ++k) {
+		const int at = 1 + k * TG_CAVE_LAYER_INTS;
+		if (y < CAVE_WORD(at + 1) - 8 || y > CAVE_WORD(at + 2) + 8) {
+			continue;
+		}
+		const uvec4 q = uvec4(CAVE_WORD(at + 3 + i), CAVE_WORD(at + 4 + i), CAVE_WORD(at + 3 + i + TG_CAVE_LAT), CAVE_WORD(at + 4 + i + TG_CAVE_LAT));
+		const int o = cr_mix(ivec4((q >> 11) & 2047u) - 512, fx, fz);
+		if (o <= TG_CAVE_OPEN_MIN) {
+			continue;
+		}
+		const int f = CAVE_WORD(at) + cr_mix(ivec4(q & 2047u) - 1024, fx, fz);
+		if (y >= f && y < f + o && depth >= cr_mix(ivec4(q >> 22), fx, fz)) {
+			return true;
+		}
+	}
+	return false;
+}

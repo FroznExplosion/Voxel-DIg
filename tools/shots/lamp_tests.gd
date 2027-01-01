@@ -336,6 +336,8 @@ func _dark() -> void:
 	var start: Vector3 = _views["ground"][0]
 	var up: Vector3 = Vector3.UP if _flat else start.normalized()
 	var c := start - up * 14.0
+	# In rock all round: a cave there may have a way out to the day.
+	(p.scene.world if _flat else p.scene).edit_sphere(c, 6.0, 1, VoxelRings.make_value(Color(0.6, 0.5, 0.42), 3))
 	_a._dig(c, 2.5)
 	var side := up.cross(Vector3.RIGHT).normalized()
 	p.scene.camera.look_from(c + side * 1.7 + up * 0.3, c - side * 1.2 - up * 1.9)

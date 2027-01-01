@@ -10,7 +10,7 @@ extends Node
 ## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
 ## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|edge|turning|lights|ore|air|glass|items` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|edge|turning|lights|maps|crowd|cavern|ore|air|glass|items` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -132,6 +132,12 @@ func _run() -> void:
 		await _turning()
 	if part == "" or part == "lights":
 		await _lights()
+	if part == "" or part == "maps":
+		await _light_maps()
+	if part == "" or part == "crowd":
+		await _light_crowd()
+	if part == "" or part == "cavern":
+		await _cavern()
 	if part == "" or part == "edge":
 		await _edge()
 	if part == "" or part == "air":
@@ -628,7 +634,8 @@ func _far_edits() -> void:
 			var h1: Dictionary = scene.world.raycast(eye, dir, 2000.0)
 			var d0 := eye.distance_to(h0.position) if not h0.is_empty() else -1.0
 			var d1 := eye.distance_to(h1.position) if not h1.is_empty() else -1.0
-			check("a 20 m fill %.0f m away stands in the view" % arc, built and d1 > 0.0 and absf(d0 - d1 - 20.0) < 3.0,
+			# (The map drawn that far off has a height every 3 m.)
+			check("a 20 m fill %.0f m away stands in the view" % arc, built and d1 > 0.0 and absf(d0 - d1 - 20.0) < 4.0,
 					"the view met the ground %.1f m away, the fill %.1f m" % [d0, d1])
 
 
@@ -2646,6 +2653,291 @@ func _lights() -> void:
 	await _frames(30)
 	await _shot_here("lights_many")
 	var many: float = await _median_of("lamp_gpu_ms", 40)
-	check("23 of them close together, all in view, cost under 4.5 ms", many < 4.5, "lamp pass %.3f ms with 3, %.3f with 23" % [few, many])
+	check("23 of them close together, all in view, cost little more than 3", many < few * 1.8 + 0.1, "lamp pass %.3f ms with 3, %.3f with 23" % [few, many])
 	it.placed.clear()
 	it.held.force_visible = false
+
+
+## Somewhere on the night side: [direction, ground's radius, a way along the ground].
+func _night_place(over := 15.0) -> Array:
+	var sun := scene.SUN_DIR.normalized()
+	for k in 8000:
+		var q := Vector3(sin(k * 1.7), cos(k * 2.3), sin(k * 0.9 + 1.0)).normalized()
+		if q.dot(sun) < -0.3 and scene.planet.surface_radius(q) > scene.planet.get_radius() + over:
+			return [q, scene.planet.surface_radius(q), q.cross(Vector3.UP if absf(q.y) < 0.9 else Vector3.RIGHT).normalized()]
+	return []
+
+
+func _bounce(on: bool) -> void:
+	for r in scene.renderers:
+		r.set_bounce_light(on)
+
+
+## Shadow maps (Docs/Lamp.md) in a room dug out of the rock: the picture by maps alone against the one by rays (by
+## blocks of 16 pixels: a map does not know the shade each 5 cm step throws on the next); light thrown
+## back round a corner; a pane's colour; water's.
+func _light_maps() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var n := _night_place(30.0)
+	var d: Vector3 = n[0]
+	var east: Vector3 = n[2]
+	var north := d.cross(east)
+	var mid := d * (float(n[1]) - 14.0)
+	var placed := scene.items.placed
+	cam.look_from(mid, mid + east)
+	await _wait_settled()
+	var rock := VoxelRings.make_value(Color(0.55, 0.52, 0.5), 3)
+	scene.edit_sphere(mid, 9.0, 1, rock)
+	scene.edit_sphere(mid, 5.0, 0, 0)
+	scene.edit_sphere(mid + east * 1.5 - d * 2.0, 0.9, 1, rock)  # something to throw a shadow
+	scene.edit_sphere(mid + east * 1.5 - d * 3.2, 1.1, 1, rock)
+	await _wait_settled()
+	cam.look_from(mid - east * 3.5 + d * 0.8, mid + east * 3.0 - d * 1.2)
+	var floor_at := func(q: Vector3) -> Vector3: return scene.world.raycast(q, -q.normalized(), 12.0).position
+	placed.place(&"torch", floor_at.call(mid - north * 2.5), east, [], true)
+	placed.place(&"torch", floor_at.call(mid + north * 2.5 + east), east, [], true)
+	var rays := func(k: int) -> void:
+		for r in scene.renderers:
+			r.set_light_rays(k)
+	_bounce(false)
+	var pics := []
+	for k: int in [3, 0]:
+		rays.call(k)
+		await _frames(120)
+		var img := _grab()
+		img.resize(img.get_width() / 16, img.get_height() / 16, Image.INTERPOLATE_TRILINEAR)
+		pics.append(img)
+		await _shot_here("maps_" + ("rays" if k == 3 else "maps"))
+	rays.call(3)
+	var off := _changed_share(pics[0], pics[1], 0.2)
+	check("shadow maps give the shadows the rays give", off < 0.08, "%.1f%% of it differs by over a fifth" % (100.0 * off))
+	var open_room := []
+	for on: bool in [false, true]:
+		_bounce(on)
+		await _frames(200)
+		var img := _grab()
+		open_room.append(_mean_tone(img, Rect2i(Vector2i.ZERO, img.get_size())).get_luminance())
+	await _shot_here("maps_room_bounce")
+	# Behind a wall from the light: only what is thrown back comes there.
+	placed.clear()
+	for k in 5:
+		for j in 4:
+			scene.edit_sphere(mid + east * 0.5 + north * (k * 0.9 - 3.6) + d * (j * 1.0 - 3.4), 0.7, 1, rock)
+	await _wait_settled()
+	placed.place(&"torch", floor_at.call(mid - north * 2.0 - east * 2.0), east, [], true)
+	cam.look_from(mid - north * 1.0 + east * 2.0 + d * 0.5, mid - north * 2.5 + east * 4.0)
+	var lit := []
+	for on: bool in [false, true]:
+		_bounce(on)
+		await _frames(200)
+		var img := _grab()
+		lit.append(_mean_tone(img, Rect2i(Vector2i.ZERO, img.get_size())).get_luminance())
+		await _shot_here("maps_bounce_" + ("on" if on else "off"))
+	# Steady: two pictures a little apart.
+	var a := _grab()
+	await _frames(30)
+	var noise := _changed_share(a, _grab(), 0.04)
+	check("a torch's light is thrown back round a corner, and keeps still", lit[1] > lit[0] * 2.0 and open_room[1] > open_room[0] * 1.15 and noise < 0.01, "behind a wall %.4f without, %.4f with; the room %.3f, %.3f; %.2f%% of it flickers" % [lit[0], lit[1], open_room[0], open_room[1], 100.0 * noise])
+	# A moving view at the corner: what the room costs with and without.
+	for on: bool in [false, true]:
+		_bounce(on)
+		await _frames(20)
+		print("[planet]    bounce %s: sky pass %.3f ms, lamp pass %.3f" % ["on " if on else "off", await _median_of("sky_gpu_ms", 60), await _median_of("lamp_gpu_ms", 60)])
+	# The flashlight in the hand swung round: its light on the walls, and what they throw back, must not drag behind.
+	placed.clear()
+	scene.items.held.force_visible = true
+	var hand := Inventory.addr(&"offhand", 0)
+	scene.items.inv.set_slot(hand, ItemStack.make(&"flashlight"))
+	var late := []
+	for on: bool in [false, true]:
+		_bounce(on)
+		var look := func(a: float) -> void: cam.look_from(mid + d * 0.5 - north * 1.5, mid + d * 0.3 - north * 1.5 + (east * cos(a) + north * sin(a)) * 4.0)
+		look.call(-1.2)
+		await _frames(120)
+		for k in 20:
+			look.call(-1.2 + 1.6 * (k + 1) / 20.0)
+			await _frames(1)
+		await _frames(3)
+		var pair := []
+		for k in 2:
+			var img := _grab()
+			if k == 0 and on:
+				await _shot_here("maps_swung")
+			img.resize(img.get_width() / 16, img.get_height() / 16, Image.INTERPOLATE_TRILINEAR)
+			pair.append(img)
+			await _frames(200)
+		var ghost := 0
+		for y in pair[0].get_height():
+			for x in pair[0].get_width():
+				ghost += 1 if pair[0].get_pixel(x, y).get_luminance() > pair[1].get_pixel(x, y).get_luminance() + 0.04 else 0
+		late.append([100.0 * ghost / (pair[0].get_width() * pair[0].get_height()), 100.0 * _changed_share(pair[0], pair[1], 0.05)])
+	var held := _grab()
+	await _frames(7)
+	var grain := 100.0 * _changed_share(held, _grab(), 0.04)
+	scene.items.inv.set_slot(hand, null)
+	scene.items.held.force_visible = false
+	check("a flashlight swung round drags no light behind it", late[1][0] < late[0][0] + 2.0 and late[1][1] < late[0][1] + 6.0 and grain < 1.0,
+			"3 frames after, %.2f%% of the view is still brighter than what it settles to (%.2f%% without light thrown back); %.1f%% is not settled yet; held still %.2f%% flickers" % [late[1][0], late[0][0], late[1][1], grain])
+	# A red pane round the torch: what comes through is red, by rays and by maps.
+	placed.clear()
+	scene.edit_sphere(mid, 5.0, 0, 0)
+	await _wait_settled()
+	var foot: Vector3 = floor_at.call(mid)
+	placed.place(&"torch", foot, east, [], true)
+	scene.edit_sphere(foot + d * 0.4 + east * 1.3, 0.75, 1, ItemCatalog.value_of(&"red_glass"))
+	await _wait_settled()
+	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 30000)
+	cam.look_from(mid + d * 2.0 + north * 2.5, mid + east * 4.5 - d * 1.0)
+	var behind: Dictionary = scene.world.raycast(foot + d * 0.5 + east * 2.3, (east + d * 0.02).normalized(), 8.0)
+	var beside: Dictionary = scene.world.raycast(foot + d * 0.5, (east * 0.5 - north).normalized(), 8.0)
+	_bounce(false)
+	var reds := []
+	for k: int in [3, 0]:
+		rays.call(k)
+		await _frames(120)
+		var c := _tone_at(_grab(), behind.position, 8)
+		reds.append(c.r / maxf(c.g, 0.001))
+		await _shot_here("maps_glass_" + ("rays" if k == 3 else "maps"))
+	rays.call(3)
+	check("a torch behind red glass shines red", reds[0] > 4.0 and reds[1] > 4.0 and not beside.is_empty(), "red to green on the wall behind it: %.1f by rays, %.1f by maps" % reds)
+	# Under water: the same floor, dry and under 2 m of water, lit from over it.
+	placed.clear()
+	scene.edit_sphere(foot + d * 0.4 + east * 1.3, 1.2, 0, 0)
+	await _wait_settled()
+	placed.place(&"torch", mid + east * 4.6 + d * 0.2, -east, [], true, -east)
+	cam.look_from(mid + d * 1.8, mid - d * 5.0 + east * 1.2)
+	await _frames(120)
+	var deep: Vector3 = floor_at.call(mid + east * 0.8)
+	var dry := _tone_at(_grab(), deep, 10)
+	print("[planet]    %d units of water" % int(scene.water.pour_ball(Vector3i(scene.world.world_to_grid(mid - d * 1.0)), 3.0)))
+	await get_tree().create_timer(5.0).timeout
+	var wet := _tone_at(_grab(), deep, 10)
+	await _shot_here("maps_water")
+	check("light that comes through water is bluer", wet.b / maxf(wet.r, 0.001) > 1.5 * dry.b / maxf(dry.r, 0.001), "blue to red %.2f dry, %.2f under water" % [dry.b / maxf(dry.r, 0.001), wet.b / maxf(wet.r, 0.001)])
+	_bounce(true)
+	placed.clear()
+
+
+## A crowd of torches: 240 of them, all on the ground in view; then seen from far off.
+func _light_crowd() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var n := _night_place()
+	var d: Vector3 = n[0]
+	var east: Vector3 = n[2]
+	var north := d.cross(east)
+	var eye := d * (float(n[1]) + 3.0)
+	cam.look_from(eye, d * float(n[1]) + east * 8.0)
+	await _wait_settled()
+	_bounce(true)
+	await _frames(30)
+	var ms := []
+	var steady := []
+	var placed := scene.items.placed
+	for many: int in [3, 24, 240]:
+		placed.clear()
+		for k in many:
+			var wide := 1.4 if many == 240 else 1.8
+			var across := 16 if many == 240 else 6
+			var q := d * (float(n[1]) + 2.0) + east * (2.0 + (k / across) * wide) + north * ((k % across) - across * 0.5 + 0.5) * wide
+			var hit: Dictionary = scene.world.raycast(q + d * 4.0, -d, 20.0)
+			if not hit.is_empty():
+				placed.place(&"torch", hit.position, east, [], true)
+		await _frames(150)
+		ms.append([await _median_of("lamp_gpu_ms", 60), await _median_of("sky_gpu_ms", 60)])
+		await _shot_here("crowd_%d" % many)
+		var a := _grab()
+		await _frames(7)
+		steady.append(100.0 * _changed_share(a, _grab(), 0.04))
+	check("240 torches close together cost little more than 3", ms[2][0] < ms[0][0] * 1.7 + 0.1, "lamp pass %.2f ms with 3, %.2f with 24, %.2f with 240; sky pass %.2f, %.2f, %.2f" % [ms[0][0], ms[1][0], ms[2][0], ms[0][1], ms[1][1], ms[2][1]])
+	check("they keep still", steady[2] < 1.0, "%.2f%%, %.2f%%, %.2f%% of the picture flickers" % steady)
+	# From far off: a camp of them is a few points of light.
+	for away: float in [150.0, 600.0]:
+		var at := (d * 2000.0 - north * away).normalized()
+		var from := at * (maxf(scene.planet.surface_radius(at), float(n[1])) + away * 0.45 + 20.0)
+		cam.look_from(from, d * float(n[1]) + east * 8.0)
+		await _wait_settled()
+		await _frames(60)
+		var with := _tone_at(_grab(), d * float(n[1]) + east * 8.0, 12)
+		await _shot_here("crowd_from_%d" % int(away))
+		var all: Array = placed.to_save()
+		for key: String in placed.things.keys():
+			placed.switch_light(key)
+		await _frames(60)
+		var without := _tone_at(_grab(), d * float(n[1]) + east * 8.0, 12)
+		for key: String in placed.things.keys():
+			placed.switch_light(key)
+		check("they are seen from %d m" % int(away), with.get_luminance() > without.get_luminance() + 0.03 and not all.is_empty(), "%.3f with, %.3f out" % [with.get_luminance(), without.get_luminance()])
+	placed.clear()
+
+
+## A cavern of the generator's (Docs/CavePlan.md) by torchlight; its far side is there.
+func _cavern() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 21
+	var best := Vector3.ZERO
+	var size := 0.0
+	var t_end := Time.get_ticks_msec() + 15000
+	var n := _night_place(40.0)
+	var d: Vector3 = n[0]
+	cam.look_from(d * (float(n[1]) + 2.0), d * float(n[1]) + Vector3(n[2]) * 8.0)
+	await _wait_settled()
+	while Time.get_ticks_msec() < t_end and size < 30.0:
+		var q := (d + Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * 0.06).normalized()
+		var p := q * (scene.planet.surface_radius(q) - rng.randf_range(8.0, 34.0))
+		if not _open(p):
+			continue
+		var t := q.cross(Vector3.UP if absf(q.y) < 0.9 else Vector3.RIGHT).normalized()
+		var wide := 0.0
+		for k in 4:
+			var w := 0.0
+			for sgn: float in [1.0, -1.0]:
+				var far := 0.0
+				while far < 40.0 and _open(p + t.rotated(q, k * PI / 4.0) * sgn * (far + 0.5)):
+					far += 0.5
+				w += far
+			wide = w if k == 0 else minf(wide, w)
+		var high := 0.0
+		while high < 20.0 and _open(p + q * (high + 0.5)):
+			high += 0.5
+		if minf(wide, high * 3.0) > size:
+			size = minf(wide, high * 3.0)
+			best = p
+	if best == Vector3.ZERO:
+		check("a cavern is found", false, "")
+		return
+	var up := best.normalized()
+	cam.look_from(best, best + up.cross(Vector3.RIGHT))
+	await _wait_settled()
+	var foot: Vector3 = scene.world.raycast(best, -up, 30.0).position
+	var look := up.cross(Vector3.RIGHT).normalized()
+	var longest := 0.0
+	for k in 24:
+		var w := look.rotated(up, k * TAU / 24.0)
+		var h: Dictionary = scene.world.raycast(foot + up * 2.0, w, 80.0)
+		var l := 80.0 if h.is_empty() else (foot + up * 2.0).distance_to(h.position)
+		if l > longest:
+			longest = l
+			look = w
+			if l >= 79.0:
+				break
+	for k in 9:
+		var at := foot + up * 2.0 + look * (3.0 + (k / 3) * 9.0) + up.cross(look) * ((k % 3) - 1) * 7.0
+		if _open(at):
+			var h: Dictionary = scene.world.raycast(at, -up, 20.0)
+			if not h.is_empty():
+				scene.items.placed.place(&"torch", h.position, look, [], true)
+	cam.look_from(foot + up * 2.2, foot + up * 3.4 + look * 12.0)
+	await _wait_settled()
+	_bounce(true)
+	await _frames(200)
+	await _shot_here("cavern")
+	print("[planet]    in the cavern: march %.3f ms, sky %.3f, lamp %.3f" % [await _median_of("march_gpu_ms", 40), await _median_of("sky_gpu_ms", 40), await _median_of("lamp_gpu_ms", 40)])
+	check("a cavern is found", size > 20.0, "%.0f m wide at its narrowest or a third as high, %.0f m the longest way, %.0f m under the ground" % [size, longest, scene.planet.surface_radius(up) - best.length()])
+	var missed := int(scene.world.get_stats().get("gpu_overflows", 0)) + int(scene.renderer.get_stats().get("gen_overflow_bricks", 0))
+	check("no brick missed its GPU pool", missed == 0, "%d" % missed)
+	# Seen from ring 0's middle, rock past it is the same as from there: ring 1 has the cavern too.
+	scene.items.placed.clear()

@@ -3,6 +3,12 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2027-01-01: Level caves with caverns; many lights for the price of three
+
+[CavePlan.md](CavePlan.md): galleries and caverns in storeys, mouths in the hillsides. [Lamp.md](Lamp.md): shadow maps, light from torches thrown back, lights seen from 3 km, water and glass colour their light.
+New: `cave_size_probe` 6, `--planet-shots --part=cavern` 2, `--part=maps` 5, `--part=crowd` 4. Known to fail, on main before this too: `--shadow --part=lamp-dark` 2 and 4 on the planet (a few pixels at 11 of 255; no sea in its
+view), `options_probe` 12 when its window has no focus.
+
 ## 2026-12-31: Thin water, torches and flashlights, clouds without trails
 
 [WaterPlan.md](WaterPlan.md) 25b, [Lamp.md](Lamp.md), [PlanetPlan.md](PlanetPlan.md) 28. Films lie a voxel thick on the ground and streams do not blink; torches and flashlights shine in the hand and put down;

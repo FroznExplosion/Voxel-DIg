@@ -11,7 +11,7 @@ const REST := Vector3(-0.36, -0.27, -0.62)  ## camera-local: the flame. Off the 
 const REACH := 16.0  ## metres; ring 0's voxels are all round that far
 const STRENGTH := 2.2  ## at the flame, beside the sun's 1.1 and the sky's 0.4-0.6
 const CLEAR := 0.12  ## metres kept from a wall
-const TINT := Color(1.0, 0.74, 0.44)  ## as LAMP_TINT (shaders/lamp.glslinc)
+const TINT := Color(1.0, 0.74, 0.44)  ## as VoxelRenderer::run_lamp has it
 const FADE_S := 0.12  ## to light, to go out
 
 var scene: Node  ## the RingScene or PlanetScene (camera, world, renderer or renderers)

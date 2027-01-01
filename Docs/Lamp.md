@@ -21,9 +21,23 @@ Asked for by the user: light in the hand and when put down. On the planet.
 - **Items** `torch` and `flashlight` (`data/items.json`, kind `light`: reach, half-strength distance, strength, colour, cone). In either hand they shine; the off-hand leaves the drill in the other. Right-click puts
   one down: on the ground, a torch on a wall too (it falls when its wall is dug away). Right-click one: out, or lit. A left click takes it. Saved with the planet. In survival 10 L of coal and 10 L of rock make 4 torches; a flashlight is made at the
   workbench of glass, copper and iron.
-- **`CarriedLights`** (`scripts/light/carried_lights.gd`) hands the renderer the nearest 22 within 120 m (`VoxelRenderer.set_lights`); the lamp pass goes through them (at most 24 with the lantern), a shadow ray each. The setting `lamp` holds for all.
-- **Cost:** lamp pass 0.42 ms with 3, 3.2 ms with 23 standing close together. Test: `--planet-shots --part=lights` 5.
-- Not yet: in the flat world; their own colour on water (it takes the lantern's); through the multiplayer link.
+- **`CarriedLights`** (`scripts/light/carried_lights.gd`) hands the renderer the nearest 250 within 400 m (`VoxelRenderer.set_lights`). The setting `lamp` holds for all.
+- Not yet: in the flat world; through the multiplayer link.
+
+## Many lights, light thrown back (2027-01-01)
+
+Asked for by the user: cheaper lights, near ones as they were, cheap fallbacks for crowds and far lights, bounce if it can be afforded. On the planet.
+
+- **By tiles:** each 8 x 8 pixels first find the lights that reach them (`voxel_lamp.glsl`).
+- **Rays** for a pixel's three strongest lights, as before; two when more than three reach it, one in a crowd (over eight); none for a light under a tenth of the strongest, and none from 25-33 m away on, but for lights in the hand.
+- **Shadow maps** for the others (`lights.glslinc`): how far a light comes in 64 x 64 directions (all round, or over its beam) and the glass on the way, 32 KB each, 192 of them. A map is made by 4,096 rays: those in the hand every frame,
+  six a frame of those put down just now, moved, or near something dug, else one a frame in turn. They do not know the shade each 5 cm step throws on the next, so they look a little smoother and lighter.
+- **The crowd's fallback:** past the eight strongest one light is picked by chance for all the rest; FSR2 averages it.
+- **The far fallback:** a light without a map (more than 192) shines without shadows from 25-33 m away on. From 40 m to 3 km each is also drawn as a point of light (`glow.gdshader`).
+- **Thrown back:** the bounce rays (`voxel_sky.glsl`) ask the maps of the 24 nearest lights, one picked by chance. With a light in the hand its average is short (4 rays while it moves, one every frame; 14 while it does not), or it would drag behind. Setting `bounce_light`.
+- **Colour:** through glass, by rays and maps; on water each light's own; lamp light that came down through water has lost what water takes (red first). The open sea's bed does not do that.
+- **Cost** (RTX 3070 Ti, the same view before and after): with 3 / 24 / 240 torches close together 1.6 / 4.6 / 6.0 ms before (22 of them lit at most) and 1.2 / 1.0 / 1.2 ms now, all of them lit. Bounce about 0.15 ms.
+- **Tests:** `--planet-shots --part=lights` 5, `--part=maps` 5, `--part=crowd` 4.
 
 ## Pitch black
 

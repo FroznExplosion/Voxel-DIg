@@ -376,6 +376,8 @@ altitude) is still the ground without edits; V uses the ground as it is (section
 
 ## 16. Caves (2026-12-21)
 
+**Replaced on 2027-01-01 by level storeys of galleries and caverns: [CavePlan.md](CavePlan.md).** What follows on the noises is history.
+
 The flat world's caves (tunnels where two noises are both near their middle, chambers 4-40 m down where
 a third is high; Docs/CavePlan.md) with the noises sampled at the voxel's point **in the world**
 (`planet_cave_point`: the column's direction times the radius, in quarter voxels), not in the grid: a cave

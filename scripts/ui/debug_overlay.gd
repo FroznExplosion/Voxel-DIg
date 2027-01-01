@@ -130,7 +130,7 @@ func text() -> String:
 					r.gen_leaf_pages_free, r.gen_payload_pages_free, r.gen_overflow_bricks + r.gen_overflow_sectors])
 		else:
 			lines.append("terrain generation: CPU (all rings)   [F7]")
-		lines.append("ring-1 caves: %s   [F10]" % ("near the surface" if scene.world.ring1_caves else "off"))
+		lines.append("ring-1 caves: %s   [F10]" % ("on" if scene.world.ring1_caves else "off"))
 		var sim: Dictionary = scene.world.get_sim_stats()
 		if not sim.is_empty():
 			lines.append("simulation region: %.0f m, %d of %d sectors held, %d building, %.0f MB" % [sim.metres, sim.held,

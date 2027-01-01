@@ -53,15 +53,15 @@ public:
 	explicit TerrainGen(uint32_t seed = 1) :
 			seed_(seed) {}
 	uint32_t seed() const { return seed_; }
-	// The coarsest level that carves caves: 0 = ring 0 only, 1 = ring 1 too (tunnels in the top 5 m;
-	// the default). Set before generating; the GPU passes are compiled to match
+	// The coarsest level that carves caves: 0 = ring 0 only, 2 = rings 1 and 2 too (the default; ring 2 only
+	// near the surface: entrances). Set before generating; the GPU passes are compiled to match
 	// (TG_CAVE_MAX_LEVEL, VoxelRenderer).
-	void set_cave_max_level(int level) { cave_max_level_ = level < 0 ? 0 : (level > 1 ? 1 : level); }
+	void set_cave_max_level(int level) { cave_max_level_ = level < 0 ? 0 : (level > 2 ? 2 : level); }
 	int cave_max_level() const { return cave_max_level_; }
 	// The planet (Docs/PlanetPlan.md sections 5, 12): columns are those of a chart's grid (core/planet.h:
 	// a face's grid turned to any orientation, by its quaternion), their heights planet_height at the
-	// column's direction; air past the grid's reach (|t| > T_MAX); the cave noises at the voxel's point
-	// in the world (section 16). Set before generating;
+	// column's direction; air past the grid's reach (|t| > T_MAX); the cave noises at the column's point
+	// on the sea's sphere (Docs/CavePlan.md). Set before generating;
 	// the default is the flat world. set_planet_face(f): face f's chart (-1: the flat world).
 	void set_planet_chart(const float q[4]) {
 		planet_ = true;
@@ -93,6 +93,15 @@ public:
 	// Is level-0 column (x, z) generated sea (its surface under SEA_LEVEL)?
 	bool sea_column(int32_t x, int32_t z) const { return height(x, z, 0) < SEA_LEVEL; }
 
+	// Caves (Docs/CavePlan.md): storeys of galleries, one over the other, each a floor and how high it is open over it
+	// at every point of the map. A brick column has them at 5 x 5 points, CAVE_STEP voxels apart.
+	static constexpr int CAVE_LAT = 5, CAVE_LAYERS = 5;
+	struct CaveLayer {
+		int32_t base = 0;            // the storey's height (level-0 voxels)
+		int32_t lo = 0, hi = 0;      // nothing of it is open outside [lo, hi)
+		uint32_t at[CAVE_LAT * CAVE_LAT];  // cave_pack: the floor over base, the opening, the rock it needs over it
+	};
+
 	// The heights a brick column needs at `level`: 18 x 18 level-L columns (the brick's 16 x 16 and a
 	// border of one for slopes), sampled at level-L column centres.
 	struct BrickColumn {
@@ -100,6 +109,8 @@ public:
 		int32_t bx = 0, bz = 0;  // brick coordinates at that level
 		int32_t h[18 * 18];      // level-0 voxels
 		int32_t hmin = 0, hmax = 0;  // over the inner 16 x 16
+		int n_caves = 0;
+		CaveLayer caves[CAVE_LAYERS];
 		int32_t at(int x, int z) const { return h[(z + 1) * 18 + (x + 1)]; }  // x, z in -1..16
 	};
 	void brick_column(int level, int32_t bx, int32_t bz, BrickColumn &out) const;
@@ -107,12 +118,6 @@ public:
 	// Brick (bx, by, bz) at `level`: empty, one value, or mixed (then fill writes 16^3 values).
 	NodeKind classify_brick(const BrickColumn &col, int32_t by, Value &uniform) const;
 	void fill_brick(const BrickColumn &col, int32_t by, Value *dense) const;
-
-	// Caves: is the level-0 point p (a voxel centre), `depth` level-0 voxels under its column's
-	// surface, carved out at `level`? And may brick (bx, by, bz) at `level` hold any (a bound from
-	// its noise cells' corners; false proves it cave-free)?
-	bool cave_at(int level, int32_t px, int32_t py, int32_t pz, int32_t depth) const;
-	bool cave_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const;
 
 	// Ore (Docs/PlanetPlan.md section 24): deposits in the planet's rock, placed at points of the world as the
 	// caves are, so every grid shows the same ones. May brick (bx, by, bz) at `level` hold any (false proves not)?
@@ -132,20 +137,18 @@ public:
 
 private:
 	uint32_t seed_;
-	int cave_max_level_ = 1;
+	int cave_max_level_ = 2;
 	bool planet_ = false;
 	float chart_q_[4] = { 0, 0, 0, 1 };
 	PlanetFace chart_ = {};
 	// The deposits that may reach into a brick; how many.
 	int ore_near(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, struct Deposit found[8]) const;
 	void add_ore(const BrickColumn &col, int32_t by, Value *dense) const;
-	bool blocks(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax, struct CaveBlocks &out) const;
-	// The planet's cave noise bits of a brick (as fill_brick's `hit`): bit 0 tunnel, bit 1 chamber.
-	using CaveLattice = int32_t[4][5 * 5 * 5];  // CAVE_LAT samples an axis of the four noises
-	void planet_cave_lattice(int32_t bx, int32_t by, int32_t bz, const struct CaveBlocks &cv, CaveLattice &lat) const;
-	bool planet_cave_here(int32_t bx, int32_t by, int32_t bz, const struct CaveBlocks &cv) const;
+	void brick_heights(int level, int32_t bx, int32_t bz, BrickColumn &out) const;
+	void brick_caves(BrickColumn &col) const;
+	// May brick `by` of the column hold any (false proves not)?
+	bool cave_possible(const BrickColumn &col, int32_t by) const;
 	bool planet_brick_heights(int level, int32_t bx, int32_t bz, BrickColumn &out) const;
-	void planet_cave_hits(int level, int32_t bx, int32_t by, int32_t bz, const struct CaveBlocks &cv, uint8_t *hit) const;
 	Value value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32_t h, int32_t slope, bool surface) const;
 	// value_for on the planet near the surface (top: the surface layer; else dirt).
 	Value planet_value_for(int level, int32_t x, int32_t z, int32_t h, int32_t slope, bool top) const;
