@@ -681,3 +681,10 @@ by the rings: past them there are no shafts.
 
 All of it in [Inventory.md](Inventory.md). In the core: fills are counted as digs are (`count_dig`, `VoxelRings.take_filled`: what they made, and the ground they took the place of), and
 `VoxelRings.scan_ore` / `take_ore` find the deposits around a point and count what is left of each, every edit so far included, on the workers.
+
+## 28. Clouds without trails (2026-12-31)
+
+The user: clouds smear across the screen when moving and looking around. The air pass averages over frames and looked up last frame's cloud at the mean distance of all the ray met: with ground
+fog on, that was a few metres, and a step to the side found another part of the sky. It is the clouds' own distance now. Also: the lookup was a quarter texel off, and the bare sky told FSR2 it stood still.
+Test: `--planet-shots --part=turning` 1 (a picture taken in a turn, walking in fog at night, was 610% of the sky's light off the same view at rest; now 6%, stars under a pixel).
+An fps counter stands at the top right.

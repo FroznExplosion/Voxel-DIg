@@ -141,7 +141,7 @@ func seed_kit() -> void:
 			set_slot(a, null)
 	backpack = make_backpack(KIT_BACKPACK if creative else &"small_backpack")
 	var bars := [["creative_digger", "deep_scanner", "glass", "red_glass", "amber_glass", "green_glass", "blue_glass", "violet_glass", "rock"],
-			["sand", "snow", "chest", "workbench", "furnace", "spring", "water_ball"]] if creative else [["hand_drill", "scanner"], []]
+			["sand", "snow", "chest", "workbench", "furnace", "spring", "water_ball", "torch", "flashlight"]] if creative else [["hand_drill", "scanner"], []]
 	for bar in 2:
 		for i in bars[bar].size():
 			var id := StringName(bars[bar][i])

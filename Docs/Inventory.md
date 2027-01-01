@@ -31,6 +31,7 @@ The tables are `data/items.json`, `data/recipes.json`, `data/smelting.json`: an 
 - The left mouse button digs or scans, and breaks a chest looked at. The right one opens what is looked at, else uses the main hand's item, else the off-hand's: with a drill in the right hand and rock in the
   left, one digs and builds without changing hands.
 - **From ore to tools**: coal burns (50 L: 8 smelts); 100 L of ore is an ingot; iron and copper make the iron drill, gold the gold drill, copper and gold the deep scanner; sand makes glass, ore tints it.
+- **Torches and flashlights** shine in either hand and where they are put ([Lamp.md](Lamp.md)); 10 L of coal and 10 L of rock make 4 torches.
 - **The scanner** shows ore within 30 m, the deep one within 60 m with what is left of each lump. It counts the voxels as they are now: what is dug out is not shown, and the amount is what digging gives.
 - Things put down fall when their ground is dug away. The walker is stopped by them and stands on them. Loose pieces of ground go through them.
 - Saved with the planet (`PlanetSaver`, "items"). A planet from before gets the creative kit.

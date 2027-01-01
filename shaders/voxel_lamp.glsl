@@ -1,9 +1,9 @@
 #[compute]
 #version 450
 
-// The lamp pass (Docs/Lamp.md): the light of the lantern the player carries, on the ground and on loose pieces. It runs
-// only while the lantern is lit, in two dispatches:
-// - LIGHT, after the marches and the objects pass and before the sky and ambient passes: what the lamp gives each
+// The lamp pass (Docs/Lamp.md): the light of the lantern the player carries, of torches and flashlights in the hand and
+// put down, on the ground and on loose pieces. It runs only while one is lit, in two dispatches:
+// - LIGHT, after the marches and the objects pass and before the sky and ambient passes: what the lamps give each
 //   pixel, into its own image. The voxel's own colour is worked out from the ambient light on it, which the colour
 //   image holds whole until the ambient pass darkens it (so the marches store nothing for this). With FLAG_SHADOWS a ray goes
 //   from each pixel in reach to the lamp, through the same voxels as the sun's (light_ray.glslinc), and ends there.
@@ -42,6 +42,15 @@ layout(set = 0, binding = 6, std430) restrict readonly buffer Pool { uint pool[]
 // The lamp's light as it leaves the voxel; a: as it falls on it (without LAMP_TINT).
 layout(rgba16f, set = 0, binding = 7) uniform restrict image2D lamp_image;
 
+// VoxelRenderer::GpuLight.
+struct Light {
+	vec4 at;      // metres from the camera along the world's axes; w = its reach (m)
+	vec4 colour;  // times its strength; w = the distance it is half as strong at (m)
+	vec4 way;     // a beam's direction; w = the cosine of its edge (-1: shines all round)
+	vec4 core;    // x: the cosine up to which the beam is whole
+};
+layout(set = 0, binding = 8, std430) restrict readonly buffer Lights { Light lights[]; };
+
 #define VOXEL_SET 1
 #include "voxel_layout.glslinc"
 
@@ -55,12 +64,12 @@ layout(set = 1, binding = 7, std430) restrict readonly buffer Rings { RingWindow
 layout(push_constant, std430) uniform Params {
 	ivec4 cam;       // camera position in level-0 voxels, floored; w = ring count
 	vec4 cam_frac;   // camera position minus cam (level-0 voxels); w = voxel size (m)
-	vec4 lamp;       // the lamp, metres from the camera along the world's axes; w = its reach (m)
-	vec4 sky_color;  // ambient from above, as the marches have it here (the planet's night in it); w = the lamp's strength
+	vec4 pad;
+	vec4 sky_color;  // ambient from above, as the marches have it here (the planet's night in it)
 	vec4 ground_color;  // ambient from below
 	vec4 chart;      // PLANET: the rings' chart, a rotation quaternion
 	ivec2 size;
-	uint flags;      // FLAG_*
+	uint flags;      // FLAG_*; bits 8-15: how many lights
 	uint objects;    // loose pieces in objects[]
 } pc;
 
@@ -79,7 +88,6 @@ float g_ray_end = 0.0;  // metres: where a ray stops, just short of the lamp
 #include "light_ray.glslinc"
 #include "lamp.glslinc"
 
-#define HALF_AT_M 1.6  // so far away the light is half as strong as at the flame
 #define FILL 0.05
 
 void main() {
@@ -102,39 +110,58 @@ void main() {
 	const vec2 ndc = (vec2(px) + 0.5) / vec2(pc.size) * 2.0 - 1.0;
 	const vec4 v = scene.data.inv_projection_matrix * vec4(ndc, max(depth, 1e-9), 1.0);
 	const vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);  // metres from the camera
-	const vec3 to_lamp = pc.lamp.xyz - rel;
-	const float dist = length(to_lamp);
-	if (depth <= 0.0 || dist >= pc.lamp.w || dist < 1e-4) {
+	if (depth <= 0.0) {
 		imageStore(lamp_image, px, vec4(0.0));
 		return;
 	}
 	const vec4 normal = imageLoad(in_normal, px);
 	const vec3 n = normalize(normal.xyz * 2.0 - 1.0);
-	const vec3 way = to_lamp / dist;
-	const float slope = dot(n, way);
-	// Weaker with the square of the distance, all gone at its reach.
-	const float far = dist / pc.lamp.w;
-	const float edge = 1.0 - far * far * far * far;
-	const float strong = pc.sky_color.w * edge * edge / (1.0 + dist * dist / (HALF_AT_M * HALF_AT_M));
-	float lit = max(slope, 0.0);
-	vec3 through = vec3(1.0);  // glass in between
-	if (lit > 0.0 && (pc.flags & FLAG_SHADOWS) != 0u) {
-		const uint code = uint(round(normal.a * 255.0));
+	const uint code = uint(round(normal.a * 255.0));
 #ifdef PLANET
-		const int L = code == 255u ? 0 : int(code & 7u);
+	const int L = code == 255u ? 0 : int(code & 7u);
 #else
-		const int L = code == 255u ? 0 : int(code);
+	const int L = code == 255u ? 0 : int(code);
 #endif
-		// A coarser ring's voxels (ground still on its way) may stand where the lamp is.
-		g_ray_end = dist - pc.cam_frac.w * (L == 0 ? 0.1 : 2.0 * float(1 << L));
-		if (g_ray_end > 0.0 && (ground_in_the_way(rel, n, code, way) || piece_in_the_way(rel, n, way))) {
-			lit = 0.0;
+	vec3 falls = vec3(0.0);
+	const int count = int((pc.flags >> 8u) & 255u);
+	for (int i = 0; i < count; i++) {
+		const Light it = lights[i];
+		const vec3 to_lamp = it.at.xyz - rel;
+		const float dist = length(to_lamp);
+		if (dist >= it.at.w || dist < 1e-4) {
+			continue;
 		}
+		const vec3 way = to_lamp / dist;
+		const float beam = it.way.w <= -1.0 ? 1.0 : smoothstep(it.way.w, it.core.x, -dot(way, it.way.xyz));
+		if (beam <= 0.0) {
+			continue;
+		}
+		const float slope = dot(n, way);
+		// Weaker with the square of the distance, all gone at its reach.
+		const float far = dist / it.at.w;
+		const float edge = 1.0 - far * far * far * far;
+		const float strong = beam * edge * edge / (1.0 + dist * dist / (it.colour.w * it.colour.w));
+		float lit = max(slope, 0.0);
+		vec3 through = vec3(1.0);  // glass in between
+		if (lit > 0.0 && (pc.flags & FLAG_SHADOWS) != 0u && strong * max(it.colour.r, max(it.colour.g, it.colour.b)) > 0.004) {
+			// A coarser ring's voxels (ground still on its way) may stand where the lamp is.
+			g_ray_end = dist - pc.cam_frac.w * (L == 0 ? 0.1 : 2.0 * float(1 << L));
 #ifdef GLASS
-		through = g_ray_end > 0.0 ? glass_left() : through;
+			g_glass_tau = vec3(0.0);  // the light before this one went through other glass
 #endif
+			if (g_ray_end > 0.0 && (ground_in_the_way(rel, n, code, way) || piece_in_the_way(rel, n, way))) {
+				lit = 0.0;
+			}
+#ifdef GLASS
+			through = g_ray_end > 0.0 ? glass_left() : through;
+#endif
+		}
+		falls += it.colour.rgb * through * (strong * mix(lit, slope * 0.5 + 0.5, FILL));
 	}
-	const float falls = strong * mix(lit, slope * 0.5 + 0.5, FILL);
+	if (falls.r + falls.g + falls.b <= 0.0) {
+		imageStore(lamp_image, px, vec4(0.0));
+		return;
+	}
 
 	// The voxel's own colour, from its ambient light (voxel_rings_march.glsl, voxel_planet_march.glsl). A loose piece's too.
 #ifdef PLANET
@@ -154,5 +181,5 @@ void main() {
 		color -= scene.data.fog_light_color * (1.0 - clear);
 	}
 	const vec3 albedo = clamp(color / max(ambient * clear, vec3(1e-4)), 0.0, 1.0);
-	imageStore(lamp_image, px, vec4(albedo * LAMP_TINT * through * falls * clear, falls));
+	imageStore(lamp_image, px, vec4(albedo * falls * clear, falls.r));
 }

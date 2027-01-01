@@ -19,6 +19,8 @@ static func light_at(scene: PlanetScene, p: Vector3) -> float:
 		l += 0.5 * day
 	if scene.lantern.lit and scene.lantern.mode() > 0:
 		l += 0.6 * clampf(1.0 - p.distance_to(scene.camera.global_position) / 10.0, 0.0, 1.0)
+	if scene.lights != null:
+		l += scene.lights.light_at(p)
 	return minf(l, 1.0)
 
 

@@ -26,7 +26,7 @@
 //   far: wet tiles the table does not draw, out to 410 m, as 8 x 8 cells of 40 cm (a span each: the
 //         lowest bottom to the highest top of the columns over it), in a 256 x 256 tile table
 //         {key, slot + 1}, with their box; walked like the columns after them (flag bit 3).
-//   cols: n * n * 6 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
+//   cols: n * n * 8 uints per pool slot (gpu_layout.h water_slot_uints), column (lx, lz) at (lz * n + lx) * 2, two spans,
 //         each bits 0-19 bottom (signed), 20-29 depth, 30-31 kind; 0 = none. Then at n * n * 2 + lz * n + lx
 //         the column's motion word: bits 0-3 water falls in over its +x, -x, +z, -z edge, 4-11 the fall's
 //         height over the landing span's top (voxels), 12-13 the sheet's thickness - 1 (quarters of a
@@ -137,7 +137,7 @@ bool column_at(ivec2 col, int C, out uint base, out uint motion) {
 		return false;
 	}
 	ivec2 l = col - tile * n;
-	uint slot = ((h.z >> 8u) & 0xFFFu) * uint(n * n * 6);
+	uint slot = ((h.z >> 8u) & 0xFFFu) * uint(n * n * 8);
 	uint i = uint(l.y * n + l.x);
 	base = slot + i * 2u;
 	motion = cols[slot + uint(n * n * 2) + i];
@@ -584,7 +584,7 @@ void main() {
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint slot = ((h.z >> 8u) & 0xFFFu) * uint(n * n * 6);
+		uint slot = ((h.z >> 8u) & 0xFFFu) * uint(n * n * 8);
 		uint base = slot + uint(l.y * n + l.x) * 2u;
 		float best = 1e30;
 		// How far under their tops the surfaces are drawn now (gpu_layout.h; voxel_planet_water.glsl).
@@ -594,6 +594,42 @@ void main() {
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = cols[base + k];
 			if (s == 0u) {
+				continue;
+			}
+			if ((eb & (65536u << k)) != 0u) {
+				// A film, voxel by voxel of its floor (gpu_layout.h).
+				uint at = uint(l.y * n + l.x);
+				int B = int(s << 12) >> 12;
+				float thick = float((s >> 20u) & 0x3FFu) - (k == 0u ? down.x : down.y);
+				// Its whole column first: most rays miss it. Then from voxel to voxel along the ray, seven at most.
+				vec3 clo = vec3(ivec3(col.x * C, B - 14, col.y * C) - pc.cam.xyz);
+				int cax;
+				float ct;
+				float cn = box_hit(o, inv_d, clo, clo + vec3(4.0, 14.0 + thick, 4.0), cax, ct);
+				float tc = max(cn, 0.0);
+				for (int m = 0; m < 7 && ct > 0.0 && tc < min(ct, best); m++) {
+					vec2 at2 = o.xz + d2 * (tc + 1e-3);
+					ivec2 v = clamp(ivec2(floor(at2 - clo.xz)), ivec2(0), ivec2(3));
+					vec2 edge = clo.xz + vec2(v) + vec2(greaterThan(d2, vec2(0.0)));
+					vec2 tv = (edge - o.xz) * inv_d.xz;
+					int q = v.y * 4 + v.x;
+					int under = int((cols[slot + uint(n * n * (q < 8 ? 6 : 7)) + at] >> uint(4 * (q & 7))) & 15u);
+					if (under < 15) {
+						vec3 lo = vec3(clo.x + float(v.x), float(B - under - pc.cam.y), clo.z + float(v.y));
+						int ax;
+						float te;
+						float tn = box_hit(o, inv_d, lo, lo + vec3(1.0, thick, 1.0), ax, te);
+						if (te > 0.0 && tn < best) {
+							best = tn;
+							axis = ax;
+							t_out = te;
+							kind = (s >> 30u) & 3u;
+							wtop = B - under + 1;
+							break;
+						}
+					}
+					tc = max(min(tv.x, tv.y), tc) + 1e-4;
+				}
 				continue;
 			}
 			int ax;

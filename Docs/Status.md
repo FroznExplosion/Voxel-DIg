@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-31: Thin water, torches and flashlights, clouds without trails
+
+[WaterPlan.md](WaterPlan.md) 25b, [Lamp.md](Lamp.md), [PlanetPlan.md](PlanetPlan.md) 28. Films lie a voxel thick on the ground and streams do not blink; torches and flashlights shine in the hand and put down;
+clouds leave no trails; an fps counter. New: `water_edge_probe` 10, `--planet-shots --part=lights` 5, `--part=turning` 1.
+
 ## 2026-12-31: Water off every edge, without jitter
 
 [WaterPlan.md](WaterPlan.md) section 25. Water finds the gaps between the stones of a ragged edge and falls down cliffs of any depth; sloshing dies out; its surface is drawn moving smoothly between ticks.

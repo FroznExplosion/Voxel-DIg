@@ -40,7 +40,7 @@ func _process(_delta: float) -> void:
 	if tool != null:
 		var l: Lantern = scene.lantern
 		var least: float = scene.renderer.get_sky_floor() if scene.renderer.get_ambient_shade() == 2 else 1.0
-		var c := Color.WHITE * lerpf(least, 1.0, open) + Lantern.TINT * (0.6 * l.burn if l.mode() > 0 else 0.0)
+		var c := Color.WHITE * lerpf(least, 1.0, open) + Lantern.TINT * (0.6 * l.burn if l.mode() > 0 else 0.0) + _in_hand()
 		tool.bucket_view.set_light(c)
 		if "items" in scene:
 			scene.items.held.set_light(c)
@@ -52,3 +52,13 @@ func _way(i: int, at: Vector3) -> Vector3:
 	var side := up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.UP).normalized()
 	var high := (i + 0.5) / RAYS
 	return up * high + side.rotated(up, i * 2.39996) * sqrt(1.0 - high * high)
+
+
+## A torch in a hand lights the hands.
+func _in_hand() -> Color:
+	if not ("lights" in scene) or scene.items == null or scene.lights.mode() == 0:
+		return Color(0, 0, 0, 0)
+	var n := 0.0
+	for h: Array in scene.items.held.lights():
+		n = maxf(n, 0.6 if h[0] == &"torch" else 0.25)
+	return Lantern.TINT * n

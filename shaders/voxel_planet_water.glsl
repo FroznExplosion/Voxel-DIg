@@ -204,7 +204,7 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 			continue;
 		}
 		ivec2 l = col - tile * n;
-		uint slot = ((hd.z >> 8u) & 0xFFFu) * uint(n * n * 6);
+		uint slot = ((hd.z >> 8u) & 0xFFFu) * uint(n * n * 8);
 		uint base = slot + uint(l.y * n + l.x) * 2u;
 		uint s0 = cols[base], s1 = cols[base + 1u];
 		uint bank = cols[slot + uint(n * n * 3) + uint(l.y * n + l.x)];
@@ -228,6 +228,45 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 		for (uint k = 0u; k < 2u; k++) {
 			uint s = k == 0u ? s0 : s1;
 			if (s == 0u) {
+				continue;
+			}
+			if ((eb & (65536u << k)) != 0u) {
+				// A film, voxel by voxel of its floor (gpu_layout.h), to the first it is met on.
+				uint at = uint(l.y * n + l.x), c0 = cols[slot + uint(n * n * 6) + at], c1 = cols[slot + uint(n * n * 7) + at];
+				int B = pw_bottom(s), up_to = pw_top(s);
+				float tc = t_in;
+				ivec3 cw = c_in;
+				int cax = ax_in, csd = side_in;
+				// (Over or under all of it: most rays.)
+				float fa = t_in, fb = t;
+				int fx = ax_in, fs = side_in;
+				shell(ray, B - 14, up_to, down[k], fa, fb, fx, fs);
+				for (int m = 0; m < 8 && fa < fb && tc < min(fb, best); m++) {
+					ivec2 v = clamp(cw.xz - clo, ivec2(0), ivec2(3)), lo = clo + v;
+					int q = v.y * 4 + v.x;
+					int under = int(((q < 8 ? c0 : c1) >> uint(4 * (q & 7))) & 15u);
+					float a = tc;
+					int ax = cax, sd = csd;
+					leave_box(ray, cw, lo, lo + 1, tc, cax, csd, t_max);
+					if (under < 15) {
+						float b = tc;
+						shell(ray, B - under, up_to - under, down[k], a, b, ax, sd);
+						if (a < b && a < best) {
+							best = a;
+							h.t_out = b;
+							h.axis = ax;
+							h.side = sd;
+							h.kind = (s >> 30u) & 3u;
+							h.top = up_to - under;
+							h.down = down[k];
+							break;
+						}
+					}
+					if (any(lessThan(cw.xz, clo)) || any(greaterThanEqual(cw.xz, clo + C))) {
+						break;
+					}
+				}
+				last[k] = -1e9;
 				continue;
 			}
 			float a = t_in, b = t;

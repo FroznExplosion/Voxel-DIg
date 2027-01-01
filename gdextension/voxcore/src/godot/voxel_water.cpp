@@ -71,6 +71,8 @@ void VoxelWater::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("debug_flow", "column", "slot"), &VoxelWater::debug_flow);
 	ClassDB::bind_method(D_METHOD("debug_motion", "column"), &VoxelWater::debug_motion);
 	ClassDB::bind_method(D_METHOD("debug_drawn", "voxel"), &VoxelWater::debug_drawn);
+	ClassDB::bind_method(D_METHOD("debug_solid", "voxel"), &VoxelWater::debug_solid);
+	ClassDB::bind_method(D_METHOD("debug_drawn_top", "column"), &VoxelWater::debug_drawn_top);
 	ClassDB::bind_method(D_METHOD("debug_shown", "x0", "z0", "x1", "z1"), &VoxelWater::debug_shown);
 	ClassDB::bind_method(D_METHOD("debug_perched", "min_depth"), &VoxelWater::debug_perched);
 	ClassDB::bind_static_method("VoxelWater", D_METHOD("hold_clock", "seconds"), &VoxelWater::hold_clock);
@@ -237,6 +239,12 @@ bool VoxelWater::debug_drawn(Vector3i voxel) const {
 	return !busy_.load() && sim_->drawn_at(voxel.x, voxel.y, voxel.z);
 }
 
+Vector3 VoxelWater::debug_drawn_top(Vector2i c) const {
+	float v[2] = { 0.f, 0.f };
+	const float y = busy_.load() ? -1e6f : sim_->drawn_top(c.x, c.y, v);
+	return Vector3(y, v[0], v[1]);
+}
+
 PackedFloat32Array VoxelWater::debug_shown(int x0, int z0, int x1, int z1) const {
 	PackedFloat32Array out;
 	const PackedInt32Array a = spans_in(x0, z0, x1, z1);
@@ -247,6 +255,10 @@ PackedFloat32Array VoxelWater::debug_shown(int x0, int z0, int x1, int z1) const
 		out.push_back(sim_->shown_top(a[k], a[k + 1], s));
 	}
 	return out;
+}
+
+bool VoxelWater::debug_solid(Vector3i v) {
+	return busy_.load() || sim_->solid_at(v.x, v.y, v.z);
 }
 
 PackedInt32Array VoxelWater::debug_perched(int min_depth) {
@@ -533,7 +545,7 @@ double VoxelWater::frame(Vector3 camera, int upload_cap) {
 void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 	const int n = sim_->columns_per_tile();
 	const size_t spans = size_t(n) * size_t(n) * vox::WATER_SPANS;
-	const size_t uints = spans + size_t(n) * size_t(n) * 4;  // the spans, the motion, bank and ease words
+	const size_t uints = spans + size_t(n) * size_t(n) * 6;  // the spans, the motion, bank, ease and film words
 	const uint32_t C = uint32_t(sim_->column_vox());
 	const uint32_t stamp = uint32_t(pass_time() * 64.0f) % 3840u;  // gpu_layout.h: a tile's time
 	constexpr int32_t E = int32_t(vox::WATER_TABLE_EDGE), HALF = E / 2;
@@ -647,7 +659,7 @@ void VoxelWater::pack(int32_t cam_tx, int32_t cam_tz, int upload_cap) {
 			if (sp != 0) {
 				const int32_t b = int32_t(sp << 12) >> 12;  // water_pack_span: bits 0-19 signed
 				const int32_t top = b + int32_t((sp >> 20) & 0x3FFu);
-				t.ylo = std::min(t.ylo, b);
+				t.ylo = std::min(t.ylo, b - 15);  // (a film's cells lie lower than its span)
 				t.yhi = std::max(t.yhi, top);
 				const uint32_t m = u.cols[spans + k / vox::WATER_SPANS];  // a sheet falling onto it
 				if ((m & 15u) != 0u && ((m >> 14) & 1u) == k % vox::WATER_SPANS) {

@@ -29,7 +29,7 @@ func _run() -> void:
 		reachable[r.output] = true
 	var lost := ItemCatalog.ids().filter(func(id: StringName) -> bool:
 		return not reachable.has(id) and not ItemCatalog.get_def(id).creative and ItemCatalog.get_def(id).gives.is_empty())
-	check("every material dug is an item, every item can be had in survival", gives and lost.is_empty() and RecipeBook.all().size() == 17 and Smelting.recipes().size() == 4, "%s" % [lost])
+	check("every material dug is an item, every item can be had in survival", gives and lost.is_empty() and RecipeBook.all().size() == 19 and Smelting.recipes().size() == 4, "%s" % [lost])
 
 	var v := _inv()
 	v.add_item(ItemStack.make(&"rock", 9000))

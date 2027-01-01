@@ -981,3 +981,16 @@ after 4 s. Bench breach (20 cm): front 30.4 m at 10 s, 66.6 m at 40 s (33.0, 77.
 0.527 -> 0.521 ms. `--water` 24/24. The pool is 6 MB (4).
 
 **Open:** where a cliff's face is ragged more than two columns deep a few columns may still stand until they dry. The look for gaps is within one layer: it does not climb down.
+
+### 25b. Thin water lies on the ground, and streams do not blink (2026-12-31)
+
+The user, with pictures: films still stood as slabs 3-4 voxels tall on slopes ("maybe only one voxel tall"), and flowing water still jittered.
+
+- **The slabs were one voxel of water,** on the highest of the 16 voxels under a column, drawn down to the lowest. Thin water (two deep at most, nothing deeper by it)
+  is a film now: a voxel thick on each voxel of the floor, in the lower ones; stones stand out of it (`Low::cells`, two more words a column: the pool is 8 MB). Three deep
+  it is a flat body again.
+- **The blinking:** a film goes on by a column a tick, so each place in a stream was wet and dry 24 times in 10 s. What is drawn stays a second after its water
+  went and then sinks: 2.4 times. A column that piles up for a tick is not drawn over those beside it.
+- **The look's velocity** (`Drift`) follows the water's slowly and in steps: the light voxels are carried by it, and a new velocity was another pattern each tick. Steps under 40 cm are no falls.
+
+Probe: `water_edge_probe` 10 (a stream down a stony slope). `--flood` 8/8, its tick 47.7 ms mean, 71.7 at most (38.3 before, on the worker). The planet's water pass along a stream 0.45 -> 0.32 ms. Drawing only: the simulation is as in section 25.
