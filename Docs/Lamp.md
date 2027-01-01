@@ -14,6 +14,17 @@ Asked for on 2026-12-24, so that caves can be pitch black (Handoff-Lighting.md l
 - **Setting `lamp`:** Off, Light, Light and shadows. The last is the default where the graphics card can run ray-traced lighting, else Light.
 - **Tests:** `--shadow --part=lamp-check | lamp-steady | lamp-time | lamp-dark | lamp-shots` (`tools/shots/lamp_tests.gd`), both scenes.
 
+## Torches and flashlights (2026-12-31)
+
+Asked for by the user: light in the hand and when put down. On the planet.
+
+- **Items** `torch` and `flashlight` (`data/items.json`, kind `light`: reach, half-strength distance, strength, colour, cone). In either hand they shine; the off-hand leaves the drill in the other. Right-click puts
+  one down: on the ground, a torch on a wall too (it falls when its wall is dug away). Right-click one: out, or lit. A left click takes it. Saved with the planet. In survival 10 L of coal and 10 L of rock make 4 torches; a flashlight is made at the
+  workbench of glass, copper and iron.
+- **`CarriedLights`** (`scripts/light/carried_lights.gd`) hands the renderer the nearest 22 within 120 m (`VoxelRenderer.set_lights`); the lamp pass goes through them (at most 24 with the lantern), a shadow ray each. The setting `lamp` holds for all.
+- **Cost:** lamp pass 0.42 ms with 3, 3.2 ms with 23 standing close together. Test: `--planet-shots --part=lights` 5.
+- Not yet: in the flat world; their own colour on water (it takes the lantern's); through the multiplayer link.
+
 ## Pitch black
 
 - **Setting `cave_dark`:** Pitch black, what sees no sky keeps none of its light (**the default**, the user's choice of 2026-12-24), or Dim, 15%. It needs `ambient_shade` at Corners and
@@ -25,4 +36,4 @@ Asked for on 2026-12-24, so that caves can be pitch black (Handoff-Lighting.md l
   bucket in the hand, a Godot mesh, is lit by it and by the lantern.
 - **Test:** `--part=lamp-dark` (the hollow, the open ground, the open sea's grain).
 
-Not yet: glints of it on water; lamps that stand in the world, and glowing voxels (V13: many lights need lists of them, this pass is for one).
+Not yet: glints of it on water; glowing voxels (V13).

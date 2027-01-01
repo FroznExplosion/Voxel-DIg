@@ -160,6 +160,12 @@ func _surface() -> void:
 	check("a pit drained by a shaft stops swinging within 4 s", late == 0, "%d turns after 4 s; by second %s" % [late, _by_second])
 	_ticks(600)
 	var still := _watch(50, 0, 0, 64, 64)
+	var runs := 0
+	for cx in 16:
+		for cz in 16:
+			var d := w.debug_drawn_top(Vector2i(cx, cz))
+			runs += 1 if absf(d.y) + absf(d.z) > 0.0 else 0
+	check("once calm it is not drawn running", runs == 0, "%d of 256 columns" % runs)
 	check("once calm it stands where the water is", still[0] + still[1] == 0.0 and still[4] < 1.01 and vol_err == 0, "%.2f voxels apart, %d active, volume error %d" % [still[4], w.get_stats().active, vol_err])
 
 

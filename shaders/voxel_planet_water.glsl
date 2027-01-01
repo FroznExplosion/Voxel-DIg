@@ -237,7 +237,11 @@ void near_walk(PRay ray, float t_end, inout WaterHit h, out float t_sea) {
 				float tc = t_in;
 				ivec3 cw = c_in;
 				int cax = ax_in, csd = side_in;
-				for (int m = 0; m < 8 && tc <= t_max && tc < best; m++) {
+				// (Over or under all of it: most rays.)
+				float fa = t_in, fb = t;
+				int fx = ax_in, fs = side_in;
+				shell(ray, B - 14, up_to, down[k], fa, fb, fx, fs);
+				for (int m = 0; m < 8 && fa < fb && tc < min(fb, best); m++) {
 					ivec2 v = clamp(cw.xz - clo, ivec2(0), ivec2(3)), lo = clo + v;
 					int q = v.y * 4 + v.x;
 					int under = int(((q < 8 ? c0 : c1) >> uint(4 * (q & 7))) & 15u);

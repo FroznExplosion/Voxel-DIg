@@ -484,6 +484,7 @@ private:
 	struct Drift {
 		float vx = 0.f, vz = 0.f, foam = 0.f;
 		uint32_t word = 0;
+		int32_t land = 0;             // the bottom of the span its fall lands on
 		uint8_t hold = 0;
 	};
 	static constexpr int SHOWN = 3;  // kept a column: its spans and one on its way out

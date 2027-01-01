@@ -601,22 +601,34 @@ void main() {
 				uint at = uint(l.y * n + l.x);
 				int B = int(s << 12) >> 12;
 				float thick = float((s >> 20u) & 0x3FFu) - (k == 0u ? down.x : down.y);
-				for (int q = 0; q < 16; q++) {
+				// Its whole column first: most rays miss it. Then from voxel to voxel along the ray, seven at most.
+				vec3 clo = vec3(ivec3(col.x * C, B - 14, col.y * C) - pc.cam.xyz);
+				int cax;
+				float ct;
+				float cn = box_hit(o, inv_d, clo, clo + vec3(4.0, 14.0 + thick, 4.0), cax, ct);
+				float tc = max(cn, 0.0);
+				for (int m = 0; m < 7 && ct > 0.0 && tc < min(ct, best); m++) {
+					vec2 at2 = o.xz + d2 * (tc + 1e-3);
+					ivec2 v = clamp(ivec2(floor(at2 - clo.xz)), ivec2(0), ivec2(3));
+					vec2 edge = clo.xz + vec2(v) + vec2(greaterThan(d2, vec2(0.0)));
+					vec2 tv = (edge - o.xz) * inv_d.xz;
+					int q = v.y * 4 + v.x;
 					int under = int((cols[slot + uint(n * n * (q < 8 ? 6 : 7)) + at] >> uint(4 * (q & 7))) & 15u);
-					if (under == 15) {
-						continue;
+					if (under < 15) {
+						vec3 lo = vec3(clo.x + float(v.x), float(B - under - pc.cam.y), clo.z + float(v.y));
+						int ax;
+						float te;
+						float tn = box_hit(o, inv_d, lo, lo + vec3(1.0, thick, 1.0), ax, te);
+						if (te > 0.0 && tn < best) {
+							best = tn;
+							axis = ax;
+							t_out = te;
+							kind = (s >> 30u) & 3u;
+							wtop = B - under + 1;
+							break;
+						}
 					}
-					vec3 lo = vec3(ivec3(col.x * C + (q & 3), B - under, col.y * C + (q >> 2)) - pc.cam.xyz);
-					int ax;
-					float te;
-					float tn = box_hit(o, inv_d, lo, lo + vec3(1.0, thick, 1.0), ax, te);
-					if (te > 0.0 && tn < best) {
-						best = tn;
-						axis = ax;
-						t_out = te;
-						kind = (s >> 30u) & 3u;
-						wtop = B - under + 1;
-					}
+					tc = max(min(tv.x, tv.y), tc) + 1e-4;
 				}
 				continue;
 			}

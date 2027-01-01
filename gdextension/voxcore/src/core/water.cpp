@@ -962,6 +962,7 @@ void WaterSim::tick() {
 		}
 		f = Fell();
 		bump(c);  // drawn without it from now on
+		shown_touch(c);
 		return true;
 	});
 	update_banks();
@@ -2878,8 +2879,13 @@ void WaterSim::flow() {
 			if (seen && !changed) {
 				bump(a.c);
 			}
-			if (!changed && a.V != a.V0) {
+			if (!changed && (seen || a.V != a.V0)) {  // (its flow stopping too: drawn running on else)
 				shown_touch(a.c);
+				for (int k = 0; seen && k < 4; ++k) {  // what runs out of it runs into them: their look too
+					if (const Col b = nbr(a.c, k); b.t->wet > 0) {
+						shown_touch(b);
+					}
+				}
 			}
 		}
 		st_.flow_moving_last += moving ? 1 : 0;
@@ -3499,18 +3505,22 @@ bool WaterSim::update_drift(const Col &c) {
 	d.foam += 0.3f * (foam - d.foam);
 	float hx = float(int32_t(d.word << 6) >> 26) * 0.25f, hz = float(int32_t(d.word) >> 26) * 0.25f;
 	const float off = std::hypot(d.vx - hx, d.vz - hz), speed = std::hypot(d.vx, d.vz);
-	if (off > 0.25f + 0.35f * std::hypot(hx, hz) || (speed < 0.1f && off > 0.f)) {
-		hx = speed < 0.1f ? 0.f : d.vx;
-		hz = speed < 0.1f ? 0.f : d.vz;
+	if (off > 0.25f + 0.35f * std::hypot(hx, hz) || (speed < 0.2f && off > 0.f)) {
+		hx = speed < 0.2f ? 0.f : d.vx;
+		hz = speed < 0.2f ? 0.f : d.vz;
 	}
 	const auto q6 = [](float m) { return uint32_t(std::clamp(int(std::lround(m * 4.f)), -32, 31)) & 63u; };
 	// A step down of a few voxels is no fall: water goes over it lying on it.
 	uint32_t fall = ((raw >> 4) & 255u) < 8u ? 0u : raw & 0xFFFFu;
 	if (fall & 15u) {
 		d.hold = 4;
+		d.land = s[(raw >> 14) & 1u].bottom;
 	} else if (d.hold > 0) {
-		d.hold--;
-		fall = d.word & 0xFFFFu;
+		// Only onto the water it fell on: on other water of the column (the pond over a shaft's mouth) it stood in the sky.
+		const WaterSpan *l = wet ? &s[(d.word >> 14) & 1u] : nullptr;
+		const bool same = l && l->depth > 0 && l->bottom == d.land;
+		d.hold = same ? uint8_t(d.hold - 1) : uint8_t(0);
+		fall = same ? d.word & 0xFFFFu : 0u;
 	}
 	d.word = fall | (uint32_t(std::clamp(int(d.foam + 0.5f), 0, 15)) << 16) | (q6(hx) << 20) | (q6(hz) << 26);
 	return d.hold > 0 || std::fabs(vx - d.vx) > 0.05f || std::fabs(vz - d.vz) > 0.05f || std::fabs(foam - d.foam) > 0.4f;
