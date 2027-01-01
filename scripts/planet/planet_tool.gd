@@ -1,13 +1,14 @@
 class_name PlanetTool
 extends Node
 
-## Digging and building on the planet (Docs/PlanetPlan.md step 4 and section 14): with the mouse
-## captured, the left button digs a sphere where the view meets the ground, up to REACH away (the ray
-## follows the planet's curve: VoxelRings.raycast), the right button fills one there with dirt; held
-## down they repeat, waiting for a big edit to be applied. Ctrl + wheel changes the size. Edits go
-## into the scene's list and every ring (PlanetScene.edit_sphere). B: the bucket (empty: scoops 1 m^3 of the
-## water aimed at; full: pours it over the ground aimed at). N: a spring on the ground aimed at, or
-## takes away the one there. F: a ball of water of the dig size (at most BALL_MAX) on the ground aimed at.
+## Digging and building on the planet (Docs/PlanetPlan.md step 4 and sections 14, 27), with what is in the hands
+## (PlayerItems): with the mouse captured, the left button digs a sphere where the view meets the ground (the ray
+## follows the planet's curve: VoxelRings.raycast), as big and as far away as the digger held can; with a scanner in hand it
+## scans. The right button opens the chest looked at, or uses the item in the main hand, else the off-hand's: fills a sphere
+## with it, puts it down, scoops and pours. Digging and building repeat while held, waiting for a big edit to be applied.
+## Ctrl + wheel changes the size. Edits go into the scene's list and every ring (PlanetScene.edit_sphere).
+## In creative, N: a spring on the ground aimed at, or takes away the one there; F: a ball of water of the dig size (at most
+## BALL_MAX) on the ground aimed at.
 
 const REACH := 2000.0
 const REPEAT_S := 0.12
@@ -16,21 +17,29 @@ const BALL_MAX := 8.0  ## metres: VoxelWater.pour_ball's biggest
 const VOXEL_M3 := 0.05 * 0.05 * 0.05
 const DUG_SHOWN_S := 2.5  ## how long what a dig took stays under the crosshair
 const ORES := [9, 10, 11, 12]  ## terrain_gen.h GMAT_COAL .. GMAT_GOLD
-## What the right button builds with (keys 1 to 8): name, colour, material.
-const MATERIALS := [
-	["dirt", Color(0.47, 0.34, 0.23), 2], ["rock", Color(0.55, 0.52, 0.49), 3], ["clear glass", Color(0.93, 0.98, 0.97), 13], ["red glass", Color(0.92, 0.16, 0.12), 13],
-	["amber glass", Color(0.98, 0.66, 0.14), 13], ["green glass", Color(0.22, 0.80, 0.32), 13], ["blue glass", Color(0.20, 0.38, 0.95), 13], ["violet glass", Color(0.66, 0.26, 0.92), 13]]
+const BARE_SIZE := 0.3  ## survival without a digger in hand
+const BARE_REACH := 5.0
 const SIZES := [0.15, 0.3, 0.5, 0.8, 1.2, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 20.0]
 
 var scene: PlanetScene
 var size_index := 2
 var last_distance := -1.0  ## metres to the last target (-1: none yet, or nothing within REACH)
-var bucket_units := 0  ## water in the bucket (VoxelWater units)
+## Water (VoxelWater units) in the bucket in hand, else in the first one carried.
+var bucket_units: int:
+	get:
+		var b := _bucket()
+		return int(b.data.get("units", 0)) if b != null else 0
+	set(v):
+		var b := _bucket()
+		if b != null:
+			b.data = {"units": v} if v > 0 else {}
+			scene.items.inv.changed.emit()
 var bucket_view: BucketView
 var last_action := ""
 var _water_key := 0  ## B, N or F waiting: water is touched between its ticks only, and not during a switch
 var _cooldown := 0.0
-var material_index := 0
+var _dig_held := false
+var _build_held := false
 var _crosshair: Label
 var _dug_label: Label
 var _dug := {}  ## material -> voxels, of the digs not long ago
@@ -41,6 +50,7 @@ var shown := false  ## the crosshair and that text without the mouse captured (p
 func _ready() -> void:
 	bucket_view = BucketView.new()
 	bucket_view.name = "Bucket"
+	bucket_view.by_hand = true
 	scene.camera.add_child(bucket_view)
 	var layer := CanvasLayer.new()
 	layer.layer = 90
@@ -92,28 +102,106 @@ static func volumes(of: Dictionary, sign_ := "") -> PackedStringArray:
 	return out
 
 
-## The value built with.
-func value() -> int:
-	return VoxelRings.make_value(MATERIALS[material_index][1], MATERIALS[material_index][2])
+func _bucket() -> ItemStack:
+	var inv := scene.items.inv
+	for s: ItemStack in [inv.main_hand(), inv.offhand()]:
+		if s != null and ItemCatalog.kind(s.id) == "bucket":
+			return s
+	for a: Dictionary in inv.all_addrs():
+		var s := inv.get_slot(a)
+		if a.area != &"chest" and s != null and ItemCatalog.kind(s.id) == "bucket":
+			return s
+	return null
+
+
+## The digger in hand; creative without one: the biggest; survival: bare hands. [biggest radius, reach, seconds between two].
+func digger() -> Array:
+	var s := scene.items.inv.main_hand()
+	var d := ItemCatalog.get_def(s.id) if s != null else {}
+	if d.get("kind", "") == "digger":
+		return [d.size, d.reach, d.repeat]
+	return [SIZES[-1], REACH, REPEAT_S] if scene.items.inv.creative else [BARE_SIZE, BARE_REACH, 0.35]
 
 
 func radius() -> float:
-	return SIZES[size_index]
+	return minf(SIZES[size_index], digger()[0])
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not scene.camera.is_captured():
 		return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode >= KEY_1 and event.keycode < KEY_1 + MATERIALS.size():
-		material_index = event.keycode - KEY_1
-		last_action = "building with %s" % MATERIALS[material_index][0]
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_B, KEY_N, KEY_F]:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_N, KEY_F] and scene.items.inv.creative:
 		_water_key = event.keycode
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			_press_left()
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			_press_right()
 	if event is InputEventMouseButton and event.pressed and event.ctrl_pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			size_index = mini(size_index + 1, SIZES.size() - 1)
+			while size_index < SIZES.size() - 1:  # (from past what this digger can: to its biggest)
+				size_index += 1
+				if SIZES[size_index] <= digger()[0]:
+					break
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			size_index = maxi(size_index - 1, 0)
+			while size_index > 0:
+				size_index -= 1
+				if SIZES[size_index] < digger()[0]:
+					break
+
+
+## A press of the left button that is not a dig: a scan, or the chest looked at broken. Digging is `_process`'s.
+func _press_left() -> void:
+	_dig_held = false
+	var items := scene.items
+	var main := items.inv.main_hand()
+	items.held.swing()
+	if main != null and ItemCatalog.kind(main.id) == "scanner":
+		items.scanner.pulse(main.id)
+		return
+	var key := items.thing_looked_at(_ground_d())
+	if key != "":
+		items.placed.break_thing(key)
+		return
+	_dig_held = true
+
+
+## A press of the right button: what is looked at opened, or the item in hand used. Building is `_process`'s.
+func _press_right() -> void:
+	_build_held = false
+	var items := scene.items
+	var key := items.thing_looked_at(_ground_d())
+	if key != "":
+		items.open_thing(key)
+		return
+	var main := items.inv.main_hand()
+	if main != null and ItemCatalog.kind(main.id) == "scanner":
+		items.scanner.next_kind()
+		return
+	var a := items.use_addr()
+	var s := items.inv.get_slot(a) if not a.is_empty() else null
+	if s == null:
+		return
+	items.held.swing()
+	match ItemCatalog.kind(s.id):
+		"block":
+			_build_held = true
+		"chest", "station", "backpack":
+			items.put_down(a, _aim(REACH))
+		"bucket":
+			_water_key = KEY_B
+		"fluid":
+			_water_key = KEY_N if s.id == &"spring" else KEY_F
+
+
+func _aim(reach: float) -> Dictionary:
+	var cam := scene.camera
+	return scene.world.raycast(cam.global_position, -cam.global_basis.z, reach)
+
+
+func _ground_d() -> float:
+	var hit := _aim(8.0)
+	return scene.camera.global_position.distance_to(hit.position) if not hit.is_empty() else INF
 
 
 func _process(delta: float) -> void:
@@ -122,6 +210,8 @@ func _process(delta: float) -> void:
 	_dug_label.visible = _crosshair.visible and _dug_left > 0.0
 	if _dug_left <= 0.0 and not _dug.is_empty():
 		_dug.clear()
+	var main := scene.items.inv.main_hand()
+	bucket_view.held = main != null and ItemCatalog.kind(main.id) == "bucket"
 	bucket_view.fill = float(bucket_units) / float(maxi(1, scene.water.get_bucket_units()))
 	if _water_key != 0 and water_ready():
 		if _water_key == KEY_B:
@@ -130,24 +220,29 @@ func _process(delta: float) -> void:
 			use_ball()
 		else:
 			use_spring()
+		scene.items.say(last_action)
 		scene.saver.changed()
 		_water_key = 0
 	_cooldown -= delta
 	if _cooldown > 0.0 or scene.world == null or not scene.camera.is_captured():
 		return
-	var dig := Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
-	var build := Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	_dig_held = _dig_held and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
+	_build_held = _build_held and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
+	var dig := _dig_held
+	var build := _build_held
 	# Held: the next one waits until the last big one is applied (no backlog grows).
 	if (dig or build) and int(scene.world.get_frame_stats().get("edits_queued", 0)) == 0:
 		use(dig)
+		scene.items.held.swing()
 
 
 ## One dig (true) or fill (false) where the camera looks. Returns whether it was done: false with
-## nothing within REACH, or when a fill would bury the walker.
+## nothing within reach, nothing to fill with, or when a fill would bury the walker.
 func use(dig: bool) -> bool:
-	_cooldown = REPEAT_S
+	var with := digger()
+	_cooldown = with[2]
 	var cam := scene.camera
-	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, REACH)
+	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, with[1])
 	last_distance = -1.0
 	if hit.is_empty():
 		return false
@@ -158,9 +253,20 @@ func use(dig: bool) -> bool:
 		return true
 	# Around the open voxel in front of the surface, as the flat world's tool.
 	at = scene.world.grid_to_world(Vector3(hit.before) + Vector3.ONE * 0.5)
+	var items := scene.items
+	var a := items.use_addr()
+	var s := items.inv.get_slot(a) if not a.is_empty() else null
+	if s == null or ItemCatalog.kind(s.id) != "block":
+		return false
+	var r := items.build_radius(s, radius())
+	if r <= 0.0:
+		items.say("Not enough %s left" % str(ItemCatalog.get_def(s.id).name).to_lower())
+		return false
 	if _buries_walker(at):
 		return false
-	scene.link.edit(at, radius(), 1, value())
+	var value := ItemCatalog.value_of(s.id)
+	items.pay(a, r)
+	scene.link.edit(at, r, 1, value)
 	return true
 
 
@@ -168,8 +274,10 @@ func water_ready() -> bool:
 	return not scene.water.is_busy() and not scene.water.get_paused()
 
 
-## B. Only while water_ready().
+## The bucket. Only while water_ready().
 func use_bucket() -> void:
+	if _bucket() == null:
+		return
 	var water := scene.water
 	var cam := scene.camera
 	var dir := -cam.global_basis.z
@@ -178,7 +286,7 @@ func use_bucket() -> void:
 	if bucket_units == 0:
 		var w: Dictionary = water.raycast(cam.global_position, dir, minf(BUCKET_REACH, ground_d + 0.1))
 		if w.is_empty():
-			last_action = "the bucket is empty: aim at water within %.0f m (N makes a spring)" % BUCKET_REACH
+			last_action = "the bucket is empty: aim at water within %.0f m" % BUCKET_REACH
 			bucket_view.shown()
 			return
 		bucket_units = maxi(0, water.scoop(w.column, w.bottom, water.get_bucket_units()))

@@ -37,6 +37,7 @@ var scene: Node  ## the VoxelScene, RingScene or PlanetScene (camera, USED_SETTI
 var _root: Control
 var _rows := {}  ## id -> the control showing its value
 var _was_captured := false
+var _mode: Button  ## the planet: creative or survival
 var _quiet := false  ## setting a control from code: do not write the setting back
 
 
@@ -87,6 +88,13 @@ func _ready() -> void:
 	reset.text = "Reset to defaults"
 	reset.pressed.connect(_reset)
 	buttons.add_child(reset)
+	if "items" in scene:
+		_mode = Button.new()
+		_mode.pressed.connect(func() -> void:
+			scene.items.set_creative(not scene.items.inv.creative)
+			_name_mode())
+		buttons.add_child(_mode)
+		buttons.move_child(_mode, 0)
 	var resume := Button.new()
 	resume.text = "Resume (Esc)"
 	resume.pressed.connect(close)
@@ -233,7 +241,13 @@ func _input(event: InputEvent) -> void:
 		open()
 
 
+func _name_mode() -> void:
+	_mode.text = "This planet: creative (change to survival)" if scene.items.inv.creative else "This planet: survival (change to creative)"
+
+
 func open() -> void:
+	if _mode != null:
+		_name_mode()
 	var cam: Node = scene.camera  # a FreeFlyCamera or a PlanetCamera
 	_was_captured = cam.is_captured()
 	cam.set_captured(false)

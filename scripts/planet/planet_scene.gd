@@ -14,7 +14,7 @@ extends Node3D
 ##
 ## The camera starts in orbit; fly down to the ground (no collision). V: walk on the ground under the
 ## camera (PlanetWalker) or fly again; with the mouse captured the left button digs and the right
-## builds, up to 2 km away (PlanetTool; Ctrl + wheel: size, to 20 m). T (Shift + T: back) jumps to the next place where the
+## builds, up to 2 km away (PlanetTool; Ctrl + wheel: size, to 20 m), with what the hands hold (PlayerItems, section 27). T (Shift + T: back) jumps to the next place where the
 ## cube's faces meet (the 12 edges, then the 8 corners: where the cube's grid was most skewed). M shows
 ## beacons at the cube's 8 corners (pillars from the sea floor up, labels seen through the ground: the
 ## corner's name, the sea's depth there and the distance to it). Edits are kept per area
@@ -24,7 +24,7 @@ extends Node3D
 ##
 ## Pieces dug loose fall and settle, water flows and the sea has waves (Docs/PlanetPlan.md section 17):
 ## both are simulated in the current area's grid, where down is -y (VoxelPhysics, VoxelWater, one of each
-## per set of rings), and taken over to the next area's at a switch. B: the bucket, N: a spring (PlanetTool).
+## per set of rings), and taken over to the next area's at a switch. The bucket and springs: PlanetTool.
 ##
 ## The planet is saved by itself and is there again the next time (PlanetSaver, section 20). F8: save now.
 ##
@@ -68,14 +68,20 @@ const MENU_KEYS := [
 	["W A S D", "move"],
 	["Space / E, C / Q", "up, down (flying); Space jumps when walking"],
 	["Shift, Alt", "fast, slow"],
-	["Mouse wheel", "speed (flying), dig size (mouse captured)"],
+	["Mouse wheel", "the slot in hand"],
+	["Ctrl, Shift + wheel", "dig size, flying speed"],
 	["V", "walk / fly"],
-	["Left / right button", "dig / build (mouse captured)"],
-	["1 to 8", "build with dirt, rock, or clear, red, amber, green, blue, violet glass"],
-	["B", "bucket: scoop up water, press again to pour it"],
+	["Left / right button", "dig, scan, break a chest / build, put down, open, scoop or pour"],
+	["1 to 9", "the slot in hand"],
+	["X, Shift+X", "the other hotbar, the other off-hand slot"],
+	["Z", "the off-hand up (the right button uses it) or down"],
+	["B", "the quick slot out (the bucket, in creative), or away"],
+	["Tab, I (E on foot)", "inventory and crafting"],
+	["G", "scan for ore with the best scanner you carry"],
+	["Q (on foot)", "throw one of what is in hand; Ctrl: all of it"],
 	["L", "light the lantern, or put it out"],
-	["N", "put (or take away) a spring where you aim"],
-	["F", "place a ball of water where you aim, as big as the dig size (up to 8 m)"],
+	["N", "creative: put (or take away) a spring where you aim"],
+	["F", "creative: place a ball of water where you aim, as big as the dig size (up to 8 m)"],
 	["T, Shift+T", "next, last cube seam"],
 	["M", "the cube corners' beacons"],
 	["F8", "save"],
@@ -137,6 +143,7 @@ var _last_cam := Vector3.ZERO
 var edits := VoxelPlanetEdits.new()
 var walker: PlanetWalker
 var tool: PlanetTool
+var items: PlayerItems
 var lantern: Lantern
 var saver: PlanetSaver
 ## Every edit goes through here: alone it is made at once; with others the host makes it (Docs/MultiplayerPlan.md).
@@ -204,13 +211,19 @@ func _ready() -> void:
 	walker.name = "Walker"
 	walker.scene = self
 	add_child(walker)
+	options = OptionsMenu.new()
+	options.scene = self
+	lantern = Lantern.new()
+	lantern.scene = self
+	camera.add_child(lantern)
+	items = PlayerItems.new()
+	items.name = "Items"
+	items.scene = self
+	add_child(items)
 	tool = PlanetTool.new()
 	tool.name = "Tool"
 	tool.scene = self
 	add_child(tool)
-	lantern = Lantern.new()
-	lantern.scene = self
-	camera.add_child(lantern)
 	var eye := EyeLight.new()
 	eye.scene = self
 	add_child(eye)
@@ -218,8 +231,6 @@ func _ready() -> void:
 	add_child(saver)  # after them: it leaves the tree before they do, and saves
 	_last_cam = camera.global_position  # no jump: the rings are around it already
 
-	options = OptionsMenu.new()
-	options.scene = self
 	add_child(options)
 	var watch := RayWatch.new()
 	watch.scene = self
@@ -235,8 +246,7 @@ func _ready() -> void:
 	_hud.add_theme_font_size_override("font_size", 14)
 	_hud.add_theme_color_override("font_color", Color(1, 1, 1, 0.85))
 	_hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
-	_hud.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_hud.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 10)
+	_hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 10)
 	hud_layer.add_child(_hud)
 	if "--planet-closeups" in OS.get_cmdline_user_args():
 		var close_node: Node = load("res://tools/shots/planet_closeups.gd").new()
@@ -318,7 +328,10 @@ func _take_dug() -> void:
 		from.append(box[2])
 	if not _import_from.is_empty():
 		from.append(_import_from[2])
+	var counting := false
 	for r in from:
+		items.add_filled(r.take_filled())
+		counting = counting or r.is_counting_digs()
 		var got := r.take_dug()
 		if got.is_empty():
 			continue
@@ -326,6 +339,9 @@ func _take_dug() -> void:
 			mined[m] = int(mined.get(m, 0)) + int(got[m])
 		saver.changed()
 		tool.dug(got)
+		items.add_dug(got)
+	if not counting:
+		items.settle_builds()
 
 
 ## Every dig made so far is in `mined` (the scene ends: a few ms waited for).
@@ -801,11 +817,11 @@ func _process(delta: float) -> void:
 	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position
 	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else "flying %.0f m/s" % camera.speed
-	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s, building with %s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nV walk/fly, T next cube seam, M cube corner beacons, B bucket (%.1f m³), N spring, L lantern, F8 save%s" % [
+	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nTab inventory, G scan, V walk/fly, L lantern, T next cube seam, M cube corner beacons, F8 save, Esc options%s" % [
 			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
 			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), tool.radius(),
-			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance, PlanetTool.MATERIALS[tool.material_index][0],
+			"" if tool.last_distance < 0.0 else " (last %.0f m away)" % tool.last_distance,
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0)),
 			"" if int(physics.get_body_stats().get("bodies", 0)) == 0 else ", %d loose pieces" % int(physics.get_body_stats().bodies),
-			tool.bucket_units * water.get_unit_m3(), ("" if mined.is_empty() else "\ndug: " + ", ".join(PlanetTool.volumes(mined))) + ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble) + ("" if saver.note == "" else "\n" + saver.note)]
+			("" if mined.is_empty() else "\ndug: " + ", ".join(PlanetTool.volumes(mined))) + ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble) + ("" if saver.note == "" else "\n" + saver.note)]

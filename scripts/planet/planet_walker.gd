@@ -97,7 +97,8 @@ func _physics_process(delta: float) -> void:
 			elif Input.is_key_pressed(KEY_C):
 				v_up = minf(v_up, -SWIM_UP)
 	velocity = v_tan + up * v_up
-	var move := velocity * delta
+	var held: Array = scene.items.placed.hold(feet, velocity * delta)  # chests and the like
+	var move: Vector3 = held[0]
 
 	# The move in the rings' grid: the body's centre and where the move would take it.
 	var world := scene.world
@@ -124,7 +125,9 @@ func _physics_process(delta: float) -> void:
 	var new_up := c.normalized()
 	feet = c - new_up * (HEIGHT * 0.5)
 	var hit: Vector3i = r.hit
-	grounded = bool(r.grounded)
+	grounded = bool(r.grounded) or held[1]
+	if held[1]:
+		velocity -= new_up * velocity.dot(new_up)
 	if float(r.stepped) > 0.0:
 		frames_stepped += 1
 	if hit.y == 1:

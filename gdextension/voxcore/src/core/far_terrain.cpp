@@ -125,12 +125,13 @@ int dig_layers(const EditOp &op) {
 	return hi[2] <= lo[2] ? 0 : ((hi[2] - 1) >> 4) - (lo[2] >> 4) + 1;
 }
 
-void count_dig(const TerrainGen &gen, const EditList *before, const EditOp &op, int first, int end, DigCount &out) {
+void count_dig(const TerrainGen &gen, const EditList *before, const EditOp &op, int first, int end, DigCount &out, DigCount *made) {
 	int32_t lo[3], hi[3];
 	op.bounds(lo, hi);
 	if (hi[0] <= lo[0] || hi[1] <= lo[1] || hi[2] <= lo[2]) {
 		return;
 	}
+	uint64_t *const filled = made && op.mode == EditMode::Fill ? &(*made)[value_material(op.value)] : nullptr;
 	std::vector<uint32_t> near;  // the ops before it that touch it at all
 	if (before) {
 		before->touching(0, 0, lo, hi, near);
@@ -159,16 +160,21 @@ void count_dig(const TerrainGen &gen, const EditList *before, const EditOp &op, 
 				}
 				Value u = 0;
 				const NodeKind kind = gen.classify_brick(col, by, u);
-				if (which.empty() && kind == NodeKind::Empty) {
+				if (which.empty() && kind == NodeKind::Empty && !filled) {
 					continue;
 				}
 				// All of a brick of one value: a ball or a box holds it when it holds its corners.
-				bool whole = which.empty() && kind == NodeKind::Uniform && op.shape != EditShape::Delta;
+				bool whole = which.empty() && kind != NodeKind::Mixed && op.shape != EditShape::Delta;
 				for (int c = 0; c < 8 && whole; ++c) {
 					whole = op.contains(0, o[0] + (c & 1) * 15, o[1] + ((c >> 1) & 1) * 15, o[2] + (c >> 2) * 15);
 				}
 				if (whole) {
-					out[value_material(u)] += BRICK_VOXELS;
+					if (kind == NodeKind::Uniform) {
+						out[value_material(u)] += BRICK_VOXELS;
+					}
+					if (filled) {
+						*filled += BRICK_VOXELS;
+					}
 					continue;
 				}
 				if (kind == NodeKind::Mixed) {
@@ -183,8 +189,13 @@ void count_dig(const TerrainGen &gen, const EditList *before, const EditOp &op, 
 					for (int y = 0; y < BRICK_VOX; ++y) {
 						for (int x = 0; x < BRICK_VOX; ++x) {
 							const Value v = dense[dense_index(x, y, z)];
-							if (v != 0 && op.contains(0, o[0] + x, o[1] + y, o[2] + z)) {
-								out[value_material(v)]++;
+							if ((v != 0 || filled) && op.contains(0, o[0] + x, o[1] + y, o[2] + z)) {
+								if (v != 0) {
+									out[value_material(v)]++;
+								}
+								if (filled) {
+									++*filled;
+								}
 							}
 						}
 					}

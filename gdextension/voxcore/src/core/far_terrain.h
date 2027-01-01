@@ -43,8 +43,10 @@ void generate_brick_values(const TerrainGen &gen, const EditList *ops, int32_t b
 // What a carve takes (Docs/PlanetPlan.md section 24): the solid level-0 voxels inside `op`, by material, in the world
 // the generator and `before` (the log up to it) make. The same wherever it is and whatever the rings hold. A worker job.
 using DigCount = std::array<uint64_t, 256>;
+// A fill takes too: what was ground inside it is its material now. `made` (fills only): every voxel inside it, under its
+// own material.
 // Of the op's layers of bricks (z, from its lowest on) only [first, end).
-void count_dig(const TerrainGen &gen, const EditList *before, const EditOp &op, int first, int end, DigCount &out);
+void count_dig(const TerrainGen &gen, const EditList *before, const EditOp &op, int first, int end, DigCount &out, DigCount *made = nullptr);
 int dig_layers(const EditOp &op);
 
 // Log compaction (Docs/BackendPlan.md B4): one Delta op equal, at level 0, to ops [0, n) of `ops`

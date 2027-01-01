@@ -213,6 +213,19 @@ public:
 	void count_dig(const EditOp &op);
 	// What the counts finished since the last call came to, added up; false when none has.
 	bool take_dug(std::array<uint64_t, 256> &out);
+	// The same of fills: the voxels they made, under their own material, and the ground that was there and is theirs now.
+	bool take_filled(std::array<uint64_t, 256> &made, std::array<uint64_t, 256> &took);
+	// The ore left in the deposits within `radius` metres of world point `p`, counted deposit by deposit on the workers, the
+	// log as it is now: what is there, not what the generator put there. How many are looked at. Planet only. Main thread.
+	struct OreFound {
+		double at[3];
+		double radius;
+		uint32_t material;
+		uint64_t voxels;
+	};
+	int scan_ore(const PlanetFace &chart, const double p[3], double radius);
+	void take_ore(std::vector<OreFound> &out);  // those counted since the last call; a deposit with nothing left is left out
+	int ore_scanning() const { return ore_scanning_.load(); }  // deposits not counted yet
 	int digs_counting() const { return digs_counting_.load(); }  // jobs: on the workers, or finished and not taken
 	double dig_count_ms() const { std::lock_guard<std::mutex> lock(results_mutex_); return dig_ms_; }  // of the workers, all digs so far
 	// Finished far detections: each piece leaves the world (one carve op, every ring) and is appended to `out`.
@@ -333,6 +346,10 @@ private:
 	double dig_ms_ = 0;                // under results_mutex_
 	std::array<uint64_t, 256> dug_{};  // under results_mutex_
 	int dug_n_ = 0;                    // ... digs in it
+	std::array<uint64_t, 256> filled_{}, filled_took_{};  // under results_mutex_
+	int filled_n_ = 0;
+	std::vector<OreFound> ore_found_;  // under results_mutex_
+	std::atomic<int> ore_scanning_{ 0 };
 	std::unique_ptr<JobPool> pool_;
 	mutable std::mutex results_mutex_;
 	std::vector<std::unique_ptr<Build>> results_;

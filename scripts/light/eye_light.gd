@@ -2,7 +2,7 @@ class_name EyeLight
 extends Node
 
 ## How much sky there is where the camera is, for what the sky pass cannot know: the haze between the eye and a cave's walls
-## and the bucket in the hand (Godot's meshes, which no voxel shades). RAYS rays through the voxels up into the sky, always the
+## and what is in the hands (Godot's meshes, which no voxel shades). RAYS rays through the voxels up into the sky, always the
 ## same ones, one a frame, or all after a jump. In both worlds.
 
 const RAYS := 32
@@ -40,7 +40,10 @@ func _process(_delta: float) -> void:
 	if tool != null:
 		var l: Lantern = scene.lantern
 		var least: float = scene.renderer.get_sky_floor() if scene.renderer.get_ambient_shade() == 2 else 1.0
-		tool.bucket_view.set_light(Color.WHITE * lerpf(least, 1.0, open) + Lantern.TINT * (0.6 * l.burn if l.mode() > 0 else 0.0))
+		var c := Color.WHITE * lerpf(least, 1.0, open) + Lantern.TINT * (0.6 * l.burn if l.mode() > 0 else 0.0)
+		tool.bucket_view.set_light(c)
+		if "items" in scene:
+			scene.items.held.set_light(c)
 
 
 ## Evenly over the upper half, turned by the golden angle.

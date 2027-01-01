@@ -4,6 +4,7 @@
 #include "core/bodies.h"
 #include "core/far_terrain.h"
 #include "core/planet.h"
+#include "core/planet_edits.h"
 
 #include <algorithm>
 #include <bit>
@@ -1015,13 +1016,16 @@ void RingSet::count_dig(const EditOp &op) {
 		pool_->push(2, [this, op, before, first]() {  // after the rings' builds and what the dig cut loose
 			const auto t0 = std::chrono::steady_clock::now();
 			std::array<uint64_t, 256> n{};
-			vox::count_dig(gen_, before.get(), op, first, first + DIG_JOB_LAYERS, n);
+			std::array<uint64_t, 256> made{};
+			vox::count_dig(gen_, before.get(), op, first, first + DIG_JOB_LAYERS, n, &made);
 			WorkerLock lock(results_mutex_);
 			dig_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			std::array<uint64_t, 256> &to = op.mode == EditMode::Fill ? filled_took_ : dug_;
 			for (size_t m = 0; m < n.size(); ++m) {
-				dug_[m] += n[m];
+				to[m] += n[m];
+				filled_[m] += made[m];
 			}
-			dug_n_++;
+			(op.mode == EditMode::Fill ? filled_n_ : dug_n_)++;
 		});
 	}
 }
@@ -1039,6 +1043,54 @@ bool RingSet::take_dug(std::array<uint64_t, 256> &out) {
 	digs_counting_ -= dug_n_;
 	dug_n_ = 0;
 	return true;
+}
+
+bool RingSet::take_filled(std::array<uint64_t, 256> &made, std::array<uint64_t, 256> &took) {
+	if (digs_counting_.load() == 0) {
+		return false;
+	}
+	WorkerLock lock(results_mutex_);
+	if (filled_n_ == 0) {
+		return false;
+	}
+	made = filled_;
+	took = filled_took_;
+	filled_.fill(0);
+	filled_took_.fill(0);
+	digs_counting_ -= filled_n_;
+	filled_n_ = 0;
+	return true;
+}
+
+int RingSet::scan_ore(const PlanetFace &chart, const double p[3], double radius) {
+	std::vector<TerrainGen::OreLump> lumps;
+	TerrainGen::ore_within(gen_.seed(), p, radius, lumps);
+	const std::shared_ptr<const EditList> log = edits_.snapshot();
+	int n = 0;
+	for (const TerrainGen::OreLump &l : lumps) {
+		EditOp op;  // the ball it lies in, as a dig would take it
+		if (!planet_sphere_op(chart, l.at, l.radius + 0.1, EditMode::Carve, 0, op)) {
+			continue;  // past this grid's reach
+		}
+		ore_scanning_++;
+		++n;
+		pool_->push(2, [this, op, log, l]() {
+			std::array<uint64_t, 256> c{};
+			vox::count_dig(gen_, log.get(), op, 0, dig_layers(op), c);
+			WorkerLock lock(results_mutex_);
+			if (c[l.material] > 0) {
+				ore_found_.push_back({ { l.at[0], l.at[1], l.at[2] }, l.radius, l.material, c[l.material] });
+			}
+			ore_scanning_--;
+		});
+	}
+	return n;
+}
+
+void RingSet::take_ore(std::vector<OreFound> &out) {
+	WorkerLock lock(results_mutex_);
+	out.swap(ore_found_);
+	ore_found_.clear();
 }
 
 struct RingSet::DetectSource {

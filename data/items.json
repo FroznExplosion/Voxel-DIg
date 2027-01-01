@@ -1,0 +1,39 @@
+{
+	"items": {
+		"dirt": { "name": "Dirt", "kind": "block", "material": 2, "gives": [1, 2], "colour": "#78573b", "bulk": true, "description": "Dug ground, turf too." },
+		"rock": { "name": "Rock", "kind": "block", "material": 3, "colour": "#8c857d", "bulk": true, "description": "Workbenches, furnaces and chests are made of it." },
+		"sand": { "name": "Sand", "kind": "block", "material": 7, "colour": "#dbc78c", "bulk": true, "description": "Smelts to glass." },
+		"snow": { "name": "Snow", "kind": "block", "material": 8, "colour": "#f0f2f7", "bulk": true },
+		"glass": { "name": "Clear glass", "kind": "block", "material": 13, "colour": "#edfaf7", "description": "Light goes through it. Glass dug out is clear again." },
+		"red_glass": { "name": "Red glass", "kind": "block", "material": 13, "colour": "#eb291f", "tint": true },
+		"amber_glass": { "name": "Amber glass", "kind": "block", "material": 13, "colour": "#faa824", "tint": true },
+		"green_glass": { "name": "Green glass", "kind": "block", "material": 13, "colour": "#38cc52", "tint": true },
+		"blue_glass": { "name": "Blue glass", "kind": "block", "material": 13, "colour": "#3361f2", "tint": true },
+		"violet_glass": { "name": "Violet glass", "kind": "block", "material": 13, "colour": "#a842eb", "tint": true },
+		"spring": { "name": "Spring", "kind": "fluid", "colour": "#2673d9", "max_stack": 1, "creative": true, "description": "Creative. Right-click the ground: water comes out there. Again: it is taken away." },
+		"water_ball": { "name": "Ball of water", "kind": "fluid", "colour": "#66b3f2", "max_stack": 1, "creative": true, "description": "Creative. Right-click: water as big as the dig size, up to 8 m." },
+
+		"coal": { "name": "Coal", "kind": "block", "material": 9, "category": "materials", "model": "ore", "colour": "#2e2b30", "description": "Burns in a furnace: 50 L for 8 smelts." },
+		"iron_ore": { "name": "Iron ore", "kind": "block", "material": 10, "category": "materials", "model": "ore", "colour": "#a85434", "description": "Smelts to iron: 100 L an ingot." },
+		"copper_ore": { "name": "Copper ore", "kind": "block", "material": 11, "category": "materials", "model": "ore", "colour": "#409c7e", "description": "Smelts to copper: 100 L an ingot." },
+		"gold_ore": { "name": "Gold ore", "kind": "block", "material": 12, "category": "materials", "model": "ore", "colour": "#ecbc34", "description": "Smelts to gold: 100 L an ingot. Small lumps, never high up." },
+		"iron_ingot": { "name": "Iron ingot", "kind": "misc", "model": "ingot", "colour": "#d8d8dc" },
+		"copper_ingot": { "name": "Copper ingot", "kind": "misc", "model": "ingot", "colour": "#d4804e" },
+		"gold_ingot": { "name": "Gold ingot", "kind": "misc", "model": "ingot", "colour": "#f2c84b" },
+
+		"hand_drill": { "name": "Hand drill", "kind": "digger", "size": 0.5, "reach": 8, "repeat": 0.25, "colour": "#9aa0a8", "description": "Digs balls of up to 0.5 m, 8 m away. Ctrl + wheel: the size." },
+		"iron_drill": { "name": "Iron drill", "kind": "digger", "size": 1.2, "reach": 20, "repeat": 0.18, "colour": "#d8d8dc", "description": "Digs balls of up to 1.2 m, 20 m away." },
+		"gold_drill": { "name": "Gold drill", "kind": "digger", "size": 3.0, "reach": 60, "repeat": 0.14, "colour": "#f2c84b", "description": "Digs balls of up to 3 m, 60 m away." },
+		"creative_digger": { "name": "Creative digger", "kind": "digger", "size": 20, "reach": 2000, "repeat": 0.12, "colour": "#b06be0", "creative": true, "description": "Creative. Digs balls of up to 20 m, 2 km away." },
+		"scanner": { "name": "Ore scanner", "kind": "scanner", "range": 30, "colour": "#4fb8d8", "description": "Click: shows the ore within 30 m through the ground. Right-click: which ore to look for." },
+		"deep_scanner": { "name": "Deep scanner", "kind": "scanner", "range": 60, "amounts": true, "colour": "#e8c040", "description": "Click: shows the ore within 60 m and how much is left of it. Right-click: which ore to look for." },
+		"bucket": { "name": "Bucket", "kind": "bucket", "max_stack": 1, "colour": "#8c8c99", "description": "Right-click water: takes up to 1 m³. Right-click the ground: pours it." },
+		"small_backpack": { "name": "Small backpack", "kind": "backpack", "slots": 9, "colour": "#8b5a33", "description": "Worn: 9 slots. What is in it goes where it goes." },
+		"medium_backpack": { "name": "Medium backpack", "kind": "backpack", "slots": 18, "colour": "#5f6f3a", "description": "Worn: 18 slots. What is in it goes where it goes." },
+		"large_backpack": { "name": "Large backpack", "kind": "backpack", "slots": 27, "colour": "#34506b", "description": "Worn: 27 slots. What is in it goes where it goes." },
+
+		"chest": { "name": "Chest", "kind": "chest", "colour": "#8a5a2b", "description": "Holds 27 stacks. Right-click the ground to put it down, right-click it to open." },
+		"workbench": { "name": "Workbench", "kind": "station", "model": "table", "grid": 3, "colour": "#9a7448", "description": "Put it down and right-click it: a 3 x 3 crafting grid." },
+		"furnace": { "name": "Furnace", "kind": "station", "model": "furnace", "smelter": true, "colour": "#6b6b70", "description": "Put it down and right-click it: ore or sand on top, coal below. It smelts on while you are elsewhere on the planet." }
+	}
+}

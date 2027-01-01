@@ -1,0 +1,21 @@
+{
+	"recipes": [
+		{ "name": "Workbench", "output": "workbench", "pattern": ["RR", "RR"], "key": { "R": { "item": "rock", "count": 100 } } },
+		{ "name": "Furnace", "station": "workbench", "output": "furnace", "pattern": ["RRR", "R R", "RRR"], "key": { "R": { "item": "rock", "count": 100 } } },
+		{ "name": "Chest", "station": "workbench", "output": "chest", "pattern": ["RRR", "RIR", "RRR"], "key": { "R": { "item": "rock", "count": 50 }, "I": { "item": "iron_ingot", "count": 1 } } },
+		{ "name": "Hand drill", "station": "workbench", "output": "hand_drill", "pattern": ["IR", " R"], "key": { "R": { "item": "rock", "count": 50 }, "I": { "item": "iron_ingot", "count": 2 } } },
+		{ "name": "Iron drill", "station": "workbench", "output": "iron_drill", "pattern": ["ICI", " D "], "key": { "I": { "item": "iron_ingot", "count": 4 }, "C": { "item": "copper_ingot", "count": 2 }, "D": { "item": "hand_drill", "count": 1 } } },
+		{ "name": "Gold drill", "station": "workbench", "output": "gold_drill", "pattern": ["GIG", "GDG"], "key": { "G": { "item": "gold_ingot", "count": 2 }, "I": { "item": "iron_ingot", "count": 6 }, "D": { "item": "iron_drill", "count": 1 } } },
+		{ "name": "Ore scanner", "station": "workbench", "output": "scanner", "pattern": ["CIC"], "key": { "C": { "item": "copper_ingot", "count": 1 }, "I": { "item": "iron_ingot", "count": 1 } } },
+		{ "name": "Deep scanner", "station": "workbench", "output": "deep_scanner", "pattern": ["CGC", " S "], "key": { "C": { "item": "copper_ingot", "count": 4 }, "G": { "item": "gold_ingot", "count": 2 }, "S": { "item": "scanner", "count": 1 } } },
+		{ "name": "Bucket", "station": "workbench", "output": "bucket", "pattern": ["I I", " I "], "key": { "I": { "item": "iron_ingot", "count": 1 } } },
+		{ "name": "Small backpack", "station": "workbench", "output": "small_backpack", "pattern": ["CC", "CC"], "key": { "C": { "item": "copper_ingot", "count": 1 } } },
+		{ "name": "Medium backpack", "station": "workbench", "output": "medium_backpack", "keep_contents": true, "pattern": ["IBI", " I "], "key": { "I": { "item": "iron_ingot", "count": 2 }, "B": { "item": "small_backpack", "count": 1 } } },
+		{ "name": "Large backpack", "station": "workbench", "output": "large_backpack", "keep_contents": true, "pattern": ["GBG", " G "], "key": { "G": { "item": "gold_ingot", "count": 1 }, "B": { "item": "medium_backpack", "count": 1 } } },
+		{ "name": "Red glass", "output": "red_glass", "count": 100, "inputs": { "glass": 100, "iron_ore": 20 } },
+		{ "name": "Amber glass", "output": "amber_glass", "count": 100, "inputs": { "glass": 100, "gold_ore": 10 } },
+		{ "name": "Green glass", "output": "green_glass", "count": 100, "inputs": { "glass": 100, "copper_ore": 20 } },
+		{ "name": "Blue glass", "output": "blue_glass", "count": 100, "inputs": { "glass": 100, "copper_ore": 20, "coal": 20 } },
+		{ "name": "Violet glass", "output": "violet_glass", "count": 100, "inputs": { "glass": 100, "copper_ore": 20, "iron_ore": 20 } }
+	]
+}
