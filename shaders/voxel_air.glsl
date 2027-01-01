@@ -168,6 +168,12 @@ Ray ray_of(ivec2 px) {
 	return r;
 }
 
+// Metres along a ray to the shell the clouds are in: where the sky is taken to be.
+float shell_way(vec3 o, vec3 rd) {
+	const vec2 shell = air_shell(o, rd, CLOUD_LOW), over = air_shell(o, rd, CLOUD_HIGH);
+	return shell.y > 0.0 ? (shell.x > 0.0 ? max(over.x, 1.0) : shell.y) : (over.y > 0.0 ? max(over.x, 0.5 * over.y) : 5000.0);
+}
+
 // Metres from the eye of what a pixel shows; 0: the sky.
 float shown_at(ivec2 px) {
 	const float d = imageLoad(out_depth, px).r;
@@ -371,12 +377,13 @@ void march_air(ivec2 h) {
 	const float weight = a.weight + clouds.weight;
 	const float met = weight > 0.0 ? (a.far + clouds.far) / weight : 0.0;
 
-	// Last frame's here: where the cloud was (the sky behind), or the ground.
-	const float t_at = shown > 0.0 ? shown : (met > 0.0 ? met : 3000.0);
+	// Last frame's here: where the ground was, or the cloud: its own distance, never one with the fog before it averaged in
+	// (a step to the side then looked up far beside it, and clouds left trails). No cloud: the shell they would be in.
+	const float t_at = shown > 0.0 ? shown : (clouds.weight > 0.0 ? clouds.far / clouds.weight : shell_way(o, rd));
 	if ((int(pc.sun_color.w) & AIR_BEFORE) != 0) {
 		const vec3 cam_prev = scene_mat3x4(scene.prev_data.inv_view_matrix)[3].xyz;
 		const vec4 clip = scene.prev_data.projection_matrix * vec4(mat3(scene_mat3x4(scene.prev_data.view_matrix)) * (rd * t_at + o - cam_prev), 1.0);
-		const vec2 at = ((clip.xy / clip.w) * 0.5 + 0.5) * vec2(pc.size) * 0.5 - 0.5;
+		const vec2 at = ((clip.xy / clip.w) * 0.5 + 0.5) * vec2(pc.size) * 0.5 - 0.25;  // texel h is at the middle of pixel 2 h
 		const ivec2 last = (pc.size + 1) / 2 - 1, base = ivec2(floor(at));
 		if (clip.w > 0.0 && all(greaterThanEqual(at, vec2(-0.5))) && all(lessThanEqual(at, vec2(last) + 0.5))) {
 			vec4 old = vec4(0.0);
@@ -511,8 +518,7 @@ void apply(ivec2 px) {
 	}
 	// The sky is ours now: it needs a place, for Godot's depth test and for FSR2. The clouds' shell, not the mean of
 	// what the ray met: that is another number each frame.
-	const vec2 shell = air_shell(ray.cam, ray.rd, CLOUD_LOW), over = air_shell(ray.cam, ray.rd, CLOUD_HIGH);
-	const float t = shell.y > 0.0 ? (shell.x > 0.0 ? max(over.x, 1.0) : shell.y) : (over.y > 0.0 ? max(over.x, 0.5 * over.y) : 5000.0);
+	const float t = shell_way(ray.cam, ray.rd);
 	const vec3 rel = ray.rd * t;
 	const vec4 clip = scene.data.projection_matrix * vec4(mat3(scene_mat3x4(scene.data.view_matrix)) * rel, 1.0);
 	const vec3 cam_prev = scene_mat3x4(scene.prev_data.inv_view_matrix)[3].xyz;

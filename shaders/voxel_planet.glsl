@@ -463,7 +463,10 @@ void main() {
 	}
 	if (!drawn) {
 		imageStore(out_depth, px, vec4(0.0));  // sky: Godot's sky pass draws it
-		imageStore(out_velocity, px, vec4(0.0));
+		// So far away only the turn of the view moves it: said so, or the smoothing (FSR2) drags the stars along.
+		vec4 now = proj * vec4(rot * rd, 1.0);
+		vec4 was = scene.prev_data.projection_matrix * vec4(mat3(scene_mat3x4(scene.prev_data.view_matrix)) * rd, 1.0);
+		imageStore(out_velocity, px, vec4((was.xy / was.w - scene.prev_data.taa_jitter) * 0.5 - (now.xy / now.w - scene.data.taa_jitter) * 0.5, 0.0, 0.0));
 		return;
 	}
 	imageStore(out_color, px, vec4(color, 1.0));
