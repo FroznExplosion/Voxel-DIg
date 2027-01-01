@@ -4,6 +4,7 @@
 		"rock": { "name": "Rock", "kind": "block", "material": 3, "colour": "#8c857d", "bulk": true, "description": "Workbenches, furnaces and chests are made of it." },
 		"sand": { "name": "Sand", "kind": "block", "material": 7, "colour": "#dbc78c", "bulk": true, "description": "Smelts to glass." },
 		"snow": { "name": "Snow", "kind": "block", "material": 8, "colour": "#f0f2f7", "bulk": true },
+		"ice": { "name": "Ice", "kind": "block", "material": 14, "colour": "#a8d0e6", "bulk": true, "description": "From frozen planets." },
 		"glass": { "name": "Clear glass", "kind": "block", "material": 13, "colour": "#edfaf7", "description": "Light goes through it. Glass dug out is clear again." },
 		"red_glass": { "name": "Red glass", "kind": "block", "material": 13, "colour": "#eb291f", "tint": true },
 		"amber_glass": { "name": "Amber glass", "kind": "block", "material": 13, "colour": "#faa824", "tint": true },

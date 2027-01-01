@@ -33,16 +33,23 @@ var _note_until := 0
 var _new_until := 0
 
 
+## The player's own game: no test, no flags.
+static func players_own() -> bool:
+	return OS.get_cmdline_user_args().is_empty() and DisplayServer.get_name() != "headless" and not TEST_WINDOW.is_test_window()
+
+
 ## Which file this run uses.
 func choose_path() -> void:
 	var own := ""
-	var on := OS.get_cmdline_user_args().is_empty() and DisplayServer.get_name() != "headless" and not TEST_WINDOW.is_test_window()
+	var on := players_own()
 	for a in OS.get_cmdline_user_args():
 		if a == "--save":
 			on = not TEST_WINDOW.is_test_window()
 		elif a.begins_with("--save="):
 			own = a.trim_prefix("--save=")
-	path = own if own != "" else ("user://planet_%d.save" % PlanetScene.SEED if on else "")
+	if own != "" and PlanetBodies.theme != PlanetBodies.HOME:  # a run's own file: one a planet
+		own = own.get_basename() + "_%s_%d." % [PlanetBodies.KINDS[PlanetBodies.theme].id, int(PlanetBodies.radius)] + own.get_extension()
+	path = own if own != "" else ("user://%s.save" % PlanetBodies.save_name(PlanetScene.SEED) if on else "")
 	if path == "":
 		print("[planet] this run is not saved (a test, or flags without --save)")
 

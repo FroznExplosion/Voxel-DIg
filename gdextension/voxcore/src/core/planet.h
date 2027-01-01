@@ -19,15 +19,16 @@
 
 namespace vox {
 
-constexpr double PLANET_RADIUS_M = 2000.0;   // the sea's radius
-constexpr int32_t PLANET_FACE_HALF = 32768;  // level-0 cells from a face's centre to its edge
+// (What depends on the planet's size is set by set_planet_body, core/planet_body.h, before anything of the planet is made.)
+inline double PLANET_RADIUS_M = 2000.0;   // the sea's radius
+inline int32_t PLANET_FACE_HALF = 32768;  // level-0 cells from a face's centre to its edge
 constexpr double PLANET_THETA = 0.57;
 constexpr double PLANET_VOXEL_M = 0.05;      // radial size of a level-0 cell (VOXEL_SIZE_M)
 constexpr int32_t PLANET_SEA_Y = 3600;       // terrain_gen.h SEA_LEVEL
 // The radius (metres) at y = 0: the sea's radius less SEA_LEVEL voxels.
-constexpr double PLANET_R0_M = PLANET_RADIUS_M - PLANET_SEA_Y * PLANET_VOXEL_M;
-// Bedrock: nothing is generated or dug below this y (0.85 of the radius: Docs/PlanetPlan.md 2).
-constexpr int32_t PLANET_FLOOR_Y = -2400;
+inline double PLANET_R0_M = PLANET_RADIUS_M - PLANET_SEA_Y * PLANET_VOXEL_M;
+// Bedrock: nothing is dug below this y (0.85 of the radius: Docs/PlanetPlan.md 2; half of a small planet's).
+inline int32_t PLANET_FLOOR_Y = -2400;
 // A face's grid is used up to this far past its edge (|t| <= PLANET_T_MAX): further out it is air.
 constexpr double PLANET_T_MAX = 1.3;
 // A column past a face grid's reach: no ground at all (far under the bedrock).
@@ -35,7 +36,7 @@ constexpr int32_t PLANET_AIR_HEIGHT = -1000000;
 // The planet's heights are sampled on the sea's sphere in quarter voxels (160,000 = 2000 m): in whole
 // voxels neighbouring columns (4.6 cm apart) rounded to the same point or skipped one, and the heights
 // stepped by twice as much (speckles of cliff rock on slopes). The octaves' cells are 4x too.
-constexpr int32_t PLANET_NOISE_RADIUS = 160000;
+inline int32_t PLANET_NOISE_RADIUS = 160000;
 constexpr int PLANET_NOISE_SHIFT = 2;  // octave cell_log2 + this
 // No planet ground is higher than this y (base 2900 + octaves 3937 + mountains 6000, with room).
 constexpr int32_t PLANET_MAX_Y = 14000;

@@ -28,7 +28,10 @@ void make_caves(uint seed, int level, int bx, int bz, int hmin, int hmax) {
 	if (j < tries) {
 		p = tg_cave_map_point((bx * 16 + x) * s, (bz * 16 + z) * s);
 		int big;
-		const int open = tg_cave_opening(seed, p, storey, CAVE_HEIGHT(x, z), big);
+		int open = tg_cave_opening(seed, level, p, storey, CAVE_HEIGHT(x, z), big);
+#ifndef TG_PLANET
+		open -= max(0, TG_CAVE_FIRM - max(abs(p.x), abs(p.z)));
+#endif
 		cm_open[t] = open;
 		cm_big[t] = big;
 		atomicMax(cm_most[j], open);

@@ -1,5 +1,7 @@
 #include "godot/voxel_renderer.h"
 
+#include "core/planet_body.h"
+
 #include "core/cloud_noise.h"
 #include "core/terrain_gen.h"
 
@@ -519,6 +521,7 @@ Ref<VoxelWater> VoxelRenderer::get_water() const {
 void VoxelRenderer::set_planet(const Ref<VoxelPlanet> &p) {
 	std::lock_guard<std::mutex> lock(settings_mutex_);
 	planet_ = p;
+	planet_defines_ = p.is_valid() ? String(vox::planet_body_defines().c_str()) : String();
 }
 
 Ref<VoxelPlanet> VoxelRenderer::get_planet() const {
@@ -621,8 +624,9 @@ Dictionary VoxelRenderer::get_stats() const {
 	return d;
 }
 
-RID VoxelRenderer::compile(const String &path, const String &name, const String &defines) {
+RID VoxelRenderer::compile(const String &path, const String &name, const String &more) {
 	String src = load_source(path);
+	const String defines = planet_defines_ + more;
 	if (!defines.is_empty()) {
 		// After the #version line: defines and extensions must come before any code.
 		const int v = src.find("#version");

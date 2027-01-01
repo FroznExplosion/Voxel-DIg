@@ -2,6 +2,7 @@
 
 #include "core/gpu_layout.h"
 #include "core/planet.h"
+#include "core/planet_body.h"
 
 #include <godot_cpp/core/class_db.hpp>
 
@@ -14,6 +15,8 @@
 using namespace godot;
 
 void VoxelPlanet::_bind_methods() {
+	ClassDB::bind_static_method("VoxelPlanet", D_METHOD("set_body", "theme", "radius"), &VoxelPlanet::set_body);
+	ClassDB::bind_static_method("VoxelPlanet", D_METHOD("get_body"), &VoxelPlanet::get_body);
 	ClassDB::bind_method(D_METHOD("create", "seed", "map_size"), &VoxelPlanet::create);
 	ClassDB::bind_method(D_METHOD("get_seed"), &VoxelPlanet::get_seed);
 	ClassDB::bind_method(D_METHOD("get_map_size"), &VoxelPlanet::get_map_size);
@@ -35,6 +38,28 @@ void VoxelPlanet::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("chart_to_world", "chart", "g"), &VoxelPlanet::chart_to_world);
 	ClassDB::bind_method(D_METHOD("to_grid", "face", "p"), &VoxelPlanet::to_grid);
 	ClassDB::bind_method(D_METHOD("to_world", "face", "g"), &VoxelPlanet::to_world);
+}
+
+void VoxelPlanet::set_body(int theme, double radius) {
+	vox::set_planet_body(theme, radius);
+}
+
+Dictionary VoxelPlanet::get_body() {
+	const vox::PlanetBody &b = vox::planet_body();
+	Dictionary d;
+	d["theme"] = b.theme;
+	d["radius"] = b.radius_m;
+	d["sea"] = b.sea;
+	d["air"] = b.air;
+	d["air_top"] = b.air_top;
+	d["air_high"] = b.air_high;
+	d["air_beta"] = Vector3(float(b.air_beta[0]), float(b.air_beta[1]), float(b.air_beta[2]));
+	d["face_half"] = vox::PLANET_FACE_HALF;
+	d["core_radius"] = vox::planet_radius_at(vox::PLANET_FLOOR_Y);
+	d["landmark"] = Vector3(float(b.mark[0]), float(b.mark[1]), float(b.mark[2])).normalized();
+	d["landmark_radius"] = b.mark_r * vox::PLANET_VOXEL_M;
+	d["defines"] = String(vox::planet_body_defines().c_str());
+	return d;
 }
 
 float VoxelPlanet::create(int seed, int map_size) {

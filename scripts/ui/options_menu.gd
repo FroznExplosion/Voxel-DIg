@@ -35,6 +35,7 @@ const KEYS := [
 
 var scene: Node  ## the VoxelScene, RingScene or PlanetScene (camera, USED_SETTINGS; MENU_KEYS: its own list of keys)
 var _root: Control
+var _tabs: TabContainer
 var _rows := {}  ## id -> the control showing its value
 var _was_captured := false
 var _mode: Button  ## the planet: creative or survival
@@ -74,11 +75,14 @@ func _ready() -> void:
 	title.add_theme_font_size_override("font_size", 22)
 	col.add_child(title)
 
-	var tabs := TabContainer.new()
+	_tabs = TabContainer.new()
+	var tabs := _tabs
 	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(tabs)
 	tabs.add_child(_settings_page())
 	tabs.add_child(_keys_page())
+	if scene.has_method(&"travel"):
+		tabs.add_child(_planets_page())
 
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
@@ -201,6 +205,51 @@ func _keys_page() -> Control:
 		b.text = k[1]
 		grid.add_child(b)
 	return scroll
+
+
+## Where one can go: every kind of planet, a button a size (PlanetBodies).
+func _planets_page() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Planets"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 12)
+	scroll.add_child(list)
+	var head := Label.new()
+	head.text = "You are on: %s. Each keeps its own save, and its own things." % PlanetBodies.title()
+	head.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+	list.add_child(head)
+	for k in PlanetBodies.KINDS.size():
+		var kind: Dictionary = PlanetBodies.KINDS[k]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		var name_label := Label.new()
+		name_label.text = kind.name
+		name_label.custom_minimum_size.x = 90
+		row.add_child(name_label)
+		for r: int in kind.sizes:
+			var b := Button.new()
+			b.name = "Go_%s_%d" % [kind.id, r]
+			b.text = PlanetBodies.size_name(r, k)
+			b.disabled = k == PlanetBodies.theme and is_equal_approx(r, PlanetBodies.radius)
+			b.pressed.connect(func() -> void:
+				if scene.travel(k, r):
+					b.text = "On the way...")
+			row.add_child(b)
+		list.add_child(row)
+		var about := Label.new()
+		about.text = kind.about
+		about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		about.add_theme_font_size_override("font_size", 12)
+		about.add_theme_color_override("font_color", Color(0.75, 0.75, 0.75))
+		list.add_child(about)
+	return scroll
+
+
+func open_planets() -> void:
+	_tabs.current_tab = _tabs.get_tab_count() - 1
+	open()
 
 
 func _apply(id: StringName, v: Variant) -> void:

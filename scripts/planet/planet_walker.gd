@@ -16,7 +16,6 @@ const HEIGHT := 1.8
 const WALK := 4.5
 const RUN := 10.0
 const JUMP := 5.2
-const GRAVITY := 9.8
 const STEP := 0.55  ## metres climbed without a jump (5 cm voxel slopes are stairs)
 const ACCEL := 14.0  ## m/s^2 toward the wanted speed on the ground
 const AIR_ACCEL := 3.0
@@ -88,7 +87,7 @@ func _physics_process(delta: float) -> void:
 	if grounded and Input.is_key_pressed(KEY_SPACE) and not cam.scripted:
 		v_up = JUMP
 		grounded = false
-	v_up -= GRAVITY * (1.0 - BUOYANCY * in_water) * delta
+	v_up -= scene.gravity * (1.0 - BUOYANCY * in_water) * delta
 	if in_water > 0.0:
 		v_up *= exp(-WATER_DRAG * in_water * delta)
 		if in_water > 0.5 and not cam.scripted:

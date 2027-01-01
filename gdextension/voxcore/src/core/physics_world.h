@@ -42,6 +42,7 @@ public:
 	Impl &impl() { return *impl_; }
 	// Steps rigid bodies (none move yet: islands and debris come in Phase 3a). Cheap when idle.
 	void step(float dt);
+	void set_gravity(float g);  // m/s^2, downwards
 	int body_count() const;
 	// Steps in which Jolt had no room for all contacts and left some out (things may sink into each other).
 	uint64_t full_steps() const { return full_steps_; }

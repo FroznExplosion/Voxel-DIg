@@ -24,7 +24,7 @@ extends "res://tools/probes/probe.gd"
 
 const SEEDS := [7, 1234567]
 const PER_LEVEL := 24
-const CAVE_BRICKS := 192  ## per level that carves caves
+const CAVE_BRICKS := 360  ## per level that carves caves
 const CAVE_LEVELS := 3    ## cave_max_level + 1 (core/terrain_gen.h, TG_CAVE_MAX_LEVEL)
 const SEA_BRICKS := 48    ## per cave level, before the cave bricks
 const SEA_TOP := 3660     ## terrain_gen.h SEA_LEVEL + SEA_SEAL

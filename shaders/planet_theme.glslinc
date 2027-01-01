@@ -1,0 +1,178 @@
+// The ground of a planet of another size or kind (core/planet_body.cpp: change both together; its numbers and colours come as
+// defines, TH_*). For terrain_gen.glslinc, when TG_THEME is there.
+
+int th_noise(uint seed, ivec3 p, int cl, uint salt) {
+	return tg_noise3(seed, p.x, p.y, p.z, cl, salt);
+}
+
+int th_n(uint seed, ivec3 p, int level, int cl, uint k, int amp) {
+	return cl >= level + 1 ? ((th_noise(seed, p, cl + 2, 1000u + k) - 32768) * amp) >> 15 : 0;
+}
+
+int th_away(uint seed, ivec3 p, int cl, uint k) {
+	return abs(th_noise(seed, p, cl + 2, 1000u + k) - 32768);
+}
+
+void th_countries(uint seed, ivec3 p, bool border, out int b, out int c) {
+	const int ragged = border ? (th_noise(seed, p, 7, 1008u) - 32768) >> 4 : 0;
+	b = clamp((th_noise(seed, p, 15 - TH_SHIFT, 1006u) - 32768 + ragged - 3500) >> 4, 0, 256);
+	c = (clamp((th_noise(seed, p, 15 - TH_SHIFT, 1007u) - 32768 - ragged - 3500) >> 4, 0, 256) * (256 - b)) >> 8;
+}
+
+int64_t th_len2(ivec3 d) {
+	return int64_t(d.x) * int64_t(d.x) + int64_t(d.y) * int64_t(d.y) + int64_t(d.z) * int64_t(d.z);
+}
+
+int th_mark_at(ivec3 p) {
+	const int64_t r = int64_t(TH_MARK_R * 4);
+	return int(min(th_len2(p - TH_MARK) * int64_t(256) / (r * r), int64_t(100000)));
+}
+
+int th_steps(int h) {
+	const int k = tg_fdiv(h, 140), f = (h - k * 140) * 256 / 140;
+	return k * 140 + (((f < 192 ? f / 6 : 32 + (f - 192) * 224 / 64) * 140) >> 8);
+}
+
+int th_crater(uint seed, ivec3 p, int cl, uint salt) {
+	const int s = cl + 2;
+	const ivec3 cell = p >> s;
+	const uint h = tg_hash5(seed, cell.x, cell.y, cell.z, salt);
+	if ((h & 255u) >= 170u) {
+		return 0;
+	}
+	const int size = 1 << s, r = size / 128 * (20 + int((h >> 8u) & 15u)), room = size - 3 * r;
+	const uint q = tg_hash5(seed, cell.x, cell.y, cell.z, salt + 1u);
+	const ivec3 at = cell * size + ivec3(r * 3 / 2) + ivec3(uvec3(q, q >> 10u, q >> 20u) & 1023u) * room / 1024;
+	const int u = int(min(th_len2(p - at) * int64_t(256) / (int64_t(r) * int64_t(r)), int64_t(100000)));
+	const int deep = r / 14, rim = r / 40;
+	if (u < 256) {
+		return -((deep * (256 - u)) >> 8) + ((rim * u) >> 8);
+	}
+	return u < 576 ? rim * (576 - u) / 320 : 0;
+}
+
+int th_height(uint seed, ivec3 p, int level) {
+	int h = TH_BASE + th_n(seed, p, level, 14 - TH_SHIFT, 0u, 2400 >> TH_SHIFT) + th_n(seed, p, level, 12 - TH_SHIFT, 1u, 1100 >> TH_SHIFT) +
+			th_n(seed, p, level, 10 - TH_SHIFT, 2u, 320 >> TH_SHIFT);
+#if 10 - TH_SHIFT > 8
+	h += th_n(seed, p, level, 8, 3u, 90);
+#endif
+#if 10 - TH_SHIFT > 6
+	h += th_n(seed, p, level, 6, 4u, 14);
+#endif
+	h += th_n(seed, p, level, 4, 5u, 2);
+	int wb, wc;
+	th_countries(seed, p, false, wb, wc);
+	const int wa = 256 - wb - wc;
+#if TG_THEME == 1
+	h += ((300 >> TH_SHIFT) * wb) >> 8;
+	h += ((th_steps(h) - h) * wb) >> 8;
+	h += (th_n(seed, p, level, 7, 9u, 50) * wc) >> 8;
+#elif TG_THEME == 2
+	h += ((500 >> TH_SHIFT) * wb) >> 8;
+	const int crack = th_away(seed, p, 8, 9u);
+	if (crack < 1800) {
+		h -= (((1800 - crack) * 80 / 1800) * wb) >> 8;
+	}
+	const int crag = (32768 - th_away(seed, p, 8, 10u)) >> 7;
+	h += ((((crag * crag) >> 8) * (600 >> TH_SHIFT) >> 8) * wc) >> 8;
+#elif TG_THEME == 3
+	const int dune = (32768 - th_away(seed, p, 8, 9u)) >> 7;
+	h += (((dune * dune * 100) >> 16) * wa) >> 8;
+	h += ((700 >> TH_SHIFT) * wb) >> 8;
+	h += ((th_steps(h) - h) * wb) >> 8;
+	h += (th_n(seed, p, level, 6, 10u, 24) * wc) >> 8;
+#elif TG_THEME == 4
+	h += (th_n(seed, p, level, 5, 9u, 14) * wa) >> 8;
+	h += ((th_steps(h) - h) * wc) >> 8;
+#elif TG_THEME == 5
+	h -= ((500 >> TH_SHIFT) * wb) >> 8;
+#else
+	h += th_n(seed, p, level, TH_LUMP_LOG2, 11u, TH_LUMP);
+#endif
+#if TG_THEME >= 5
+	for (int k = 0; k < 3; ++k) {
+		const int cl = 13 - TH_SHIFT - 2 * k;
+		if (cl >= 5) {
+			h += th_crater(seed, p, cl, 1100u + uint(k) * 2u);
+		}
+	}
+#endif
+#if TH_SEA == 0
+	if (h < TH_FLAT) {
+		h = TH_FLAT - min(20, (TH_FLAT - h) >> 5);
+	}
+#endif
+	const int u = th_mark_at(p), r = TH_MARK_R;
+	if (u < 576) {
+#if TG_THEME == 1 || TG_THEME == 4
+		h += int(int64_t(r * 3 / 5) * int64_t(576 - u) * int64_t(576 - u) / int64_t(576 * 576));
+		if (u < 24) {
+			h -= (r / 3) * (24 - u) / 24;
+		}
+#elif TG_THEME >= 5
+		if (u < 256) {
+			h += -(((r / 5) * (256 - u)) >> 8) + (((r / 14) * u) >> 8);
+			if (u < 16) {
+				h += (r / 8) * (16 - u) / 16;
+			}
+			h = max(h, TG_SEA_LEVEL + TG_SEA_SEAL + 10);
+		} else {
+			h += (r / 14) * (576 - u) / 320;
+		}
+#else
+		if (u < 256) {
+			const int bed = TG_SEA_LEVEL - 120, v = (u * u) >> 8;
+			h = bed + int((int64_t(h - bed) * int64_t(v)) >> 8);
+		}
+#endif
+	}
+	return h;
+}
+
+int th_row(uint seed, ivec3 p, int h, bool steep) {
+	int wb, wc;
+	if (steep) {
+#if TG_THEME == 1
+		th_countries(seed, p, true, wb, wc);
+		return wb > 128 ? 1 : 6;
+#else
+		return 6;
+#endif
+	}
+#if TH_SEA == 1
+	if (h < TG_SEA_LEVEL + TG_SEA_BEACH) {
+		return 4;
+	}
+#endif
+#if TG_THEME == 1
+	if (th_mark_at(p) < 60) {
+#else
+	if (th_mark_at(p) < 256) {
+#endif
+		return 5;
+	}
+#if TH_SEA == 0
+	if (h <= TH_FLAT) {
+		return 4;
+	}
+#endif
+	if (h > TH_HIGH + ((th_noise(seed, p, 8, 7u) >> 8) * 4 >> TH_SHIFT)) {
+		return 3;
+	}
+	th_countries(seed, p, true, wb, wc);
+	return wb > 128 ? 1 : (wc > 128 ? 2 : 0);
+}
+
+const uint TH_TOPS[28] = TH_TOP;
+const uint TH_UNDERS[2] = TH_UNDER;
+const uint TH_BANDS_[6] = TH_BANDS;
+
+uint th_top(uint seed, ivec3 p, int h, bool steep) {
+	const int shade = (th_noise(seed, p, 5, 110u) > 32768 ? 1 : 0) | (th_noise(seed, p, 5, 111u) > 32768 ? 2 : 0);
+	return TH_TOPS[th_row(seed, p, h, steep) * 4 + shade];
+}
+
+uint th_under(uint seed, ivec3 p) {
+	return TH_UNDERS[th_noise(seed, p, 4, 114u) > 32768 ? 1 : 0];
+}

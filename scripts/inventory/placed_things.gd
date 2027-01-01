@@ -10,7 +10,6 @@ const SCALE := 0.8  ## metres: a thing's longest side
 const LOOK_WITHIN := 100.0
 const NEAR_M := 4.0  ## a station this near can be crafted at
 const SETTLE_EVERY := 0.25
-const GRAVITY := 9.8
 
 var items: PlayerItems
 var things := {}  ## key -> {item, pos (the middle of its foot), yaw, slots, node, half (its box), vel, rest, furnace}
@@ -263,7 +262,7 @@ func _physics_process(delta: float) -> void:
 		if t.wall != Vector3.ZERO and _stays(t):
 			t.rest = true
 			continue
-		t.vel += GRAVITY * delta
+		t.vel += items.scene.gravity * delta
 		var step: float = t.vel * delta
 		var down := _under(t, step + 0.05)
 		if down >= 0.0:

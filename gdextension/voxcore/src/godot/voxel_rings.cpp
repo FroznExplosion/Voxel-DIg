@@ -154,9 +154,13 @@ void VoxelRings::create(int rings, int seed, int threads) {
 		g.slot_base = slots_per_ring * cpu_rings;
 		g.slots = slots_per_ring * uint32_t(gpu_rings);
 		// gpu_ring_probe used at most ~460 brick, ~840 leaf, ~1,070 payload pages per ring.
-		g.brick_pages = 750u * uint32_t(gpu_rings);
-		g.leaf_pages = 1400u * uint32_t(gpu_rings);
-		g.payload_pages = 1700u * uint32_t(gpu_rings);
+		// The planet's rough ground over its caves takes more (planet_pass.gd _pools), and its near rings the most of it: on a small
+		// planet, which has fewer rings, as much as on a big one.
+		const bool planet = planet_;
+		const uint32_t share = planet ? std::max(5u, uint32_t(gpu_rings)) : uint32_t(gpu_rings);
+		g.brick_pages = (planet ? 1000u : 750u) * share;
+		g.leaf_pages = (planet ? 1800u : 1400u) * share;
+		g.payload_pages = (planet ? 2200u : 1700u) * share;
 		// CPU refs: a sector's list is at most 64 (4096 x 64 per ring), doubled for size-class
 		// fragmentation.
 		g.refs_base = (1u << 19) * cpu_rings;

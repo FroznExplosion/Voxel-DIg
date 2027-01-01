@@ -99,7 +99,7 @@ bool sea_at(vec3 d, bool close, out float bed) {
 	if (!near && (land == 0u || land == 4u)) {
 		return land == 0u;
 	}
-	int h = tg_planet_height(pc.seed, ivec3(floor(d * 160000.0 + 0.5)), 0);  // planet.h PLANET_NOISE_RADIUS
+	int h = tg_planet_height(pc.seed, ivec3(floor(d * PL_NOISE_R + 0.5)), 0);  // planet.h PLANET_NOISE_RADIUS
 	bed = float(h);
 	return h < PL_SEA_Y;
 }
@@ -182,6 +182,15 @@ uint hash3(ivec3 p) {
 // The ground's colour where the map is (as TerrainGen::value_for, without the per-voxel variation).
 vec3 ground_albedo(vec3 p, float y, vec3 n, vec3 up) {
 	float slope = 1.0 - dot(n, up);
+#ifdef TG_THEME
+	const int row = th_row(pc.seed, ivec3(floor(up * PL_NOISE_R + 0.5)), int(floor(y)), slope > 0.42);
+	vec3 mean = vec3(0.0);
+	for (int k = 0; k < 4; k++) {
+		const uint v = TH_TOPS[row * 4 + k];
+		mean += vec3((v >> 11u) & 31u, (v >> 5u) & 63u, v & 31u) / vec3(31.0, 63.0, 31.0) * 255.0;
+	}
+	return srgb(mean * 0.25);
+#endif
 	if (slope > 0.42) {
 		return srgb(vec3(128, 124, 118));
 	}
@@ -378,7 +387,7 @@ void main() {
 				// Where the ground seen there was dug away no beach is left: no surf, and only a ledge as
 				// high as the sea is washed over, not a hole.
 				vec3 gp = o + rd * t_solid;
-				int gh = tg_planet_height(pc.seed, ivec3(floor(normalize(gp) * 160000.0 + 0.5)), 0);
+				int gh = tg_planet_height(pc.seed, ivec3(floor(normalize(gp) * PL_NOISE_R + 0.5)), 0);
 				if (length(gp) < pl_radius_at(float(gh) - 2.5)) {
 					swash = here || length(gp) > pl_radius_at(float(PL_SEA_Y) - 0.5);
 					bed = here ? min(bed, (length(gp) - PL_R0_M) / PL_VOXEL_M) : float(PL_SEA_Y) - 100.0;
