@@ -10,7 +10,7 @@ extends Node
 ## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
 ## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|ore|air|glass|items` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|edge|ore|air|glass|items` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -128,6 +128,8 @@ func _run() -> void:
 		await _spring()
 	if part == "" or part == "flow":
 		await _flow_look()
+	if part == "" or part == "edge":
+		await _edge()
 	if part == "" or part == "air":
 		await _air_look()
 	if part == "" or part == "glass":
@@ -1432,6 +1434,11 @@ func _flow_look() -> void:
 	for k in 3:
 		await get_tree().create_timer(4.0).timeout
 		await _shot_here("flow_spring_%d" % k)
+		await _wait(scene.tool.water_ready, 3000)
+		var ws: Dictionary = scene.water.get_stats()
+		var tk := maxf(1.0, float(ws.get("ticks", 0)))
+		print("[planet] water: %s ticks, %.2f ms mean, %.1f worst; active %s, finite %s, decide %.2f banks %.2f pipes %.2f ms" % [ws.get("ticks"), float(ws.get("tick_ms_total", 0.0)) / tk,
+				float(ws.get("tick_ms_max", 0.0)), ws.get("active"), ws.get("units_finite"), float(ws.get("decide_ms_total", 0.0)) / tk, float(ws.get("bank_ms_total", 0.0)) / tk, float(ws.get("flow_ms_total", 0.0)) / tk])
 	cam.look_from(at * (g + 0.9) - east * 0.4 - north * 1.2, at * g + east * 1.2)
 	await _shot_here("flow_close_a")
 	var gpu := 0.0
@@ -1470,6 +1477,39 @@ func _flow_look() -> void:
 	for k in 12:
 		await get_tree().create_timer(0.12).timeout
 		get_viewport().get_texture().get_image().save_png("res://shots/planet_flow_sea_%d.png" % k)
+
+
+## Water poured on top of a cliff dug by hand in the planet's stony ground (WaterPlan section 25): it runs over
+## the edge, and none is left standing three voxels tall at the brink. Its tops as drawn move by less than a voxel a tick.
+func _edge() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var site := _site(false)
+	var d: Vector3 = site[0]
+	var east: Vector3 = site[1]
+	var north := d.cross(east).normalized()
+	var g := scene.planet.surface_radius(d)
+	cam.look_from(d * (g + 2.5) + east * 8.0 - north * 2.0, d * (g - 1.0))
+	await _wait_settled()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4
+	for k in 40:
+		var at := d * g + east * rng.randf_range(1.4, 5.0) + north * rng.randf_range(-3.5, 3.5)
+		scene.edit_sphere(at.normalized() * (g - rng.randf_range(0.0, 2.6)), 1.2, 0, 0)
+	await get_tree().create_timer(1.0).timeout
+	await _wait(scene.tool.water_ready, 3000)
+	var top := (d * g - east * 1.2).normalized()
+	var hit: Dictionary = scene.world.raycast(top * (g + 6.0), -top, 20.0)
+	var got: int = scene.water.pour_ball(Vector3i(hit.before), 1.2)
+	for k in 4:
+		await get_tree().create_timer([0.5, 1.0, 2.0, 10.0][k]).timeout
+		get_viewport().get_texture().get_image().save_png("res://shots/planet_edge_%d.png" % k)
+	await _wait(scene.tool.water_ready, 3000)
+	var left := scene.water.debug_perched(3)
+	var calm := 0
+	for k in range(5, left.size(), 6):
+		calm += left[k]
+	check("water poured on a cliff's edge runs off it", got > 0 and calm == 0, "%d units poured; after 14 s %d columns stand at a brink, %d of them still" % [got, left.size() / 6, calm])
 
 
 ## A ball 12 m across on a stem (7 M voxels, Docs/Handoff-BigPieces.md), cut through as the next area's rings are

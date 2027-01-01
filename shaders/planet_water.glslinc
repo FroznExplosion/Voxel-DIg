@@ -27,7 +27,7 @@ bool pw_column(ivec2 col, int C, out uint base, out uint motion) {
 		return false;
 	}
 	ivec2 l = col - tile * n;
-	uint slot = (h.z >> 8u) * uint(n * n * 4);
+	uint slot = ((h.z >> 8u) & 0xFFFu) * uint(n * n * 6);
 	uint i = uint(l.y * n + l.x);
 	base = slot + i * 2u;
 	motion = cols[slot + uint(n * n * 2) + i];

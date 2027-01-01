@@ -549,6 +549,10 @@ func _banks(c: int) -> void:
 				# within a voxel, not to the voxel.)
 				if y - 1 >= floor_of.call(x, z) and w.debug_drawn(Vector3i(x, y - 1, z)):
 					continue
+				# (Nor a shore voxel, ground right under it, where a column beside it holds water one lower: its own
+				# column is drawn by that one.)
+				if y == floor_of.call(x, z) and _spans(x - c, z - c, x + c + 1, z + c + 1).any(func(r: Dictionary) -> bool: return r.bottom + r.depth == y):
+					continue
 				for o in beside:
 					if w.debug_drawn(Vector3i(x, y, z) + o):
 						gaps += 1

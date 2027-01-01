@@ -2072,7 +2072,7 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 		std::memcpy(h.ptrw(), u.header, 16);
 		rd_->buffer_update(water_tiles_buf_, u.slot * 16u, 16, h);
 		bytes += 16;
-		const uint32_t pool = u.header[2] >> 8;
+		const uint32_t pool = (u.header[2] >> 8) & 0xFFFu;  // gpu_layout.h: bits 8-19
 		const uint32_t slot_uints = vox::water_slot_uints(column_vox);
 		if (!u.cols.empty() && u.cols.size() <= slot_uints && pool < vox::water_pool_slots(column_vox)) {
 			PackedByteArray c;

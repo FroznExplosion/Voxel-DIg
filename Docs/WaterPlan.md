@@ -953,3 +953,31 @@ spring fills a 2.6 m^3 pit in 44 s, before never. Bench breach at 20 cm 13.7 -> 
 
 **Open:** `--water` 3 fails: over the pond at a grazing angle 0.55-0.68 ms (limit 0.5, before 0.37): the spring in view gives more water now. Water that
 reaches the edge of the simulated region (96 m away) piles up there until it is nearer. Tops are still steps of 5 cm, not sloped.
+
+## 25. Off every edge, and a surface that does not jump (2026-12-31)
+
+`core/water` (`find_slot`, `run_floor`, `flow_damping`, `flow_friction_back`, `update_shown`), both water shaders, `gpu_layout.h` (ease words, a tile's
+time). Probes: `water_edge_probe` 7 (new), `--planet-shots --part=edge` 1 (new, pictures).
+
+The user's report: water three voxels tall stays on the edge of a cliff, and it jumps and jitters while it fills or drains (mostly solved in brickcity).
+
+- **Ragged edges.** A column is blocked where any of its 16 voxels is solid. The planet's ground has stones one to three voxels high all over, so nearly
+  every brink was a wall to the water though it was full of gaps. Water with a wall beside it now looks voxel by voxel for a way between the stones
+  (`find_slot`, up to two columns on, kept until the ground changes): films, the pipes (one way, while it stands over a voxel higher) and the search for
+  the nearest drop all use it. A wall without a gap holds as before.
+- **Deep falls.** A floor more than 51 m down, or past the loaded region, counted as a wall. It is looked for 102 m down now, and where the ground is not
+  known but 10 m of air are, water falls to the lowest place known and waits there.
+- **The jitter was mostly real:** in a pit draining into a shaft the columns swung by up to 5 voxels a tick and went on for 15 s and more. Short waves are damped
+  (against a surface rising faster than the one beside it), and deep water running on slowly against the head has more friction. A flood, near a wave's own speed, keeps its.
+- **Drawn smoothly** (as brickcity eases its tops): the surface's real height, parts of a voxel included, evened with the columns beside it, 45% of the way a tick (15% when
+  it would turn round), moved by the shader between ticks. New water is there at its height at once, water that goes away sinks. A step of up to a
+  voxel in one surface has no side. Swimming and bodies use the drawn height.
+- **Found on the way, in the old build too:** the pipes filled a shaft under water still falling in it, and what overlapped was lost (3,600 of 5,600 units in the probe).
+  Falling water drops 50 cm a tick, before 20.
+
+**Measured:** ledges with a clean and a toothed edge are empty after 6 s (the toothed one held its water like a wall). Six cliffs dug in generated ground: 18-24
+columns stood still at the brink, now 2-3. Turns of a column's surface while a pit fills: 22 in 10 s -> 9 simulated, 0.1 drawn. A drained pit is quiet
+after 4 s. Bench breach (20 cm): front 30.4 m at 10 s, 66.6 m at 40 s (33.0, 77.8: calmer water is somewhat slower), 12.0 -> 13.6 ms a tick. `--flood` 8/8, its tick 30.7 -> 38.3 ms (worker), no frame over 20 ms. The planet's water pass from close by
+0.527 -> 0.521 ms. `--water` 24/24. The pool is 6 MB (4).
+
+**Open:** where a cliff's face is ragged more than two columns deep a few columns may still stand until they dry. The look for gaps is within one layer: it does not climb down.

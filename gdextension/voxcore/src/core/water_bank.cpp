@@ -690,4 +690,98 @@ bool WaterSim::drawn_at(int32_t x, int32_t y, int32_t z) const {
 	return b.open && y >= b.bottom && y < b.top && ((b.open >> ((z - cz * C_) * C_ + (x - cx * C_))) & 1ull);
 }
 
+std::vector<WaterSim::Perch> WaterSim::perched(int min_depth) {
+	std::vector<Perch> out;
+	std::vector<Perch> all;
+	for_each_column([&](int32_t cx, int32_t cz, const WaterSpan *s, int n) {
+		for (int k = 0; k < n; ++k) {
+			if (s[k].kind != WATER_FINITE) {
+				continue;
+			}
+			// As tall as it is drawn: down to the lowest voxel of its rough floor.
+			const Col c = col(cx, cz);
+			int depth = int(s[k].depth);
+			for (int j = 0; !c.t->low.empty() && j < WATER_SPANS; ++j) {
+				const Low &l = c.t->low[size_t(c.i) * WATER_SPANS + size_t(j)];
+				depth += l.bottom == s[k].bottom && c.spans()[j].bottom == s[k].bottom ? l.drop : 0;
+			}
+			if (depth >= min_depth) {
+				all.push_back({ cx, cz, s[k].top(), depth, 0, true });
+			}
+		}
+	});
+	const auto wet_at = [&](const Col &b, int32_t y) {
+		const WaterSpan *s = b.spans();
+		for (int k = 0; s && k < WATER_SPANS; ++k) {
+			if (s[k].depth > 0 && s[k].bottom <= y && y < s[k].top()) {
+				return true;
+			}
+		}
+		return false;
+	};
+	constexpr int RC = 2;
+	const int W = (2 * RC + 1) * C_;
+	for (Perch p : all) {
+		const Col c = col(p.cx, p.cz);
+		p.calm = c.t->changed[size_t(c.i)] + 20 < tick_;
+		for (int d = 0; d < 4 && !p.why; ++d) {
+			const Col b = nbr(c, d);
+			const int32_t y = highest_open(b, p.top - p.depth, p.top);
+			if (y == INT32_MIN) {
+				continue;
+			}
+			const int32_t fb = run_floor(b, y);
+			if (fb == INT32_MIN) {
+				p.why = 2;
+				continue;
+			}
+			const WaterSpan *r = span_at_bottom(b, fb);
+			if (p.top - std::max(fb + 1, r ? r->top() : fb) >= min_depth) {
+				p.why = 1;
+			}
+		}
+		if (!p.why) {
+			// Voxel by voxel at the height of its top voxel.
+			const int32_t y = p.top - 1;
+			std::vector<uint8_t> seen(size_t(W) * W, 0);
+			std::vector<int> q;
+			for (int z = 0; z < C_; ++z) {
+				for (int x = 0; x < C_; ++x) {
+					const int i = (RC * C_ + z) * W + RC * C_ + x;
+					seen[size_t(i)] = 1;
+					q.push_back(i);
+				}
+			}
+			for (size_t h = 0; h < q.size() && !p.why; ++h) {
+				const int x = q[h] % W, z = q[h] / W;
+				for (int d = 0; d < 4; ++d) {
+					const int nx = x + (d == 0) - (d == 1), nz = z + (d == 2) - (d == 3);
+					if (nx < 0 || nz < 0 || nx >= W || nz >= W || seen[size_t(nz * W + nx)]) {
+						continue;
+					}
+					seen[size_t(nz * W + nx)] = 1;
+					const Col b = col(p.cx + nx / C_ - RC, p.cz + nz / C_ - RC);
+					const int bit = (nz % C_) * C_ + nx % C_;
+					if (wet_at(b, y) || ((solid_bits(b, y) >> bit) & 1)) {
+						continue;
+					}
+					bool fall = true;
+					for (int j = 1; j <= 8 && fall; ++j) {
+						fall = !((solid_bits(b, y - j) >> bit) & 1) && !wet_at(b, y - j);
+					}
+					if (fall) {
+						p.why = 3;
+						break;
+					}
+					q.push_back(nz * W + nx);
+				}
+			}
+		}
+		if (p.why) {
+			out.push_back(p);
+		}
+	}
+	return out;
+}
+
 } // namespace vox
