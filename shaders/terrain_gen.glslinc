@@ -231,7 +231,7 @@ int tg_cave_floor(uint v) { return int(v & 2047u) - 1024; }
 int tg_cave_open(uint v) { return int((v >> 11) & 2047u) - 512; }
 int tg_cave_roof(uint v) { return int(v >> 22); }
 
-const int TG_CAVE_NOISE_LOG2[10] = int[10](11, 9, 7, 10, 8, 9, 7, 6, 5, 9);
+const int TG_CAVE_NOISE_LOG2[10] = int[10](11, 9, 7, 10, 8, 9, 7, 6, 5, 8);
 
 // The first half: how high it is open; `big`: the caverns' part of it.
 int tg_cave_opening(uint seed, ivec3 p, int storey, int h, out int big) {
@@ -265,7 +265,7 @@ uint tg_cave_finish(uint seed, ivec3 p, int storey, int open, int big) {
 		f += stand;
 		open -= hang + stand;
 	}
-	return tg_cave_pack(f, open, clamp((n[4] - 24000) / 100, 0, 50));
+	return tg_cave_pack(f, open, clamp((n[4] - 21000) / 60, 0, 50));
 }
 
 // ---- Ore (as TerrainGen::ore_possible, add_ore; Docs/PlanetPlan.md section 24): the planet only ----

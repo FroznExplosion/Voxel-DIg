@@ -1,0 +1,115 @@
+// The lights among the voxels (Docs/Lamp.md): the lantern, torches, flashlights. Shared by the lamp pass (voxel_lamp.glsl)
+// and the bounce (voxel_sky.glsl). The includer defines LIGHTS_BINDING and, with SHADOW_MAPS, MAPS_BINDING (set 0).
+
+// VoxelRenderer::GpuLight.
+struct Light {
+	vec4 at;      // metres from the camera along the world's axes; w = its reach (m)
+	vec4 colour;  // times its strength; w = the distance it is half as strong at (m)
+	vec4 way;     // a beam's direction; w = the cosine of its edge (-1: shines all round)
+	vec4 core;    // x: the cosine up to which the beam is whole; y: its shadow map's slot + 1 (0: none yet);
+	              // z: the tangent of the beam's edge, a little over; w: 1 in the hand
+};
+layout(set = 0, binding = LIGHTS_BINDING, std430) restrict readonly buffer Lights { Light lights[]; };
+
+// What a light gives a face at `rel` with normal n, shadows apart. `slope`: n towards it; way, dist: to it.
+float light_strength(Light it, vec3 rel, out vec3 way, out float dist) {
+	const vec3 to_lamp = it.at.xyz - rel;
+	dist = length(to_lamp);
+	way = to_lamp / max(dist, 1e-4);
+	if (dist >= it.at.w || dist < 1e-4) {
+		return 0.0;
+	}
+	const float beam = it.way.w <= -1.0 ? 1.0 : smoothstep(it.way.w, it.core.x, -dot(way, it.way.xyz));
+	// Weaker with the square of the distance, all gone at its reach.
+	const float far = dist / it.at.w;
+	const float edge = 1.0 - far * far * far * far;
+	return beam * edge * edge / (1.0 + dist * dist / (it.colour.w * it.colour.w));
+}
+
+float light_bright(Light it) {
+	return max(it.colour.r, max(it.colour.g, it.colour.b));
+}
+
+#ifdef SHADOW_MAPS
+// A light's shadow map: how far its light comes in MAP_EDGE x MAP_EDGE directions, all round (an octahedron laid flat) or
+// over its beam, and the glass on the way. Two words a texel: half floats (the distance, where the glass begins); the
+// root of the glass's tint, 8 bits a colour.
+#define MAP_EDGE 64
+#ifndef MAPS_ACCESS
+#define MAPS_ACCESS readonly
+#endif
+layout(set = 0, binding = MAPS_BINDING, std430) restrict MAPS_ACCESS buffer Maps { uvec2 maps[]; };
+
+void beam_axes(vec3 w, out vec3 side, out vec3 up) {
+	side = normalize(cross(w, abs(w.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+	up = cross(side, w);
+}
+
+// The direction from the light of a place on its map, 0 to 1 each way.
+vec3 map_way(Light it, vec2 uv) {
+	const vec2 p = uv * 2.0 - 1.0;
+	if (it.way.w > -1.0) {
+		vec3 side, up;
+		beam_axes(it.way.xyz, side, up);
+		return normalize(it.way.xyz + (side * p.x + up * p.y) * it.core.z);
+	}
+	vec3 d = vec3(p, 1.0 - abs(p.x) - abs(p.y));
+	if (d.z < 0.0) {
+		d.xy = (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
+	}
+	return normalize(d);
+}
+
+vec2 map_place(Light it, vec3 d) {
+	if (it.way.w > -1.0) {
+		vec3 side, up;
+		beam_axes(it.way.xyz, side, up);
+		return vec2(dot(d, side), dot(d, up)) / (max(dot(d, it.way.xyz), 1e-3) * it.core.z) * 0.5 + 0.5;
+	}
+	d /= abs(d.x) + abs(d.y) + abs(d.z);
+	if (d.z < 0.0) {
+		d.xy = (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
+	}
+	return d.xy * 0.5 + 0.5;
+}
+
+#ifndef LIGHT_MAP
+// What comes of the light to a face at `rel` with normal n, by its map: 0 to 1 a colour (the glass it came through).
+vec3 map_light(Light it, vec3 rel, vec3 n) {
+	const int slot = int(it.core.y) - 1;
+	const bool beam = it.way.w > -1.0;
+	const float apart = beam ? 2.0 * it.core.z / float(MAP_EDGE) : 0.055;  // the angle between two texels
+	// From a point over the face, as far as a texel is wide there: or a face seen aslant would shade itself.
+	vec3 v = rel - it.at.xyz;
+	v += n * (0.06 + 0.8 * apart * length(v));
+	const float dist = length(v);
+	const vec2 at = clamp(map_place(it, v / dist), 0.0, 1.0) * float(MAP_EDGE) - 0.5;
+	const ivec2 base = ivec2(floor(at));
+	const vec2 f = at - vec2(base);
+	const float need = dist * (1.0 - 0.3 * apart) - 0.06;
+	vec3 sum = vec3(0.0);
+	for (int k = 0; k < 4; k++) {
+		ivec2 q = base + ivec2(k & 1, k >> 1);
+		if (beam) {
+			q = clamp(q, ivec2(0), ivec2(MAP_EDGE - 1));
+		} else {  // over an edge of the octahedron: its neighbour across the fold
+			if (q.x < 0 || q.x >= MAP_EDGE) {
+				q = ivec2(clamp(q.x, 0, MAP_EDGE - 1), MAP_EDGE - 1 - q.y);
+			}
+			if (q.y < 0 || q.y >= MAP_EDGE) {
+				q = ivec2(MAP_EDGE - 1 - q.x, clamp(q.y, 0, MAP_EDGE - 1));
+			}
+			q = clamp(q, ivec2(0), ivec2(MAP_EDGE - 1));
+		}
+		const uvec2 t = maps[slot * MAP_EDGE * MAP_EDGE + q.y * MAP_EDGE + q.x];
+		const vec2 d = unpackHalf2x16(t.x);
+		if (d.x >= need) {
+			const float w = ((k & 1) == 0 ? 1.0 - f.x : f.x) * ((k >> 1) == 0 ? 1.0 - f.y : f.y);
+			const vec3 tint = unpackUnorm4x8(t.y).rgb;
+			sum += w * (d.y < dist ? tint * tint : vec3(1.0));
+		}
+	}
+	return sum;
+}
+#endif
+#endif

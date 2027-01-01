@@ -144,7 +144,7 @@ constexpr int32_t CAVERN_FROM = 44000, CAVERN_FULL = 11000;
 constexpr int32_t CAVERN_HIGH = 320;       // 16 m
 
 enum CaveNoise { CN_GATE, CN_LINE, CN_LINE2, CN_CAVERN, CN_CAVERN2, CN_FLOOR, CN_FLOOR2, CN_ROUGH, CN_SPIKE, CN_ROOF, CN_COUNT };
-constexpr int CAVE_NOISE_LOG2[CN_COUNT] = { 11, 9, 7, 10, 8, 9, 7, 6, 5, 9 };
+constexpr int CAVE_NOISE_LOG2[CN_COUNT] = { 11, 9, 7, 10, 8, 9, 7, 6, 5, 8 };
 inline uint32_t cave_salt(int32_t storey, int k) { return 500u + uint32_t(storey & 63) * 16u + uint32_t(k); }
 
 inline uint32_t cave_pack(int32_t floor, int32_t open, int32_t roof) {
@@ -179,7 +179,7 @@ inline uint32_t cave_finish(int32_t open, int32_t big, int32_t floor, int32_t fl
 		f += stand;
 		open -= hang + stand;
 	}
-	return cave_pack(f, open, std::clamp((roof - 24000) / 100, 0, 50));
+	return cave_pack(f, open, std::clamp((roof - 21000) / 60, 0, 50));
 }
 
 } // namespace

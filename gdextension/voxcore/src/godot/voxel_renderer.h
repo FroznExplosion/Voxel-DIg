@@ -20,6 +20,7 @@
 #include <godot_cpp/variant/vector2i.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <functional>
@@ -134,12 +135,16 @@ public:
 	// it is drawn in whatever thread draws; the caller keeps it out of the ground. `strength`: its light at the flame.
 	void set_lamp(int mode, Vector3 offset, float strength, float reach_m);
 	int get_lamp_mode() const;
-	// The other lights, torches and flashlights in the hand or put down (Docs/Lamp.md): LIGHT_FLOATS numbers each, at most
-	// MAX_LIGHTS - 1 (the rest left out): x, y, z; 1 where that is in the camera's own axes, 0 in the world; its reach (m);
+	// The other lights, torches and flashlights in the hand or put down (Docs/Lamp.md): LIGHT_FLOATS numbers each, the
+	// nearest first, at most MAX_LIGHTS - 1 (the rest left out): x, y, z; 1 where that is in the camera's own axes, 0 in the world; its reach (m);
 	// the distance it is half as strong at; r, g, b times its strength; a beam's direction (in the same axes), the cosine of its edge (-1:
-	// all round) and of its whole part. mode as set_lamp's.
+	// all round) and of its whole part; a number of its own (whole, over 0: its shadow map is kept by it). mode as set_lamp's.
 	void set_lights(int mode, const PackedFloat32Array &lights);
-	static constexpr int LIGHT_FLOATS = 14, MAX_LIGHTS = 24;
+	// Of the lights on a pixel so many, the strongest, get a ray each on the planet, the others go by their shadow maps.
+	void set_light_rays(int n) { light_rays_ = std::clamp(n, 0, 3); }
+	int get_light_rays() const { return light_rays_; }
+	static constexpr int LIGHT_FLOATS = 15, MAX_LIGHTS = 256;
+	static constexpr int LIGHT_MAPS = 192, MAPS_A_FRAME = 6;  // shadow maps kept; made anew a frame, beside those in the hand
 	// TESTS ONLY: 0..1, the share of the ambient light the pass leaves everywhere (1 changes nothing); below 0 (the
 	// default) not asked for.
 	void set_ambient_share(float v) { ambient_share_ = v; }
@@ -230,6 +235,7 @@ private:
 	Vector3 lamp_offset_;
 	float lamp_strength_ = 0.0f, lamp_reach_ = 0.0f;
 	int lights_mode_ = 0;
+	std::atomic<int> light_rays_{ 3 };
 	PackedFloat32Array lights_;
 
 	// Render-thread state.
@@ -291,6 +297,21 @@ private:
 		PackedFloat32Array others;  // set_lights
 	};
 	RID lights_buf_;
+	uint32_t lights_seen_ = 0;  // in lights_buf_ this frame
+	// The lights' shadow maps on the planet (shaders/lights.glslinc), by the light's own number.
+	struct LightMap {
+		int slot = -1;
+		Vector3 at, way;
+		uint64_t made = 0;   // the frame, 0: never
+		uint64_t asked = 0;  // the frame it was last among the lights
+	};
+	std::unordered_map<int64_t, LightMap> light_maps_;
+	std::vector<int> light_slots_;  // free
+	uint64_t light_frame_ = 0, lights_changed_ = 0;
+	uint64_t ground_changed_ = 0;  // the frame something was dug or built last
+	bool light_held_ = false;      // one is in the hand
+	MarchVariant light_map_, glass_light_map_;
+	RID light_maps_buf_, img_lamp_fall_;
 	bool sky_seen_ = false;  // this frame: img_sky_soft_ holds the sky seen
 	bool lamp_lit_ = false;  // this frame: img_lamp_ holds its light
 	void run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const Lamp &lamp, bool add, bool add_sun, const float *chart);

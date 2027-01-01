@@ -25,8 +25,8 @@ layout(rg16f, set = 0, binding = 4) uniform restrict writeonly image2D out_veloc
 layout(set = 0, binding = 5, std430) restrict readonly buffer Tiles { uvec4 tiles[]; };
 layout(set = 0, binding = 6, std430) restrict readonly buffer Cols { uint cols[]; };
 layout(set = 0, binding = 7, std430) restrict readonly buffer Far { uint far[]; };
-layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_lamp;  // the carried lamp's light (voxel_lamp.glsl)
-#include "lamp.glslinc"
+layout(rgba16f, set = 0, binding = 8) uniform restrict readonly image2D in_lamp;  // the lamps' light as it falls there (voxel_lamp.glsl)
+layout(rgba16f, set = 0, binding = 10) uniform restrict readonly image2D in_lamp_left;  // and as it leaves the ground
 layout(rg16f, set = 0, binding = 9) uniform restrict readonly image2D in_sky;  // open sky (voxel_sky.glsl)
 #include "sky_here.glslinc"
 
@@ -585,7 +585,7 @@ void main() {
 	vec3 sky_c = pc.sky_color.rgb * (0.15 + 0.85 * daylight) * grey;
 	float sun_up = max(dot(up, sun), 0.0);
 	// The lamp's light on the ground behind stands for its light on the water before it.
-	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? LAMP_TINT * imageLoad(in_lamp, px).a : vec3(0.0);
+	const vec3 lamp = (pc.flags & FLAG_LAMP) != 0u ? imageLoad(in_lamp, px).rgb : vec3(0.0);
 	vec3 behind = t_terrain < 1e29 ? imageLoad(out_color, px).rgb : vec3(0.02, 0.08, 0.1) * day;
 	float over = (float(h.top - pc.cam.y) - pc.cam_frac.y - h.down) * PL_VOXEL_M;  // the surface over the camera (m)
 	float t_water = h.kind == 4u ? min(h.t_out, t_end) : t_end;
@@ -609,6 +609,11 @@ void main() {
 		behind = mix(deep * 0.8, sky_in, window);
 	} else if (t_terrain < 1e29 && t_terrain <= t_water + 0.05 && h.kind != 4u) {
 		vec3 gp = cam + rd * t_terrain;
+		if ((pc.flags & FLAG_LAMP) != 0u) {  // the lamps' light comes down through the water, and loses what water takes
+			const float down = max(pl_radius_at(float(h.top) - h.down) - length(gp), 0.0);
+			behind -= imageLoad(in_lamp_left, px).rgb * (1.0 - exp(-down * vec3(0.95, 0.32, 0.22)));
+			behind = max(behind, vec3(0.0));
+		}
 		behind += behind * pw_caustic(gp, pl_radius_at(float(h.top) - h.down) - length(gp), time, t_terrain) * sun_up * day;
 	}
 	vec3 refr = behind * absorb + deep * (1.0 - absorb);
