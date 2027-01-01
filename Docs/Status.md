@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2026-12-31: Inventory, crafting, ore put to use, the ore scanner
+
+[Inventory.md](Inventory.md), ported from brickcity. On the planet: hotbars, off-hand, backpacks, chests, workbench, furnace, dropped things; creative (as planets start) and survival, where digs and builds are
+counted to the litre and ore makes better drills and scanners. The scanner shows ore through the ground. New: `inventory_probe` 11, `--planet-shots --part=items` 18.
+
 ## 2026-12-31: Light shafts, loose glass, the flat world's air, faster flight
 
 [PlanetPlan.md](PlanetPlan.md) section 26. The sun is seen in fog and in the dusty air of caves and rooms (`light_shafts`, 0.35-0.5 ms); broken-off glass is glass; the flat world has clouds, fog, shafts and glass;

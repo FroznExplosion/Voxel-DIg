@@ -99,9 +99,11 @@ func give_world() -> void:
 ## The walker and the tool.
 func give_player() -> void:
 	scene.tool.size_index = clampi(int(state.get("size_index", scene.tool.size_index)), 0, PlanetTool.SIZES.size() - 1)
-	scene.tool.bucket_units = maxi(0, int(state.get("bucket_units", 0)))
 	scene.mined = state.get("mined", {})
-	scene.tool.material_index = clampi(int(state.get("material_index", 0)), 0, PlanetTool.MATERIALS.size() - 1)
+	if state.has("items"):
+		scene.items.restore(state.items)
+	elif int(state.get("bucket_units", 0)) > 0:  # saved before there were items: the kit's bucket
+		scene.tool.bucket_units = int(state.bucket_units)
 	if state.get("walking", false):
 		scene.walker.place(state.feet)
 		scene.camera.move_enabled = false
@@ -118,9 +120,8 @@ func _state() -> PackedByteArray:
 		"walking": scene.walker.active,
 		"feet": scene.walker.feet,
 		"size_index": scene.tool.size_index,
-		"bucket_units": scene.tool.bucket_units,
+		"items": scene.items.to_save(),
 		"mined": scene.mined,
-		"material_index": scene.tool.material_index,
 	})
 
 
@@ -207,6 +208,7 @@ func save_now() -> bool:
 	if _task >= 0:
 		_land_task()
 	scene._finish_import()
+	scene.items.close()  # what the mouse holds goes back
 	scene.finish_digs()
 	scene._sync_masks()
 	scene.water.finish_save()

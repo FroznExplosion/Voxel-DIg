@@ -1,0 +1,9 @@
+{
+	"smelting": [
+		{ "name": "Iron ingot", "input": "iron_ore", "take": 100, "output": "iron_ingot", "count": 1, "time": 5 },
+		{ "name": "Copper ingot", "input": "copper_ore", "take": 100, "output": "copper_ingot", "count": 1, "time": 5 },
+		{ "name": "Gold ingot", "input": "gold_ore", "take": 100, "output": "gold_ingot", "count": 1, "time": 5 },
+		{ "name": "Clear glass", "input": "sand", "take": 100, "output": "glass", "count": 100, "time": 5 }
+	],
+	"fuels": { "coal": { "take": 50, "seconds": 40 } }
+}

@@ -10,7 +10,7 @@ extends Node
 ## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
 ## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|ore|air|glass` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|ore|air|glass|items` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -138,6 +138,8 @@ func _run() -> void:
 		await _loose_glass()
 	if part == "" or part == "ore":
 		await _ore()
+	if part == "" or part == "items":
+		await _items()
 	if part == "save":
 		await _save_part()
 	if part == "load":
@@ -1789,6 +1791,319 @@ func _ore() -> void:
 	await _settled()
 
 
+func _key(code: Key, ctrl := false) -> void:
+	for down: bool in [true, false]:
+		var k := InputEventKey.new()
+		k.keycode = code
+		k.pressed = down
+		k.ctrl_pressed = ctrl
+		get_viewport().push_input(k)
+
+
+## A mouse button as it comes from outside: down and up, or down (`hold` > 0) or up (< 0) alone.
+func _mouse(button: MouseButton, hold := 0.0) -> void:
+	for down: bool in ([true, false] if hold == 0.0 else [hold > 0.0]):
+		var b := InputEventMouseButton.new()
+		b.button_index = button
+		b.pressed = down
+		b.position = Vector2(640, 400)
+		Input.parse_input_event(b)
+		Input.flush_buffered_events()
+
+
+func _click(at: Vector2, button := MOUSE_BUTTON_LEFT, shift := false) -> void:
+	var m := InputEventMouseMotion.new()
+	m.position = at
+	get_viewport().push_input(m)
+	for down: bool in [true, false]:
+		var b := InputEventMouseButton.new()
+		b.position = at
+		b.button_index = button
+		b.pressed = down
+		b.shift_pressed = shift
+		get_viewport().push_input(b)
+	await _frames(2)
+
+
+func _slot_at(area: StringName, i: int) -> Vector2:
+	for s: InvSlot in scene.items.screen._slots:
+		if not s.addr.is_empty() and s.addr.area == area and int(s.addr.index) == i:
+			return s.get_global_rect().get_center()
+	return Vector2(-1, -1)
+
+
+## The inventory on the planet (section 27): survival from the landing kit to a smelted ingot, with real clicks in the
+## screen; the scanner; chests that stand, hold, fall and stop the walker; dropped things; what is saved.
+func _items() -> void:
+	var cam := scene.camera
+	var it := scene.items
+	var inv := it.inv
+	var flat := _find(15.0, 120.0, true)
+	var side := flat.cross(Vector3.RIGHT).normalized()
+	var g := scene.planet.surface_radius(flat)
+	scene.walker.place(flat * (g + 0.1))
+	cam.move_enabled = false
+	await _settled()
+	await get_tree().create_timer(0.5).timeout
+	await _wait(func() -> bool: return ItemIcons.ready, 5000)
+	check("creative: the kit, and every item has its icon", inv.creative and inv.main_hand().id == &"creative_digger" and inv.offhand().id == &"dirt" and ItemIcons.ready,
+			"%d items; models %.0f ms, read back %.0f ms" % [ItemCatalog.ids().size(), ItemIcons.made_ms, ItemIcons.read_ms])
+	it.shown = true
+	it.held.force_visible = true
+	cam.look_from(cam.global_position, scene.walker.feet + side * 4.0)
+	await _frames(20)
+	await _shot_here("items_creative")
+	it.open()
+	await _frames(20)
+	await _shot_here("items_creative_screen")
+	it.close()
+	it.set_creative(false)
+	check("survival starts with a drill, a scanner and nothing to build with", inv.main_hand().id == &"hand_drill" and inv.offhand() == null and not scene.tool.use(false), "")
+
+	# Dig: what is taken comes in, to the litre; what is built with goes out, no more than was open.
+	cam.scripted = true
+	cam.look_from(cam.global_position, scene.walker.feet + side * 2.5)
+	var had := scene.mined.duplicate()
+	for i in 4:
+		scene.tool.size_index = 12
+		scene.tool.use(true)
+		await _frames(4)
+	await _wait(func() -> bool: return not scene.world.is_counting_digs(), 5000)
+	await _frames(3)
+	var dug := 0
+	for m: int in scene.mined:
+		dug += int(scene.mined[m]) - int(had.get(m, 0))
+	var carried := inv.count_of({"id": &"dirt", "tag": ""}) + inv.count_of({"id": &"rock", "tag": ""})
+	check("four digs of the hand drill's 0.5 m are carried", dug > 8000 and absi(dug / 8 - carried) <= 3, "%d voxels, %d L" % [dug, carried])
+	inv.set_slot(Inventory.addr(&"offhand", 0), ItemStack.make(&"sand", 2000))
+	inv.changed.emit()
+	var ground := inv.count_of({"id": &"dirt", "tag": ""}) + inv.count_of({"id": &"rock", "tag": ""})
+	scene.tool.use(false)
+	await _wait(func() -> bool: return not scene.world.is_counting_digs(), 5000)
+	await _frames(3)
+	var used := 2000 - inv.count_of({"id": &"sand", "tag": ""})
+	var given := inv.count_of({"id": &"dirt", "tag": ""}) + inv.count_of({"id": &"rock", "tag": ""}) - ground
+	var again := scene.mined.duplicate()
+	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_basis.z, 8.0)
+	scene.edit_sphere(hit.position, 2.0, 0, 0)
+	await _wait(func() -> bool: return not scene.world.is_counting_digs(), 5000)
+	await _frames(3)
+	var back := (int(scene.mined.get(7, 0)) - int(again.get(7, 0))) / 8.0
+	check("a build uses up what it makes, and gives back the ground it took", absf(used - back) <= 2.0 and given > 20 and given < used, "%d L used, %.1f L of sand dug out again; %d L of ground given" % [used, back, given])
+
+	# Crafting, by clicks: a workbench from rock.
+	inv.set_slot(Inventory.addr(&"offhand", 0), null)
+	for a: StringName in [&"hotbar_0", &"hotbar_1", &"main"]:
+		for i in inv.area_size(a):
+			inv.set_slot(Inventory.addr(a, i), null)
+	inv.add_item(ItemStack.make(&"hand_drill"))
+	inv.add_item(ItemStack.make(&"rock", 3000))
+	it.open()
+	await _frames(3)
+	var cell := it.screen.recipe_cell("Workbench")
+	await _click(cell.get_global_rect().get_center())
+	await _click(it.screen.result_slot().get_global_rect().get_center())
+	await _shot_here("items_craft")
+	var made := inv.cursor != null and inv.cursor.id == &"workbench"
+	await _click(_slot_at(&"hotbar_0", 4))
+	check("a workbench made by clicks in the screen", made and inv.cursor == null and inv.get_slot(Inventory.addr(&"hotbar_0", 4)) != null
+			and inv.count_of({"id": &"rock", "tag": ""}) == 2600, "%d L of rock left of 3000" % inv.count_of({"id": &"rock", "tag": ""}))
+	_key(KEY_TAB)
+	await _frames(2)
+	check("Tab closes it", it.screen == null, "")
+
+	# Put down, opened, used.
+	var spot := (flat * g - side * 3.0).normalized()
+	var at := spot * scene.planet.surface_radius(spot)
+	cam.scripted = true
+	cam.look_from(cam.global_position, at)
+	await _frames(3)
+	inv.select_slot(4)
+	var down := it.put_down(inv.main_addr(), scene.world.raycast(cam.global_position, -cam.global_basis.z, 8.0))
+	await _frames(40)
+	var bench: String = it.placed.things.keys()[0] if down else ""
+	check("the workbench stands, out of the hand, and can be crafted at", down and inv.main_hand() == null and it.placed.things[bench].rest and it.stations_near() == [&"workbench"]
+			and it.thing_looked_at(INF) == bench, it._message)
+	inv.add_item(ItemStack.make(&"iron_ore", 250))
+	inv.add_item(ItemStack.make(&"coal", 60))
+	it.open_thing(bench)
+	await _frames(3)
+	cell = it.screen.recipe_cell("Furnace")
+	await _click(cell.get_global_rect().get_center())
+	await _shot_here("items_workbench")
+	await _click(it.screen.result_slot().get_global_rect().get_center(), MOUSE_BUTTON_LEFT, true)
+	it.close()
+	check("a furnace made at it, and what was in the grid given back", inv.count_of({"id": &"furnace", "tag": ""}) >= 1, "%d furnaces, %d L of rock" % [inv.count_of({"id": &"furnace", "tag": ""}), inv.count_of({"id": &"rock", "tag": ""})])
+	inv.select_item(&"furnace")
+	cam.scripted = true
+	var spot2 := (at - flat.cross(side) * 1.6).normalized()
+	cam.look_from(cam.global_position, spot2 * scene.planet.surface_radius(spot2))
+	await _frames(3)
+	var two := it.put_down(inv.main_addr(), scene.world.raycast(cam.global_position, -cam.global_basis.z, 8.0))
+	var oven: String = it.placed.things.keys().back()
+	it.open_thing(oven)
+	await _frames(3)
+	for id: StringName in [&"iron_ore", &"coal"]:
+		for a: Dictionary in inv.all_addrs():
+			if a.area != &"chest" and inv.get_slot(a) != null and inv.get_slot(a).id == id:
+				await _click(_slot_at(a.area, a.index), MOUSE_BUTTON_LEFT, true)
+	it.clock += 7.0
+	it.placed.settle_furnaces()
+	await _frames(3)
+	await _shot_here("items_furnace")
+	it.close()
+	it.clock += 30.0
+	it.placed.settle_furnaces()
+	var out: ItemStack = it.placed.slots_of(oven)[Smelting.OUTPUT]
+	var ore: ItemStack = it.placed.slots_of(oven)[Smelting.INPUT]
+	check("the furnace smelts, and on with the screen shut", two and out != null and out.id == &"iron_ingot" and out.count == 2 and ore != null and ore.count == 50, "%s ingots, %s L of ore left" % [out.count if out != null else 0, ore.count if ore != null else 0])
+	cam.scripted = true
+	cam.look_from(cam.global_position, (at + spot2 * at.length()) * 0.5)
+	await _frames(60)
+	await _shot_here("items_placed")
+
+	# The walker walks into the bench and is stopped; on it, it stands.
+	var t: Dictionary = it.placed.things[bench]
+	var to: Vector3 = (t.pos - scene.walker.feet).normalized()
+	scene.walker.scripted_wish = to
+	await get_tree().create_timer(1.5).timeout
+	var apart := scene.walker.feet.distance_to(t.pos)
+	scene.walker.scripted_wish = Vector3.ZERO
+	scene.walker.place(t.pos + t.pos.normalized() * 1.5)
+	await get_tree().create_timer(1.2).timeout
+	var over: float = scene.walker.feet.length() - t.pos.length()
+	check("the walker is stopped by a thing, and stands on it", apart > 0.5 and apart < 1.2 and absf(over - t.half.y * 2.0) < 0.03 and scene.walker.grounded, "%.2f m from its middle; %.2f m over its foot, it is %.2f high" % [apart, over, t.half.y * 2.0])
+	scene.walker.place(flat * (g + 1.0) + side * 1.0)
+
+	# Its ground dug away it falls; broken, what it held falls out and is picked up.
+	var foot: float = t.pos.length()
+	scene.edit_sphere(t.pos - t.pos.normalized() * 0.8, 1.2, 0, 0)
+	await get_tree().create_timer(1.5).timeout
+	check("its ground dug away, it falls and stands again", foot - t.pos.length() > 0.6 and t.rest, "%.2f m down" % (foot - t.pos.length()))
+	it.placed.break_thing(oven)
+	await get_tree().create_timer(1.3).timeout
+	var lying := it.drops.drops.size()
+	var still: bool = it.drops.drops.all(func(d: Dictionary) -> bool: return d.rest)
+	await _shot_here("items_dropped")
+	var box: PackedByteArray = scene.saver._state()
+	scene.walker.place((it.drops.drops[0].pos as Vector3) * 1.0001)
+	cam.scripted = false
+	await get_tree().create_timer(1.0).timeout
+	cam.scripted = true
+	check("broken, what it held lies there, and is picked up by going near", lying >= 3 and still and inv.count_of({"id": &"iron_ingot", "tag": ""}) == 2, "%d things lay there, %d are left" % [lying, it.drops.drops.size()])
+
+	# The scanner: what it finds is there, and is the ore a walk over the voxels finds.
+	inv.add_item(ItemStack.make(&"deep_scanner"))
+	cam.look_from(flat * (g + 1.7), flat * (g - 6.0) + side * 12.0)
+	await _frames(70)
+	var t0 := Time.get_ticks_usec()
+	var asked := it.scan()
+	var main_ms := (Time.get_ticks_usec() - t0) / 1000.0
+	await _wait(func() -> bool: return not it.scanner.is_busy(), 10000)
+	var took := (Time.get_ticks_usec() - t0) / 1000.0
+	await _frames(20)
+	var found := it.scanner.found
+	await _shot_here("items_scan")
+	var near: Dictionary = found[0] if not found.is_empty() else {}
+	var counted := {}
+	if not near.is_empty():
+		var was := scene.mined.duplicate()
+		scene.edit_sphere(near.position, near.radius + 0.1, 0, 0)
+		await _wait(func() -> bool: return not scene.world.is_counting_digs(), 8000)
+		await _frames(3)
+		for m: int in scene.mined:
+			counted[m] = int(scene.mined[m]) - int(was.get(m, 0))
+	var m0 := int(ItemCatalog.get_def(near.item).material) if not near.is_empty() else 0
+	check("the scanner finds ore, as much as digging it out gives", asked and found.size() >= 3 and absf(counted.get(m0, 0) / 8.0 - near.litres) < 1.0,
+			"%d lumps within 60 m; the nearest %s: said %.0f L, dug %.0f L; asking %.2f ms, all counted after %.0f ms" % [found.size(), near.get("item", ""), near.get("litres", 0.0), counted.get(m0, 0) / 8.0, main_ms, took])
+	var first: Vector3 = near.get("position", Vector3.ZERO)
+	await get_tree().create_timer(1.1).timeout
+	it.scan()
+	await _wait(func() -> bool: return not it.scanner.is_busy(), 10000)
+	await _frames(3)
+	check("dug out, it is not found again", it.scanner.pulses == 2 and it.scanner.found.all(func(f: Dictionary) -> bool: return f.position != first), "%d lumps now" % it.scanner.found.size())
+
+	# The keys and the mouse, as they come in play.
+	it.scanner.clear()
+	var fresh := (flat * g - side * 9.0).normalized()  # no holes here
+	scene.walker.place(fresh * (scene.planet.surface_radius(fresh) + 0.1))
+	cam.look_from(cam.global_position, scene.walker.feet - side * 2.5)
+	await get_tree().create_timer(1.0).timeout
+	inv.set_slot(Inventory.addr(&"hotbar_0", 0), ItemStack.make(&"hand_drill"))
+	inv.set_slot(Inventory.addr(&"hotbar_0", 3), ItemStack.make(&"chest", 2))
+	inv.select_slot(1)
+	cam.scripted = false
+	cam._captured = true
+	_key(KEY_4)
+	var keys := inv.active_slot == 3
+	_mouse(MOUSE_BUTTON_WHEEL_DOWN)
+	keys = keys and inv.active_slot == 4
+	_mouse(MOUSE_BUTTON_WHEEL_UP)
+	_key(KEY_Z)
+	keys = keys and not inv.offhand_up
+	_key(KEY_Z)
+	_key(KEY_X)
+	keys = keys and inv.active_hotbar == 1
+	_key(KEY_X)
+	await _frames(3)
+	var stood := it.placed.things.size()
+	_mouse(MOUSE_BUTTON_RIGHT)
+	await _frames(30)
+	var put := it.placed.things.size() == stood + 1
+	_mouse(MOUSE_BUTTON_RIGHT)
+	await _frames(3)
+	var opened := it.screen != null and inv.chest_title == "Chest"
+	_key(KEY_E)
+	await _frames(3)
+	cam._captured = true  # (a test window never captures it)
+	var shut := it.screen == null and not cam.scripted
+	_mouse(MOUSE_BUTTON_LEFT)
+	await _frames(3)
+	var broke := it.placed.things.size() == stood
+	_key(KEY_1)
+	var edits := scene.edits.get_count()
+	_mouse(MOUSE_BUTTON_LEFT, 0.6)
+	await get_tree().create_timer(0.6).timeout
+	_mouse(MOUSE_BUTTON_LEFT, -1.0)
+	var digs := scene.edits.get_count() - edits
+	cam._captured = false
+	cam.scripted = true
+	check("keys and mouse in play: slots, put down, open, shut, break, dig", keys and put and opened and shut and broke and digs >= 2, "slots %s, put %s, opened %s, shut %s, broke %s, %d edits (digs, and what fell of them) in 0.6 s; %s" % [keys, put, opened, shut, broke, digs, it._message])
+
+	# What many of them cost a frame.
+	for i in 30:
+		var p := (flat * g + side.rotated(flat, i * 0.21) * (5.0 + i % 3)).normalized()
+		it.placed.place(&"chest", p * (scene.planet.surface_radius(p) + 0.1), side, [], true)
+		it.drops.spawn(ItemStack.make(&"rock", 5), p * (scene.planet.surface_radius(p) + 0.6))
+		it.drops.spawn(ItemStack.make(&"coal", 5), p * (scene.planet.surface_radius(p) + 0.9))
+	await get_tree().create_timer(2.0).timeout
+	var ms := []
+	for i in 120:
+		var t1 := Time.get_ticks_usec()
+		it.placed._physics_process(0.016)
+		it.drops._physics_process(0.016)
+		it.placed.hold(scene.walker.feet, side * 0.05)
+		it._process(0.0)
+		ms.append((Time.get_ticks_usec() - t1) / 1000.0)
+	ms.sort()
+	check("30 chests and 60 things lying about cost little", ms[60] < 0.6, "%.3f ms a frame, at most %.3f" % [ms[60], ms[119]])
+
+	# Saved and back; the other mode's things are its own.
+	var state: Dictionary = bytes_to_var(box)
+	it.set_creative(true)
+	check("creative has its own things", inv.main_hand().id == &"creative_digger" and inv.count_of({"id": &"iron_ore", "tag": ""}) == 0, "")
+	it.restore(state.items)
+	check("the save keeps what is carried, put down and lying about", not inv.creative and it.placed.things.size() == 1 and it.drops.drops.size() == lying and inv.count_of({"id": &"rock", "tag": ""}) > 0, "%d put down, %d lying" % [it.placed.things.size(), it.drops.drops.size()])
+	it.placed.clear()
+	it.drops.clear()
+	it.scanner.clear()
+	it.set_creative(true)
+	it.shown = false
+	it.held.force_visible = false
+	scene.set_walking(false)
+	await _settled()
+
+
 ## The label of what a dig took, in a picture without the mouse captured.
 func tool_shown(on: bool) -> void:
 	scene.tool.shown = on
@@ -1941,7 +2256,7 @@ func _glass() -> void:
 	scene.edit_sphere(c, 5.0, 1, white)
 	scene.edit_sphere(c, 4.4, 0, 0)
 	await _settled()
-	var colours := [PlanetTool.MATERIALS[3], PlanetTool.MATERIALS[5], PlanetTool.MATERIALS[6], PlanetTool.MATERIALS[4]]
+	var colours := [&"red_glass", &"green_glass", &"blue_glass", &"amber_glass"]
 	var panes := []
 	for k in 4:
 		var way := (sun + side * (0.42 * k - 0.63)).normalized()
@@ -1955,7 +2270,7 @@ func _glass() -> void:
 	await _frames(90)
 	await _shot_here("glass_holes")
 	for k in 4:
-		scene.edit_sphere(panes[k][0], 0.68, 1, VoxelRings.make_value(colours[k][1], colours[k][2]))
+		scene.edit_sphere(panes[k][0], 0.68, 1, ItemCatalog.value_of(colours[k]))
 	await _settled()
 	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 20000)
 	await _frames(90)
@@ -1971,14 +2286,14 @@ func _glass() -> void:
 			continue
 		var p: Vector3 = hit.position
 		if cam.is_position_behind(p):
-			told.append("%s: out of the picture" % colours[k][0])
+			told.append("%s: out of the picture" % colours[k])
 			continue
 		var px := Vector2i(cam.unproject_position(p) * Vector2(img.get_size()) / get_viewport().get_visible_rect().size)
 		if not Rect2i(Vector2i(8, 8), img.get_size() - Vector2i(16, 16)).has_point(px):
-			told.append("%s: out of the picture" % colours[k][0])
+			told.append("%s: out of the picture" % colours[k])
 			continue
 		var seen := _mean_tone(img, Rect2i(px - Vector2i(6, 6), Vector2i(12, 12)))
-		var want: Color = colours[k][1]
+		var want: Color = ItemCatalog.get_def(colours[k]).colour
 		var big := maxf(want.r, maxf(want.g, want.b))
 		var ok := true
 		for ch in 3:
@@ -1987,7 +2302,7 @@ func _glass() -> void:
 			elif want[ch] < big * 0.45:
 				ok = ok and seen[ch] < maxf(seen.r, maxf(seen.g, seen.b)) * 0.8
 		right += 1 if ok else 0
-		told.append("%s: %.2f %.2f %.2f" % [colours[k][0], seen.r, seen.g, seen.b])
+		told.append("%s: %.2f %.2f %.2f" % [colours[k], seen.r, seen.g, seen.b])
 	check("the sun throws each pane's colour on the floor", right >= 3, "%d of 4: %s" % [right, ", ".join(told)])
 	cam.look_from(c + sun * 9.0 + side * 1.0, c + sun * 4.0)
 	await _settled()
@@ -1995,8 +2310,8 @@ func _glass() -> void:
 	await _shot_here("glass_outside")
 	# A clear and a blue ball side by side on open ground: the sky and land behind them seen through them.
 	var by := land * (g + 1.2) - toward * 14.0
-	scene.edit_sphere(by + side * 1.6, 1.4, 1, VoxelRings.make_value(PlanetTool.MATERIALS[2][1], 13))
-	scene.edit_sphere(by - side * 1.6, 1.4, 1, VoxelRings.make_value(PlanetTool.MATERIALS[6][1], 13))
+	scene.edit_sphere(by + side * 1.6, 1.4, 1, ItemCatalog.value_of(&"glass"))
+	scene.edit_sphere(by - side * 1.6, 1.4, 1, ItemCatalog.value_of(&"blue_glass"))
 	var eye_d := (by - toward * 6.0).normalized()
 	cam.look_from(eye_d * (maxf(scene.planet.surface_radius(eye_d), by.length()) + 1.6), by + land * 0.4)
 	await _settled()
@@ -2087,7 +2402,7 @@ func _shafts() -> void:
 	moved *= 255.0 / ((a.get_height() / 5) * (a.get_width() / 5))
 	check("the beam stands still", moved < 0.7, "%.2f of 255 on average between two pictures 20 frames apart" % moved)
 	print("[planet]    the hut from inside: air pass %.3f ms GPU" % await _median_of("air_gpu_ms", 60))
-	scene.edit_sphere(c + sun * 4.7, 0.62, 1, VoxelRings.make_value(PlanetTool.MATERIALS[3][1], 13))
+	scene.edit_sphere(c + sun * 4.7, 0.62, 1, ItemCatalog.value_of(&"red_glass"))
 	await _settled()
 	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 20000)
 	await _frames(90)
@@ -2123,7 +2438,7 @@ func _loose_glass() -> void:
 	_air(0.0, 0.0)
 	await _frames(60)
 	var bare := _grab()
-	scene.edit_sphere(c, 0.9, 1, VoxelRings.make_value(PlanetTool.MATERIALS[6][1], 13))
+	scene.edit_sphere(c, 0.9, 1, ItemCatalog.value_of(&"blue_glass"))
 	await _settled()
 	await _wait(func() -> bool: return float(scene.renderer.get_stats().get("glass_compile_ms", -1.0)) >= 0.0, 20000)
 	await _frames(60)

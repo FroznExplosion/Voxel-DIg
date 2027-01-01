@@ -5,7 +5,7 @@ extends Camera3D
 ## centre, so the horizon stays level wherever you are, from the ground to orbit. Speed scales with
 ## the height over the ground (a walk near it, kilometres a second far out).
 ## Look: right mouse button held, or click to capture the mouse (Esc frees it). WASD: move, Space / E:
-## up, C / Q: down, Shift: x5, Alt: x0.2, mouse wheel: speed scale.
+## up, C / Q: down, Shift: x5, Alt: x0.2, mouse wheel (captured: with Shift): speed scale.
 ## Flying has no collision: it passes through the ground (underground the speed goes by the depth).
 ## Never captures the mouse in a test window (TestWindow.hands_off) or while a pass drives it.
 
@@ -73,6 +73,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_looking = event.pressed and not TestWindow.hands_off
 		elif event.button_index == MOUSE_BUTTON_LEFT and event.pressed and not _captured:
 			set_captured(true)
+		elif _captured and not event.shift_pressed:
+			pass  # the wheel is the hotbar's (PlayerItems), with Ctrl the dig size's
 		elif event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
 			speed_scale = minf(speed_scale * 1.25, 20.0)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:

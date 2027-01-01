@@ -26,6 +26,7 @@ func _rings(q: Quaternion) -> VoxelRings:
 func _counted(r: VoxelRings) -> Dictionary:
 	var sum := {}
 	while r.is_counting_digs():
+		r.take_filled()
 		var got := r.take_dug()
 		for m: int in got:
 			sum[m] = int(sum.get(m, 0)) + int(got[m])

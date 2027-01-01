@@ -729,6 +729,36 @@ int TerrainGen::ore_near(int level, int32_t bx, int32_t by, int32_t bz, int32_t 
 	return n;
 }
 
+void TerrainGen::ore_within(uint32_t seed, const double p[3], double radius, std::vector<OreLump> &out) {
+	constexpr double Q = PLANET_VOXEL_M / (1 << PLANET_NOISE_SHIFT);  // metres a quarter voxel
+	int32_t lo[3], hi[3];
+	for (int k = 0; k < 3; ++k) {
+		lo[k] = int32_t(std::floor((p[k] - radius) / Q)) >> ORE_CELL_LOG2;
+		hi[k] = int32_t(std::floor((p[k] + radius) / Q)) >> ORE_CELL_LOG2;
+	}
+	for (int32_t z = lo[2]; z <= hi[2]; ++z) {
+		for (int32_t y = lo[1]; y <= hi[1]; ++y) {
+			for (int32_t x = lo[0]; x <= hi[0]; ++x) {
+				const Deposit o = ore_deposit(seed, x, y, z);
+				if (o.r <= 0) {
+					continue;
+				}
+				OreLump l;
+				double d2 = 0;
+				for (int k = 0; k < 3; ++k) {
+					l.at[k] = o.c[k] * Q;
+					d2 += (l.at[k] - p[k]) * (l.at[k] - p[k]);
+				}
+				if (d2 <= radius * radius) {
+					l.radius = ore_end(o.r) * Q;
+					l.material = value_material(o.v);
+					out.push_back(l);
+				}
+			}
+		}
+	}
+}
+
 // The brick's rock that is ore, once it is filled. Deposits never touch one another (each is inside its cell).
 void TerrainGen::add_ore(const BrickColumn &col, int32_t by, Value *dense) const {
 	const int32_t s = 1 << col.level, half = s >> 1;

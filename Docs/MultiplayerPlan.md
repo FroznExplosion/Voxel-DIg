@@ -30,7 +30,8 @@ never sent, only edits: 88 bytes for a dig, with its message.
 3. **Seeing each other**: a body at `WorldLink.poses`, moved smoothly between them.
 4. **Falling pieces in flight**: the host sends their poses 10 to 20 times a second. Until then a guest sees a piece go and the rubble come.
 5. **Water**: the host's alone, its columns near each guest sent as tiles that changed. The largest piece of work here. Springs, the bucket and water balls do not go through the link yet.
-6. **What each has dug** (`mined`): per player, counted by the host.
+6. **What each has dug** (`mined`): per player, counted by the host. With it the inventory (Inventory.md): a guest's digs put in and builds taken out only once the host made the edit; chests, furnaces and dropped
+   things are the host's, opened by one at a time.
 7. Long lists: a latecomer to a planet of 100,000 edits should get the save file first, then the rest.
 
 ## Decided (the user, 2026-12-31)
@@ -40,6 +41,6 @@ never sent, only edits: 88 bytes for a dig, with its message.
 
 ## To decide
 
-- Protected areas: who sets them (the host, whoever builds there, the game itself), and may anybody dig in them?
+- Protected areas: the user is unsure yet; likely a setting, so that each player can have areas of their own protected (2026-12-31). Then each area needs an owner, who may dig in it.
 
 - A digger waits for the host's answer (a tenth of a second across a country). Digging at once and taking it back when refused feels better and is more work.

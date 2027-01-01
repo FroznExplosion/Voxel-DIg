@@ -35,7 +35,7 @@ with phases and tiers is [Docs/PerfAndVisuals.md](Docs/PerfAndVisuals.md). What 
 - `gdextension/voxcore/src/godot/`: thin GDExtension classes that expose the core.
 - `shaders/`: GLSL compute and raster shaders. Keep GPU buffer layouts in one shared header,
   documented on both sides.
-- `scripts/`: `core/` (clocks, settings, test window), `render/`, `world/`, `ui/`, then feature
+- `scripts/`: `core/` (clocks, settings, test window), `render/`, `world/`, `ui/`, `inventory/` (Docs/Inventory.md; its tables in `data/`), then feature
   folders as phases add them. No loose scripts at the top of `scripts/`.
 - `tools/probes/`: every `*_probe.gd`. `tools/shots/`: pictures and tables.
 - Docs go in `Docs/`. Probe and shot output goes in `user://dev/` or `shots/` (gitignored).

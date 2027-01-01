@@ -69,6 +69,10 @@ void VoxelRings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_count_digs"), &VoxelRings::get_count_digs);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "count_digs"), "set_count_digs", "get_count_digs");
 	ClassDB::bind_method(D_METHOD("take_dug"), &VoxelRings::take_dug);
+	ClassDB::bind_method(D_METHOD("take_filled"), &VoxelRings::take_filled);
+	ClassDB::bind_method(D_METHOD("scan_ore", "at", "radius"), &VoxelRings::scan_ore);
+	ClassDB::bind_method(D_METHOD("take_ore"), &VoxelRings::take_ore);
+	ClassDB::bind_method(D_METHOD("is_scanning_ore"), &VoxelRings::is_scanning_ore);
 	ClassDB::bind_method(D_METHOD("is_counting_digs"), &VoxelRings::is_counting_digs);
 	ClassDB::bind_method(D_METHOD("get_dig_count_ms"), &VoxelRings::get_dig_count_ms);
 	ClassDB::bind_method(D_METHOD("raycast", "origin", "dir", "max_dist"), &VoxelRings::raycast);
@@ -1080,7 +1084,7 @@ void VoxelRings::take_incoming() {
 }
 
 void VoxelRings::count_dig(const vox::EditOp &op) {
-	if (count_digs_ && op.mode == vox::EditMode::Carve) {
+	if (count_digs_ && op.mode != vox::EditMode::Paint) {
 		set_->count_dig(op);
 	}
 }
@@ -1098,12 +1102,54 @@ Dictionary VoxelRings::take_dug() {
 	return d;
 }
 
+Dictionary VoxelRings::take_filled() {
+	Dictionary d;
+	std::array<uint64_t, 256> n[2];
+	if (set_ && set_->take_filled(n[0], n[1])) {
+		for (int k = 0; k < 2; ++k) {
+			Dictionary of;
+			for (int m = 1; m < 256; ++m) {
+				if (n[k][size_t(m)] > 0) {
+					of[m] = int64_t(n[k][size_t(m)]);
+				}
+			}
+			d[k == 0 ? "made" : "took"] = of;
+		}
+	}
+	return d;
+}
+
+int VoxelRings::scan_ore(Vector3 at, float radius) {
+	if (!set_ || !planet_ || !(radius > 0.0f) || radius > 200.0f) {
+		return 0;
+	}
+	const double p[3] = { double(at.x), double(at.y), double(at.z) };
+	return set_->scan_ore(chart_, p, double(radius));
+}
+
+Array VoxelRings::take_ore() {
+	Array a;
+	if (set_) {
+		std::vector<vox::RingSet::OreFound> found;
+		set_->take_ore(found);
+		for (const auto &f : found) {
+			Dictionary d;
+			d["position"] = Vector3(float(f.at[0]), float(f.at[1]), float(f.at[2]));
+			d["radius"] = float(f.radius);
+			d["material"] = int(f.material);
+			d["voxels"] = int64_t(f.voxels);
+			a.push_back(d);
+		}
+	}
+	return a;
+}
+
 bool VoxelRings::is_counting_digs() const {
 	if (set_ && set_->digs_counting() > 0) {
 		return true;
 	}
 	for (const auto &in : incoming_) {
-		if (count_digs_ && in->cut && in->op.mode == vox::EditMode::Carve) {
+		if (count_digs_ && in->cut && in->op.mode != vox::EditMode::Paint) {
 			return true;  // not in the log yet
 		}
 	}

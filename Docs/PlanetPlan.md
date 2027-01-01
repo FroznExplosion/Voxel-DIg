@@ -676,3 +676,8 @@ and 14 other Godots running; not seen again.
 
 **Limits.** At 100 m/s on a loaded PC ring 0 still has gaps (10 cm ground is there). The dust knows nothing of the wind; the lantern throws no shafts. Glass does not bend light. The planet's roofs are found
 by the rings: past them there are no shafts.
+
+## 27. Inventory, ore put to use, the scanner (2026-12-31)
+
+All of it in [Inventory.md](Inventory.md). In the core: fills are counted as digs are (`count_dig`, `VoxelRings.take_filled`: what they made, and the ground they took the place of), and
+`VoxelRings.scan_ore` / `take_ore` find the deposits around a point and count what is left of each, every edit so far included, on the workers.

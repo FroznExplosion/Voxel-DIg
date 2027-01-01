@@ -19,6 +19,8 @@ const REST := Vector3(0.34, -0.31, -0.64)  ## camera-local position at rest
 
 var fill := 0.0  ## 0..1: how full it is
 var force_visible := false
+var by_hand := false  ## shown while `held`, else while it holds water
+var held := false
 
 var _body: MeshInstance3D
 var _water: MeshInstance3D
@@ -123,7 +125,7 @@ func _process(delta: float) -> void:
 	_since_use += delta
 	var cam := get_parent() as Node3D
 	var scripted: bool = cam != null and "scripted" in cam and cam.scripted
-	visible = force_visible or (not scripted and (fill > 0.0 or _since_use < SHOW_AFTER_USE_S))
+	visible = force_visible or (not scripted and ((held if by_hand else fill > 0.0) or _since_use < SHOW_AFTER_USE_S))
 	if not visible or cam == null:
 		_last_basis = cam.global_basis if cam != null else Basis()
 		_last_pos = cam.global_position if cam != null else Vector3.ZERO

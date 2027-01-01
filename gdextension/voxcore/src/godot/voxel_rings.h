@@ -240,6 +240,15 @@ public:
 	void set_count_digs(bool on) { count_digs_ = on; }
 	bool get_count_digs() const { return count_digs_; }
 	Dictionary take_dug();
+	// Fills counted the same way: {made: {material: voxels}, took: {material: voxels of ground there before, its own now}},
+	// empty when none is done. is_counting_digs is true for them too.
+	Dictionary take_filled();
+	// The ore scanner (Docs/PlanetPlan.md section 27): the deposits within `radius` metres of `at`, each counted on a worker
+	// with every edit so far. Returns how many are looked at; take_ore: those done since the last call,
+	// [{position, radius, material, voxels}], without the ones dug out or never in rock.
+	int scan_ore(Vector3 at, float radius);
+	Array take_ore();
+	bool is_scanning_ore() const { return set_ && set_->ore_scanning() > 0; }
 	bool is_counting_digs() const;
 	double get_dig_count_ms() const { return set_ ? set_->dig_count_ms() : 0.0; }
 	// The first solid voxel of ring 0 along a ray (metres), at most `max_dist` m: {hit: Vector3i,

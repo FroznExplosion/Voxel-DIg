@@ -13,6 +13,8 @@
 #include "core/gpu_layout.h"
 #include "core/world.h"
 
+#include <vector>
+
 #include <cstdint>
 
 namespace vox {
@@ -115,6 +117,15 @@ public:
 	// Ore (Docs/PlanetPlan.md section 24): deposits in the planet's rock, placed at points of the world as the
 	// caves are, so every grid shows the same ones. May brick (bx, by, bz) at `level` hold any (false proves not)?
 	bool ore_possible(int level, int32_t bx, int32_t by, int32_t bz, int32_t hmin, int32_t hmax) const;
+
+	// The planet's deposits whose middles are within `radius` metres of world point `p` (metres from the planet's centre):
+	// where the generator puts them, whether rock is there or not, dug out or not (RingSet::scan_ore counts what is left).
+	struct OreLump {
+		double at[3];    // world metres
+		double radius;   // the most it reaches, metres
+		uint32_t material;
+	};
+	static void ore_within(uint32_t seed, const double p[3], double radius, std::vector<OreLump> &out);
 
 	// One voxel at `level` (for probes): the value fill_brick would write.
 	Value voxel(int level, int32_t x, int32_t y, int32_t z) const;  // level-L voxel coordinates
