@@ -65,8 +65,12 @@ public:
 	bool debug_drawn(Vector3i voxel) const;
 	// Probes: the surfaces as drawn (core/water.cpp section 25) of spans_in's spans, in its order (voxels).
 	PackedFloat32Array debug_shown(int x0, int z0, int x1, int z1) const;
+	// Probes: a column's highest surface as drawn (voxels; -1e6: nothing drawn) and its velocity as drawn (m/s).
+	Vector3 debug_drawn_top(Vector2i column) const;
 	// Probes: water standing at the brink of a fall (core/water.h perched), 6 ints each. Empty while a tick runs.
 	PackedInt32Array debug_perched(int min_depth);
+	// Probes: is this voxel solid, as the water sees the ground? True while a tick runs.
+	bool debug_solid(Vector3i voxel);
 	// One volume unit (a column one voxel deep) in cubic metres.
 	double get_unit_m3() const;
 

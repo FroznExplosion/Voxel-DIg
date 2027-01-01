@@ -163,6 +163,65 @@ func _surface() -> void:
 	check("once calm it stands where the water is", still[0] + still[1] == 0.0 and still[4] < 1.01 and vol_err == 0, "%.2f voxels apart, %d active, volume error %d" % [still[4], w.get_stats().active, vol_err])
 
 
+## A spring running down a stony slope: how often a column of the stream goes wet and dry, up and down, and its drawn
+## velocity changes, in 10 s, as simulated and as drawn; how tall the drawn stream is at most, and how tall on average.
+func _stream() -> void:
+	w.ground_reset(0)
+	for k in 40:
+		w.ground_box(Vector3i(6 * k, 0, 0), Vector3i(6 * k + 6, 40 - k, 64), true)  # 1 in 6
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	for k in 900:
+		var x := rng.randi_range(0, 236)
+		var z := rng.randi_range(0, 62)
+		var y := 40 - x / 6
+		w.ground_box(Vector3i(x, y - 1, z), Vector3i(x + rng.randi_range(1, 2), y + rng.randi_range(1, 2), z + rng.randi_range(1, 2)), true)
+	w.create(C, 100000)
+	vol_err = 0
+	w.add_source(8, 32, 44)
+	_ticks(150)
+	var was := {}
+	var flips := [0, 0]
+	var turns := [0, 0]
+	var vels := 0
+	var cols := {}
+	var tall := 0.0
+	var sum := 0.0
+	var n := 0
+	for t in 100:
+		_ticks(1)
+		for cx in range(5, 50):
+			for cz in 16:
+				var c := Vector2i(cx, cz)
+				var a := w.spans_in(cx * C, cz * C, cx * C + C, cz * C + C)
+				var d := w.debug_drawn_top(c)
+				var ys := [float(a[a.size() - 4] + a[a.size() - 3]) if a.size() else -1e6, d.x]
+				if a.size():
+					cols[c] = true
+					var h: float = d.x - a[a.size() - 4]
+					tall = maxf(tall, h)
+					sum += h
+					n += 1
+				if was.has(c):
+					var o: Array = was[c]
+					for m in 2:
+						if (ys[m] < -1e5) != (o[m] < -1e5):
+							flips[m] += 1
+						elif ys[m] > -1e5 and absf(ys[m] - o[m]) >= 0.25:
+							var way := 1 if ys[m] > o[m] else -1
+							turns[m] += 1 if o[3 + m] == -way else 0
+							o[3 + m] = way
+					vels += 1 if Vector2(d.y, d.z) != o[2] else 0
+					was[c] = [ys[0], ys[1], Vector2(d.y, d.z), o[3], o[4]]
+				else:
+					was[c] = [ys[0], ys[1], Vector2(d.y, d.z), 0, 0]
+	var per := maxf(1.0, cols.size())
+	check("a stream down a stony slope does not blink or twitch", flips[1] / per < 3.0 and turns[1] / per < 1.0 and vol_err == 0,
+			"in 10 s a column goes wet or dry %.1f times simulated, %.2f drawn; turns %.1f, %.2f; its look's velocity changes %.1f times; %d columns" % [
+			flips[0] / per, flips[1] / per, turns[0] / per, turns[1] / per, vels / per, cols.size()])
+	check("and lies thin on it", tall < 3.0 and sum / maxf(1.0, n) < 1.5, "at most %.1f voxels over its highest stone, %.2f on average" % [tall, sum / maxf(1.0, n)])
+
+
 func _run() -> void:
 	var part := ""
 	for a in OS.get_cmdline_user_args():
@@ -178,5 +237,7 @@ func _run() -> void:
 		_edges("wall", 40)
 	if part == "" or part == "surface":
 		_surface()
+	if part == "" or part == "stream":
+		_stream()
 	if part == "" or part == "deep":
 		_edges("clean", 1400)

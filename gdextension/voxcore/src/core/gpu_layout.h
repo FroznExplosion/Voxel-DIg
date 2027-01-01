@@ -66,7 +66,7 @@
 //                it has water; bits 8-19: its slot in the column pool; 20-31: when it was sent, on the water
 //                pass's clock (1/64 s, going round each minute).  An entry whose tx, tz is not the
 //                tile asked for is no water there.
-//   water cols   WATER_POOL_UINTS uints (6 MB) in slots of water_slot_uints(column_vox) = n * n * 6,
+//   water cols   WATER_POOL_UINTS uints (8 MB) in slots of water_slot_uints(column_vox) = n * n * 8,
 //                water_pool_slots(column_vox) of them (256 at 10 cm, 1024 at 20, 4096 at 40): the wet
 //                tiles' columns (n = 64 / column_vox per edge), column (lx, lz) at (lz * n + lx) * 2
 //                in its slot, its two spans lowest
@@ -86,7 +86,10 @@
 //                section 25): the drawn surface is a little under the packed top, and moves from where it
 //                was a tick ago to where it is now over WATER_EASE_S from the tile's time. In 1/16 voxel
 //                under the top, from and to, a byte each: at n * n * 4 + lz * n + lx the first span's
-//                (bits 0-7, 8-15) and the second's (16-23, 24-31), at n * n * 5 + lz * n + lx the bank's. The nearest wet tiles get slots; past the pool's slots the
+//                (bits 0-7, 8-15) and the second's (16-23, 24-31), at n * n * 5 + lz * n + lx the bank's (0-15).
+//                There bits 16 and 17: the first, the second span is a film lying on the floor's voxels one by
+//                one. They are (n * n * 6 + and n * n * 7 + lz * n + lx, 20 cm columns only), cell z * 4 + x in 4
+//                bits: how far under the span's bottom its floor is; 15: no water on it. It is as thick there as the span. The nearest wet tiles get slots; past the pool's slots the
 //                rest are not drawn.
 //                After the table, two more uvec4: the box of every drawn span (level-0 voxels: lo.xyz,
 //                then hi.xyz, as ints; lo > hi: none), so rays that miss it skip the walk.
@@ -119,11 +122,11 @@ constexpr uint32_t WATER_SPLASH_BASE = WATER_TABLE + 2;
 constexpr uint32_t WATER_WAVES = WATER_SPLASH_BASE + WATER_SPLASHES * 2;
 constexpr uint32_t WATER_EXTRA_UINTS = WATER_SPLASHES * 8 + 4;  // the splashes and the waves, uploaded together
 constexpr uint32_t WATER_TABLE_UVEC4 = WATER_WAVES + 1;  // the table, the water's box, the splashes, the waves
-constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 6u;  // 256 tiles of 10 cm columns (the finest)
-// A tile's columns x (2 spans + the motion word + the bank word + 2 ease words); a flood down a valley at 20 cm is about 450 tiles.
+constexpr uint32_t WATER_POOL_UINTS = 256u * 32u * 32u * 8u;  // 256 tiles of 10 cm columns (the finest)
+// A tile's columns x (2 spans + the motion word + the bank word + 2 ease words + 2 of a film's cells); a flood down a valley at 20 cm is about 450 tiles.
 constexpr uint32_t water_slot_uints(int column_vox) {
 	const uint32_t n = 64u / uint32_t(column_vox);
-	return n * n * 6u;
+	return n * n * 8u;
 }
 constexpr uint32_t water_pool_slots(int column_vox) {
 	return WATER_POOL_UINTS / water_slot_uints(column_vox);

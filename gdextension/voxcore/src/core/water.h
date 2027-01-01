@@ -418,12 +418,16 @@ public:
 	int columns_per_tile() const { return n_; }
 	// The drawn surface (section 25) of the span at `bottom` in column (cx, cz): voxels; its top when it is not kept.
 	float shown_top(int32_t cx, int32_t cz, const WaterSpan &s) const;
+	// Probes: the highest surface drawn in the column, what sinks away too (voxels; -1e6: none), and its velocity as drawn.
+	float drawn_top(int32_t cx, int32_t cz, float vel[2]) const;
 	// Probes: finite water `min_depth` voxels deep or more that stands at the brink of a fall it does not run
 	// down: {cx, cz, top, depth, why, calm} each. why: 1 a column beside it is open and that much lower; 2 the
 	// ground under that column is not known; 3 a way out between the voxels of partly solid columns, at most
 	// two columns on, over a fall of 8 voxels or more.
 	struct Perch { int32_t cx, cz, top; int depth, why; bool calm; };
 	std::vector<Perch> perched(int min_depth);
+	// Probes: is voxel (x, y, z) solid, as the water sees the ground (not known: solid)?
+	bool solid_at(int32_t x, int32_t y, int32_t z);
 	// The pipes' state of span slot k of column (cx, cz): outflows (voxels a tick) and fraction.
 	bool flow_state(int32_t cx, int32_t cz, int k, float q[4], uint8_t &frac) const;
 
@@ -444,7 +448,14 @@ private:
 		int8_t dx = 0, dz = 0;           // the column it comes from
 		bool operator==(const Bank &) const = default;
 	};
-	struct Low { int32_t bottom = INT32_MIN; uint32_t epoch = 0; uint8_t drop = 0; };
+	struct Low {
+		int32_t bottom = INT32_MIN;
+		uint32_t epoch = 0;
+		uint8_t drop = 0;
+		// 20 cm columns: where a film lies on the floor's 16 voxels (z * 4 + x, 4 bits each): how far under `bottom`
+		// each is (0-14); 15: none there, a stone standing out of it, or a hole deeper than that.
+		uint64_t cells = ~0ull;
+	};
 	// A finite span's momentum and fraction (the pipes), kept beside its span slot.
 	struct FlowRec {
 		float q[4] = { 0.f, 0.f, 0.f, 0.f };  // outflow toward +x, -x, +z, -z: voxels a tick
@@ -465,7 +476,15 @@ private:
 		int32_t bottom = 0;
 		float prev = 0.f, now = 0.f;  // its top a tick ago and now (voxels)
 		uint8_t kind = 0;             // 0: none
-		uint8_t gone = 0;
+		uint8_t gone = 0;             // ticks since it went away (1 on)
+		bool skin = false;            // drawn as a film lying on each voxel of the floor (Low::cells), not as one flat body
+	};
+	// A column's motion word as it is drawn: its velocity and foam follow the water's slowly and in steps (the look moves
+	// with it: a new velocity is another look), a fall stays a few ticks.
+	struct Drift {
+		float vx = 0.f, vz = 0.f, foam = 0.f;
+		uint32_t word = 0;
+		uint8_t hold = 0;
 	};
 	static constexpr int SHOWN = 3;  // kept a column: its spans and one on its way out
 	struct Drop { int32_t floor = 0; uint32_t tick = 0; uint8_t dirs = 0; };  // drop_dirs' last answer (tick 0: none)
@@ -482,6 +501,7 @@ private:
 		std::vector<Fell> fell;         // per column (empty until a film came down)
 		std::vector<Drop> drop;         // per column (empty until asked)
 		std::vector<Shown> shown;       // per column x SHOWN (empty until its water moves)
+		std::vector<Drift> drift;       // per column, beside `shown`
 		std::vector<uint8_t> shown_waits;  // per column: is it on shown_next_?
 		int32_t ghosts = 0;             // columns drawn with water that went away
 		std::vector<Slot> slot;         // per column x 4 (empty until one beside a partly solid column asked)
@@ -622,7 +642,9 @@ private:
 	std::unordered_set<uint64_t> ghost_tiles_; // tiles with ghosts > 0
 	void shown_touch(const Col &c);
 	void shown_fell(const Col &c, int32_t from, int32_t to);  // a falling span: what is drawn falls with it
-	float shown_target(const Col &c, int k) const;
+	float shown_target(const Col &c, int k, int &around) const;  // around: the depth of the water round it, at most
+	bool update_drift(const Col &c);  // is it still on its way?
+	uint32_t shown_motion(int32_t cx, int32_t cz) const;
 	void update_shown();
 	const Shown *shown_of(const Tile &t, int i, int32_t bottom) const;
 	// drop_dirs' search.

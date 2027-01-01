@@ -615,6 +615,8 @@ void WaterSim::bank_tile(const BankWork &b) {
 						continue;
 					}
 					uint64_t held = 0;
+					int under[16];  // how far each voxel's floor is under the bottom
+					std::fill(under, under + 16, 15);
 					uint8_t drop = 0;
 					int32_t end = s.bottom - FLOOR;  // down to the water under it at most
 					for (int kk = 0; kk < WATER_SPANS; ++kk) {
@@ -631,12 +633,28 @@ void WaterSim::bank_tile(const BankWork &b) {
 						if (j == 1 && sb == 0) {
 							break;  // falling, not resting
 						}
+						for (uint64_t m = C_ == 4 ? sb & ~held & 0xFFFFull : 0; m; m &= m - 1) {
+							under[std::countr_zero(m)] = std::min(j - 1, 15);
+						}
 						held |= sb;
 						if (held != L.all) {
 							drop = uint8_t(j);
 						}
 					}
 					changed = changed || l.drop != drop;
+					// A film is a voxel of water for each of the 16: it lies in the lowest of them, and what stands
+					// out of it (by over a voxel more than it would reach) is bare.
+					l.cells = ~0ull;
+					if (C_ == 4) {
+						int level = 15;
+						for (int left = 16; level > 0 && left > 0; --level) {  // down from nowhere: `level` under the bottom
+							left -= int(std::count_if(under, under + 16, [&](int u) { return u >= level && u < 15; }));
+						}
+						l.cells = 0;
+						for (int v = 0; v < 16; ++v) {
+							l.cells |= uint64_t(under[v] < 15 && under[v] >= level - 1 ? under[v] : 15) << (4 * v);
+						}
+					}
 					l.drop = drop;
 					l.bottom = s.bottom;
 					l.epoch = t.ground_epoch;
@@ -688,6 +706,11 @@ bool WaterSim::drawn_at(int32_t x, int32_t y, int32_t z) const {
 	}
 	const Bank &b = t->bank[i];
 	return b.open && y >= b.bottom && y < b.top && ((b.open >> ((z - cz * C_) * C_ + (x - cx * C_))) & 1ull);
+}
+
+bool WaterSim::solid_at(int32_t x, int32_t y, int32_t z) {
+	const Col c = col(fdiv(x, C_), fdiv(z, C_));
+	return (solid_bits(c, y) >> ((z - c.cz * C_) * C_ + (x - c.cx * C_))) & 1ull;
 }
 
 std::vector<WaterSim::Perch> WaterSim::perched(int min_depth) {
