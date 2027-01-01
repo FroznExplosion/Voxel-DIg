@@ -296,6 +296,7 @@ private:
 		float strength = 0.0f, reach = 0.0f;
 		PackedFloat32Array others;  // set_lights
 	};
+	String planet_defines_;  // what set_planet's planet is like, for every shader (core/planet_body.h); set once, before the first frame
 	RID lights_buf_;
 	uint32_t lights_seen_ = 0;  // in lights_buf_ this frame
 	// The lights' shadow maps on the planet (shaders/lights.glslinc), by the light's own number.

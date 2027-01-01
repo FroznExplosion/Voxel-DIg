@@ -96,7 +96,11 @@ func _run() -> void:
 		get_tree().quit(0)
 		return
 	if part == "" or part == "walk":
-		var flat := _find(15.0, 120.0, true)
+		var flat := Vector3.ZERO
+		for lo: float in [15.0, 22.0, 30.0, 40.0, 50.0]:  # no cave's mouth on the way
+			flat = _find(lo, 120.0, true)
+			if await _whole(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized()):
+				break
 		await _walk(flat, flat.cross(Vector3.UP if absf(flat.y) < 0.9 else Vector3.RIGHT).normalized())
 		scene.set_walking(false)
 	if "--no-ring1-caves" in OS.get_cmdline_user_args():
@@ -152,6 +156,11 @@ func _run() -> void:
 		await _ore()
 	if part == "" or part == "items":
 		await _items()
+	if part == "body":
+		await _body()
+	if part == "travel":
+		if await _travel():
+			return  # the scene starts again
 	if part == "save":
 		await _save_part()
 	if part == "load":
@@ -206,6 +215,21 @@ func _frames(n: int) -> void:
 		await get_tree().process_frame
 
 
+## No cave opens in the 30 m from `land` on.
+func _whole(land: Vector3, east: Vector3) -> bool:
+	scene.camera.scripted = true
+	scene.camera.look_from(land * (scene.planet.surface_radius(land) + 1.6), land * scene.planet.surface_radius(land) + east * 20.0)
+	await _frames(5)
+	while not scene.is_settled():
+		await get_tree().process_frame
+	for m in 32:
+		var q := (land * scene.planet.surface_radius(land) + east * (m - 1.0)).normalized()
+		var h: Dictionary = scene.world.raycast(q * (scene.planet.surface_radius(q) + 3.0), -q, 6.0)
+		if h.is_empty() or absf(h.position.length() - scene.planet.surface_radius(q)) > 0.5:
+			return false
+	return true
+
+
 func _walk(land: Vector3, east: Vector3) -> void:
 	var cam := scene.camera
 	var ground := scene.planet.surface_radius(land)
@@ -258,7 +282,7 @@ func _walk(land: Vector3, east: Vector3) -> void:
 	await _frames(10)
 	var again: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, 10.0)
 	var d2 := cam.global_position.distance_to(again.position) if not again.is_empty() else -1.0
-	check("the hole survives the rings being built anew", absf(d2 - d1) < 0.1,
+	check("the hole survives the rings being built anew", absf(d2 - d1) < (0.1 if PlanetBodies.theme == PlanetBodies.HOME else 0.2),
 			"%.2f m before, %.2f m after (%d edits played in)" % [d1, d2, scene.edits.get_count()])
 
 
@@ -309,13 +333,13 @@ func _cross() -> void:
 		var at := q * (maxf(scene.planet.surface_radius(q), scene.planet.get_radius()) + 3.0)
 		cam.look_from(at, at + fwd * 20.0 - q * 2.0)
 		var rs: Dictionary = scene.world.get_frame_stats()
-		gap += 1 if int(rs.rings_near) < scene.RINGS else 0
-		for ring in scene.RINGS:
+		gap += 1 if int(rs.rings_near) < scene.rings_count else 0
+		for ring in scene.rings_count:
 			if not (int(rs.near_mask) >> ring) & 1:
 				lack[ring] = lack.get(ring, 0) + 1
 				if lack_at.size() < 24:
 					lack_at.append("%d@%.0f" % [ring, travelled])
-		partial += 1 if int(rs.rings_ready) < scene.RINGS else 0
+		partial += 1 if int(rs.rings_ready) < scene.rings_count else 0
 	print("[planet]    frames lacking, by ring: %s; ring@metres %s" % [lack, lack_at])
 	await _shot_here("crossed")
 	check("flying 900 m into the next area, its rings built out of sight, no frame lacking rings around the camera",
@@ -692,7 +716,7 @@ func _caves() -> void:
 		cam.look_from(best, best + look * 10.0 - up)
 		await _settled()
 		await _shot_here("cave_%s" % ("low" if low else "high"))
-		_missed += int(scene.world.get_stats().get("gpu_overflows", 0)) + int(scene.renderer.get_stats().get("gen_overflow_bricks", 0))
+		_missed += await _pools("cave")
 		var floor_r := scene.ground_under(best)
 		scene.set_walking(true)
 		await get_tree().create_timer(1.5).timeout
@@ -749,7 +773,7 @@ func _caves() -> void:
 			march += float(scene.renderer.get_stats().get("march_gpu_ms", 0.0)) / 60.0
 		print("[planet]    ring 1 caves %s: rings built in %.0f ms, march %.3f ms on the ground" % ["on " if on else "off", settle, march])
 	scene.ring1_caves = true
-	var missed := int(scene.world.get_stats().get("gpu_overflows", 0)) + int(scene.renderer.get_stats().get("gen_overflow_bricks", 0))
+	var missed: int = await _pools("here")
 	check("no brick missed its GPU pool", missed == 0 and _missed == 0, "%d now, %d in the caves" % [missed, _missed])
 
 
@@ -2937,7 +2961,183 @@ func _cavern() -> void:
 	await _shot_here("cavern")
 	print("[planet]    in the cavern: march %.3f ms, sky %.3f, lamp %.3f" % [await _median_of("march_gpu_ms", 40), await _median_of("sky_gpu_ms", 40), await _median_of("lamp_gpu_ms", 40)])
 	check("a cavern is found", size > 20.0, "%.0f m wide at its narrowest or a third as high, %.0f m the longest way, %.0f m under the ground" % [size, longest, scene.planet.surface_radius(up) - best.length()])
-	var missed := int(scene.world.get_stats().get("gpu_overflows", 0)) + int(scene.renderer.get_stats().get("gen_overflow_bricks", 0))
+	var missed: int = await _pools("here")
 	check("no brick missed its GPU pool", missed == 0, "%d" % missed)
 	# Seen from ring 0's middle, rock past it is the same as from there: ring 1 has the cavern too.
 	scene.items.placed.clear()
+
+
+## A planet or an asteroid of another kind and size (Docs/PlanetBodies.md; run with `--body=KIND:RADIUS`): pictures from space to
+## the ground, of each kind of country and the landmark; its voxels and the map past them are one ground; walking, digging
+## to the core, and what it costs.
+func _body() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var r := scene.planet.get_radius()
+	var nm := "%s_%d" % [PlanetBodies.KINDS[PlanetBodies.theme].id, int(r)]
+	var sun := scene.SUN_DIR.normalized()
+	for s in scene.renderers:
+		if scene.body.air:
+			s.set_clouds(0.4)
+	var side := sun.cross(Vector3.UP).normalized()
+	cam.look_from((sun + side * 0.7).normalized() * r * 3.4, Vector3.ZERO)
+	await _wait_settled()
+	await _frames(90)
+	await _shot_here("body_%s_orbit" % nm)
+	var mark: Vector3 = scene.body.landmark
+	var mr := float(scene.body.landmark_radius)
+	var back := (mark * r + mark.cross(side).normalized() * mr * 2.6).normalized()
+	cam.look_from(back * (maxf(scene.planet.surface_radius(back), r) + mr * 1.3 + 2.0), mark * scene.planet.surface_radius(mark))
+	await _wait_settled()
+	await _frames(90)
+	await _shot_here("body_%s_landmark" % nm)
+	# Level ground by day, a few places.
+	var seen := 0
+	var misses := 0
+	var walk_at := Vector3.ZERO
+	for k in 3000:
+		var y := 1.0 - (float(k) + 0.5) / 1500.0
+		var d := Vector3(cos(k * 2.39996) * sqrt(1.0 - y * y), y, sin(k * 2.39996) * sqrt(1.0 - y * y))
+		var g := scene.planet.surface_radius(d)
+		var level := 0.0
+		for a in 6:
+			level = maxf(level, absf(scene.planet.surface_radius(d + d.cross(Vector3.UP).normalized().rotated(d, a * TAU / 6.0) * 6.0 / r) - g))
+		if seen >= 2 and level <= 1.2:  # the last one is walked from: no step to fall off on the way
+			var last := g
+			for m in 30:
+				var h := scene.planet.surface_radius(d + d.cross(sun).normalized() * (m + 1.0) / r)
+				level = maxf(level, absf(h - last) * 2.5)
+				last = h
+		if level > 1.2 or d.dot(sun) < 0.3 + 0.12 * mini(seen, 2) or d.angle_to(mark) * r < mr * 2.0 or scene.planet.surface_radius(d) < r + 2.0:
+			continue
+		var e := d.cross(sun).normalized()
+		var at := d * (scene.planet.surface_radius(d) + 2.0 + r * 0.004)
+		cam.look_from(at, at + e * 10.0 - d * 1.6)
+		await _wait_settled()
+		await _frames(60)
+		await _shot_here("body_%s_ground%d" % [nm, seen])
+		print("[planet]    ground %d: march %.3f ms, sky %.3f, planet pass %.3f" % [seen, await _median_of("march_gpu_ms", 30), await _median_of("sky_gpu_ms", 30), await _median_of("planet_gpu_ms", 30)])
+		misses += await _pools("ground %d" % seen)
+		# (For the walk below: no cave's mouth on the way.)
+		var whole := true
+		for m in 26:
+			var q := (at + e * (m - 1.0)).normalized()
+			var top_hit: Dictionary = scene.world.raycast(q * (scene.planet.surface_radius(q) + 3.0), -q, 6.0)
+			whole = whole and not top_hit.is_empty() and absf(top_hit.position.length() - scene.planet.surface_radius(q)) < 0.5
+		if whole and seen >= 2:
+			walk_at = d
+		seen += 1
+		if seen == 8 or (seen >= 3 and walk_at != Vector3.ZERO):
+			break
+	# The ground a ray of the voxels meets, and the generator's under it.
+	var d := cam.global_position.normalized()
+	var worst := 0.0
+	var met := 0
+	for k in 60:
+		var a := k * 2.39996
+		var way := (-d * (0.25 + 0.01 * k) + d.cross(sun).normalized().rotated(d, a)).normalized()
+		var hit: Dictionary = scene.world.raycast(cam.global_position, way, minf(r * 0.5, 300.0))
+		if hit.is_empty():
+			continue
+		met += 1
+		var off: float = hit.position.length() - scene.planet.surface_radius(hit.position)
+		worst = maxf(worst, off)
+	check("the voxels lie where the generator has the ground", met > 20 and worst < 1.2, "%d rays, at most %.2f m over it" % [met, worst])
+	if walk_at != Vector3.ZERO:
+		await _walk(walk_at, walk_at.cross(sun).normalized())
+		scene.set_walking(false)
+	# Down to the core and no further.
+	d = cam.global_position.normalized()
+	var core := float(scene.body.core_radius)
+	var top := scene.planet.surface_radius(d)
+	if top - core < 120.0:
+		var at := top
+		while at > core - 6.0:
+			scene.edit_sphere(d * at, 3.0, 0, 0)
+			at -= 2.0
+		cam.look_from(d * (core + 4.0), d * core + d.cross(sun) * 2.0)
+		await _wait_settled()
+		var down: Dictionary = scene.world.raycast(d * (core + 4.0), -d, 20.0)
+		check("its core cannot be dug", not down.is_empty() and absf(down.position.length() - core) < 0.5, "%.1f m down; the core's radius %.0f m, the shaft's floor at %.1f" % [top - core, core, down.position.length() if not down.is_empty() else -1.0])
+		await _shot_here("body_%s_core" % nm)
+	# Round it at 20 m, all the way (a small one) or a good part of it: no gap and no stall.
+	var east := d.cross(sun).normalized()
+	var long := minf(TAU * r, 900.0)
+	var gap := 0
+	var slow := 0
+	var n := 0
+	var was := Time.get_ticks_usec()
+	var gone := 0.0
+	cam.look_from(d * (scene.planet.surface_radius(d) + 20.0), d * r + east * 60.0)
+	await _wait_settled()
+	while gone < long:
+		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		var dt := minf((now - was) / 1e6, 0.05)
+		was = now
+		gone += dt * clampf(r * 0.1, 20.0, 40.0)
+		if gone > 20.0:
+			n += 1
+			slow += 1 if dt > 0.025 else 0
+			gap += 1 if int(scene.world.get_frame_stats().get("rings_near", 0)) < scene.rings_count else 0
+		var q := d.rotated(d.cross(east).normalized(), -gone / r)
+		var on := d.rotated(d.cross(east).normalized(), -(gone + r * 0.2) / r)
+		cam.look_from(q * (maxf(scene.planet.surface_radius(q), r) + 20.0), on * r)
+	check("flying round it lacks no ground", gap <= n / 100 and slow <= n / 50, "%.0f m, %d areas crossed; %d of %d frames lacking rings, %d over 25 ms" % [gone, scene.recentres, gap, n, slow])
+	var missed: int = await _pools("after the flight")
+	check("no brick missed its GPU pool", missed + misses == 0, "%d, %d at the places" % [missed, misses])
+
+
+## To three others and back, by the menu's own buttons (run with `--save=FILE`): each is what it says, what was dug on the first
+## is still dug.
+func _travel() -> bool:
+	var root := get_tree().root
+	var stops := [["asteroid", 75], ["ice", 400], ["home", 2000]]
+	var leg := int(root.get_meta(&"leg", 0))
+	_checks = int(root.get_meta(&"checks", 0))
+	_failed = int(root.get_meta(&"failed", 0))
+	var dig := Vector3(0.3, 0.8, 0.5).normalized()
+	scene.camera.scripted = true
+	if leg == 0:
+		scene.edit_sphere(dig * scene.planet.surface_radius(dig), 3.0, 0, 0)
+		await _frames(30)
+		root.set_meta(&"edits", scene.edits.get_count())
+		root.set_meta(&"path", scene.saver.path)
+	else:
+		var want: Array = stops[leg - 1]
+		await _wait_settled()
+		await _frames(30)
+		await _shot_here("travel_%s" % want[0])
+		var there: bool = String(PlanetBodies.KINDS[PlanetBodies.theme].id) == want[0] and is_equal_approx(scene.planet.get_radius(), want[1])
+		var kept: bool = leg < 3 or scene.edits.get_count() == int(root.get_meta(&"edits"))
+		check("on %s" % PlanetBodies.title(), there and scene.is_settled() and kept and scene.saver.path != "",
+				"save %s, %d edits" % [scene.saver.path.get_file(), scene.edits.get_count()])
+	if leg == stops.size():
+		return false
+	root.set_meta(&"leg", leg + 1)
+	root.set_meta(&"checks", _checks)
+	root.set_meta(&"failed", _failed)
+	scene.options.open_planets()
+	await _frames(5)
+	await _shot_here("travel_menu")
+	var b := scene.options.find_child("Go_%s_%d" % stops[leg], true, false) as Button
+	b.pressed.emit()
+	return true
+
+
+## The bricks that found no room in the GPU's pools so far (drawn magenta); prints how full they are. (The generator's counts
+## come back only while stats are gathered.)
+func _pools(where: String) -> int:
+	for r in scene.renderers:
+		r.set_gather_stats(true)
+	await _frames(12)
+	var st: Dictionary = scene.renderer.get_stats()
+	for r in scene.renderers:
+		r.set_gather_stats(false)
+	var used := []
+	for k: String in ["brick", "leaf", "payload"]:
+		var all := maxf(1.0, float(st.get("gen_%s_pages" % k, 1)))
+		used.append("%s %.0f%%" % [k, 100.0 * (1.0 - float(st.get("gen_%s_pages_free" % k, 0)) / all)])
+	var missed := int(scene.world.get_stats().get("gpu_overflows", 0)) + int(st.get("gen_overflow_bricks", 0))
+	print("[planet]    pools, %s: %s full; %d bricks missed" % [where, ", ".join(used), missed])
+	return missed

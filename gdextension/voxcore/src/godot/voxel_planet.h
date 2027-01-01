@@ -7,6 +7,7 @@
 #include "godot/voxel_rings.h"
 
 #include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/vector3.hpp>
 
 #include <atomic>
@@ -25,6 +26,10 @@ protected:
 	static void _bind_methods();
 
 public:
+	// Which planet (core/planet_body.h): before create, and before the rings and renderers of it; for the whole process.
+	// get_body: that, and what follows from it.
+	static void set_body(int theme, double radius);
+	static Dictionary get_body();
 	// Bake the height map: `map_size` texels across each face (1024: ~3 m apart at the sea's radius).
 	// On all cores; returns the ms it took.
 	float create(int seed, int map_size);

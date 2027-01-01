@@ -12,7 +12,7 @@ uniform float planet_radius = 2000.0;
 uniform float atm_top = 600.0;
 uniform float atm_h = 140.0;
 
-const vec3 BETA = vec3(1.1e-4, 2.6e-4, 6.2e-4);
+uniform vec3 beta = vec3(1.1e-4, 2.6e-4, 6.2e-4);
 
 vec2 sphere(vec3 o, vec3 d, float r) {
 	float b = dot(o, d);
@@ -31,7 +31,7 @@ vec3 sun_transmit(vec3 p, vec3 sun) {
 	float h = max(length(p) - planet_radius, 0.0);
 	float depth = exp(-h / atm_h) * atm_h / max(mu + 0.15, 0.02);
 	float shadow = smoothstep(-0.12, 0.02, mu);
-	return exp(-BETA * depth) * shadow;
+	return exp(-beta * depth) * shadow;
 }
 
 float hash(vec3 p) {
@@ -60,7 +60,7 @@ void sky() {
 			for (int i = 0; i < N; i++) {
 				vec3 p = o + d * (t0 + (float(i) + 0.5) * dt);
 				float h = max(length(p) - planet_radius, 0.0);
-				vec3 ext = BETA * exp(-h / atm_h) * dt;
+				vec3 ext = beta * exp(-h / atm_h) * dt;
 				ins += tr * sun_transmit(p, sun) * ext * phase * 35.0;  // voxel_planet.glsl ATM_SUN
 				tr *= exp(-ext);
 			}

@@ -60,6 +60,10 @@ void PhysicsWorld::step(float dt) {
 	full_steps_ += err != JPH::EPhysicsUpdateError::None ? 1 : 0;
 }
 
+void PhysicsWorld::set_gravity(float g) {
+	impl_->system.SetGravity(JPH::Vec3(0.0f, -g, 0.0f));
+}
+
 int PhysicsWorld::body_count() const {
 	return int(impl_->system.GetNumBodies());
 }

@@ -40,6 +40,7 @@ void VoxelPhysics::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_frame_stats"), &VoxelPhysics::get_frame_stats);
 	ClassDB::bind_method(D_METHOD("set_box_order", "order"), &VoxelPhysics::set_box_order);
 	ClassDB::bind_method(D_METHOD("step_bodies", "delta"), &VoxelPhysics::step_bodies);
+	ClassDB::bind_method(D_METHOD("set_gravity", "g"), &VoxelPhysics::set_gravity);
 	ClassDB::bind_method(D_METHOD("set_max_bodies", "n"), &VoxelPhysics::set_max_bodies);
 	ClassDB::bind_method(D_METHOD("set_body_density", "density"), &VoxelPhysics::set_body_density);
 	ClassDB::bind_method(D_METHOD("set_breaking", "on"), &VoxelPhysics::set_breaking);
@@ -225,6 +226,12 @@ void VoxelPhysics::set_breaking(bool on) {
 void VoxelPhysics::set_body_density(float d) {
 	if (bodies_) {
 		bodies_->set_density(d);
+	}
+}
+
+void VoxelPhysics::set_gravity(float g) {
+	if (world_) {
+		world_->set_gravity(g);
 	}
 }
 

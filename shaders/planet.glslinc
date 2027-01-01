@@ -5,13 +5,18 @@
 // its centre to its edge), y up (level-0 voxels, PL_SEA_Y at the sea's radius). The planet's centre is
 // the world origin; world positions are metres.
 
+// The numbers of a planet of another size come as defines (core/planet_body.cpp planet_body_defines).
+#ifndef PL_RADIUS_M
 #define PL_RADIUS_M 2000.0
 #define PL_FACE_HALF 32768.0
+#define PL_R0_M 1820.0  // the radius at y = 0
+#define PL_R0_VOX 36400.0
+#define PL_NOISE_R 160000.0  // planet.h PLANET_NOISE_RADIUS
+#endif
 #define PL_THETA 0.57
 #define PL_TAN_THETA 0.64096855  // tan(0.57)
 #define PL_VOXEL_M 0.05
 #define PL_SEA_Y 3600
-#define PL_R0_M 1820.0  // the radius at y = 0
 
 // Faces 0..5: +X, -X, +Y, -Y, +Z, -Z: normal, u (grid x), v (grid z), with u x n = v.
 const vec3 PL_N[6] = vec3[6](vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0), vec3(0, 0, 1), vec3(0, 0, -1));

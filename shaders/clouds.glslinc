@@ -51,15 +51,21 @@ vec2 air_shell(vec3 o, vec3 d, float high) {
 #endif
 
 #ifdef FLAT_AIR
+#undef CLOUD_LOW
+#undef CLOUD_HIGH
+#undef CLOUD_WIDE
+#undef CLOUD_THICK
 #define CLOUD_LOW 520.0   // metres over the sea: the mountains go up to 485
 #define CLOUD_HIGH 690.0
 #define CLOUD_WIDE 675.0  // metres a pattern of heaps takes
-#else
+#elif !defined(CLOUD_LOW)  // (another planet's: core/planet_body.cpp)
 #define CLOUD_LOW 290.0   // the hills go up to 227
 #define CLOUD_HIGH 430.0
 #define CLOUD_WIDE 640.0
 #endif
+#ifndef CLOUD_THICK
 #define CLOUD_THICK 0.055  // of the densest, per metre
+#endif
 
 vec3 cloud_turned(vec3 p, float a) {
 #ifdef FLAT_AIR

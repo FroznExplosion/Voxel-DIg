@@ -4,6 +4,10 @@
 
 Asked for by the user: the old caves "just generate weird", were only narrow, and should lie level with much larger caverns in places. Both worlds.
 
+**Later the same day, asked for by the user: nearly twice the size, and oval.** Storeys 20 m apart, galleries about 10 m wide and 5.6 m high, caverns up to 24 m high and 40 to 90 m across, both with the
+cross-section of an ellipse about their middle line (`cave_oval`), down to 60 m. Ring 2 has the caverns at every depth, galleries only near the surface. 2.5 m of rock stay over a gallery and 8 m over the highest cavern, but at the mouths; the flat world's start (80 m round its middle) has none. `cave_size_probe`: clear height 5.8 m in the middle
+(2.8 before), width 12.6 m (7.4). The numbers below are those of the first version.
+
 - **Storeys** lie 13 m apart, level with the sea (`CAVE_STOREY`; `terrain_gen.cpp` and `terrain_gen.glslinc` `tg_cave_*`, change both). Each has, at every point of the map, a floor that rises and sinks
   gently (about 8 m either way over 25 m) and an opening over it. All of it is noise over the map, none of it 3D: a column of bricks works its storeys out once, at 5 x 5 points, and a voxel only asks whether
   it is between a floor and a roof.

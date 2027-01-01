@@ -35,7 +35,7 @@ func look_from(pos: Vector3, target: Vector3) -> void:
 	if _heading.length() < 1e-4:
 		_heading = up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD)
 	_heading = _heading.normalized()
-	_pitch = asin(clampf(to.dot(up), -1.0, 1.0))
+	_pitch = clampf(asin(clampf(to.dot(up), -1.0, 1.0)), -1.5695, 1.5695)  # (straight up or down there is no right and left)
 	_apply()
 
 

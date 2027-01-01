@@ -120,6 +120,7 @@ uint tg_rock_band(uint i) {
 
 // The value of a solid voxel (as TerrainGen::value_for).
 #ifdef TG_PLANET
+uint th_band(uint i);
 uint tg_planet_value_for(uint seed, int level, int x, int z, int h, int slope, bool top);
 #endif
 
@@ -151,6 +152,9 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 		return tg_make_value(dirt, TG_DIRT);
 	}
 	const int band = tg_fdiv(y_lo, max(32, 16 * s));
+#if defined(TG_PLANET) && defined(TG_THEME)
+	return th_band(uint(band) % 6u);
+#endif
 	return tg_make_value(tg_rock_band(uint(band) % 6u), TG_ROCK);
 }
 
@@ -159,18 +163,23 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 #ifndef TG_CAVE_MAX_LEVEL  // VoxelRenderer compiles a 0 variant when the rings past ring 0 have no caves (VoxelRings.ring1_caves)
 #define TG_CAVE_MAX_LEVEL 2
 #endif
-#define TG_CAVE_STOREY 260
-#define TG_CAVE_FADE 760
+#define TG_CAVE_STOREY 400
+#ifndef TG_CAVE_DEEP  // (a small planet's: PlanetBody)
+#define TG_CAVE_DEEP 1200
+#define TG_CAVE_FADE 1000
+#define TG_CAVERN_HIGH 480
+#endif
 #define TG_CAVE_OPEN_MIN 12
-#define TG_CAVE_UNDER 300
-#define TG_CAVE_OVER 640
+#define TG_CAVE_UNDER 560
+#define TG_CAVE_OVER 740
 #define TG_CAVE_LAYERS 5
+#define TG_CAVE_FIRM 1600
 #define TG_CAVE_TRIES 10
 #define TG_CAVE_LAT 5
 #define TG_CAVE_LAYER_INTS 28   // base, lo, hi, 5 x 5 points
 #define TG_CAVE_INTS (1 + TG_CAVE_LAYERS * TG_CAVE_LAYER_INTS)
 int tg_cave_depth_max(int level) {
-	return level < 2 ? 900 : 200;
+	return TG_CAVE_DEEP;
 }
 #ifdef TG_PLANET
 #define TG_CAVE_SHIFT 2
@@ -231,20 +240,37 @@ int tg_cave_floor(uint v) { return int(v & 2047u) - 1024; }
 int tg_cave_open(uint v) { return int((v >> 11) & 2047u) - 512; }
 int tg_cave_roof(uint v) { return int(v >> 22); }
 
-const int TG_CAVE_NOISE_LOG2[10] = int[10](11, 9, 7, 10, 8, 9, 7, 6, 5, 8);
+const int TG_CAVE_NOISE_LOG2[10] = int[10](12, 10, 8, 11, 9, 10, 8, 7, 6, 8);
+
+int tg_cave_oval(int v) {
+	if (v <= 0) {
+		return v;
+	}
+	const int q = v * (512 - v);
+	int root = 0;
+	for (int bit = 256; bit > 0; bit >>= 1) {
+		if ((root + bit) * (root + bit) <= q) {
+			root += bit;
+		}
+	}
+	return root;
+}
 
 // The first half: how high it is open; `big`: the caverns' part of it.
-int tg_cave_opening(uint seed, ivec3 p, int storey, int h, out int big) {
+int tg_cave_opening(uint seed, int level, ivec3 p, int storey, int h, out int big) {
 	int n[5];
 	for (int k = 0; k < 5; ++k) {
 		n[k] = tg_cave_noise(seed, p, storey, k, TG_CAVE_NOISE_LOG2[k]);
 	}
-	const int wide = 3000 * clamp((n[0] - 21000) / 30, 0, 256) / 256;
+	int wide = 3000 * clamp((n[0] - 21000) / 30, 0, 256) / 256;
+	if (level > 1) {
+		wide = wide * clamp(500 - (h - storey * TG_CAVE_STOREY), 0, 256) / 256;
+	}
 	const int off = abs((5 * n[1] + n[2]) / 6 - 32768);
 	const int g = wide > 0 ? clamp((wide - off) * 256 / wide, -256, 256) : -256;
-	const int c = clamp(((5 * n[3] + n[4]) / 6 - 44000) * 256 / 11000, -256, 256);
-	const int og = (62 * g * (512 - g)) >> 16;
-	big = (320 * c * (512 - c)) >> 16;
+	const int c = clamp(((5 * n[3] + n[4]) / 6 - 45500) * 256 / 11000, -256, 256);
+	const int og = (112 * tg_cave_oval(g)) >> 8;
+	big = (TG_CAVERN_HIGH * tg_cave_oval(c)) >> 8;
 	const int open = og > 0 && big > 0 ? og + big : max(og, big);
 	big = max(big, 0);
 	return open - 3 * max(0, h - storey * TG_CAVE_STOREY - TG_CAVE_FADE);
@@ -255,29 +281,31 @@ uint tg_cave_finish(uint seed, ivec3 p, int storey, int open, int big) {
 	for (int k = 0; k < 5; ++k) {
 		n[k] = tg_cave_noise(seed, p, storey, k + 5, TG_CAVE_NOISE_LOG2[k + 5]);
 	}
-	int f = (((n[0] - 32768) * 140) >> 15) + (((n[1] - 32768) * 24) >> 15) - big * 3 / 10;
+	int f = (((n[0] - 32768) * 140) >> 15) + (((n[1] - 32768) * 24) >> 15) - max(open, 0) * 45 / 100;
 	if (open > 0) {
-		open += ((n[2] - 32768) * (min(open, 64) >> 2)) >> 15;
+		open += ((n[2] - 32768) * (min(open, 96) >> 2)) >> 15;
 	}
-	if (open > 80 && n[3] > 46000) {
+	if (open > 150 && n[3] > 46000) {
 		const int q = (n[3] - 46000) >> 6;
 		const int hang = (open * ((q * q) >> 8)) >> 8, stand = (hang * 102) >> 8;
 		f += stand;
 		open -= hang + stand;
 	}
-	return tg_cave_pack(f, open, clamp((n[4] - 21000) / 60, 0, 50));
+	return tg_cave_pack(f, open, clamp((n[4] - 21000) / 60, 0, 50) * (100 + big / 2) / 100);
 }
 
 // ---- Ore (as TerrainGen::ore_possible, add_ore; Docs/PlanetPlan.md section 24): the planet only ----
 #define TG_ORE_FLAG 8u  // beside the cave flags: the brick may hold ore
 #ifdef TG_PLANET
 #define TG_ORE_CELL_LOG2 10
+#ifndef TG_ORE_SHARE
 #define TG_ORE_SHARE 88u
+#define TG_ORE_GOLD_R 163200  // (36400 + 4400) * 4
+#endif
 #define TG_ORE_REACH 256
 #define TG_ORE_MAX_LEVEL 2
 #define TG_ORE_DEPTH_FAR 200
 #define TG_ORE_NOISE_LOG2 5
-#define TG_ORE_GOLD_R 163200  // (36400 + 4400) * 4
 
 // The deposit of a cell: its middle and radius (0: none), its value.
 ivec4 tg_ore_deposit(uint seed, ivec3 cell, out uint value) {
@@ -396,17 +424,27 @@ void tg_set_chart(vec4 q) {
 
 ivec3 tg_cave_point(vec3 g) {
 	const vec3 d = pl_dir_chart(tg_chart_n, tg_chart_u, tg_chart_v, g.x / PL_FACE_HALF, g.z / PL_FACE_HALF);
-	return ivec3(floor(d * ((36400.0 + g.y) * 4.0) + 0.5));  // PL_R0_M / PL_VOXEL_M
+	return ivec3(floor(d * ((PL_R0_VOX + g.y) * 4.0) + 0.5));
 }
 
 ivec3 tg_cave_map_point(int x, int z) {
 	const vec3 d = pl_dir_chart(tg_chart_n, tg_chart_u, tg_chart_v, float(x) / PL_FACE_HALF, float(z) / PL_FACE_HALF);
-	return ivec3(floor(d * 160000.0 + 0.5));  // planet.h PLANET_NOISE_RADIUS
+	return ivec3(floor(d * PL_NOISE_R + 0.5));
 }
 
 const int TG_PLANET_OCT_AMP[6] = int[6](2400, 1100, 320, 90, 14, 2);  // terrain_gen.cpp PLANET_OCTAVES
 
+#ifdef TG_THEME
+#include "planet_theme.glslinc"
+uint th_band(uint i) {
+	return TH_BANDS_[i];
+}
+#endif
+
 int tg_planet_height(uint seed, ivec3 p, int level) {
+#ifdef TG_THEME
+	return th_height(seed, p, level);
+#else
 	int64_t h = int64_t(2900);
 	uint salt = 1u;
 	for (int i = 0; i < 6; ++i) {
@@ -422,6 +460,7 @@ int tg_planet_height(uint seed, ivec3 p, int level) {
 		h += (((m - int64_t(34000)) * int64_t(4000) / int64_t(65535 - 34000)) * (int64_t(32768) + ridge)) >> 16;
 	}
 	return int(h);
+#endif
 }
 
 // TerrainGen::planet_value_for: the surface materials' patches from the column's point on the sphere.
@@ -432,7 +471,10 @@ uint tg_planet_blob(uint seed, ivec3 p, int cell_log2, uint salt) {
 uint tg_planet_value_for(uint seed, int level, int x, int z, int h, int slope, bool top) {
 	const int s = 1 << level;
 	const vec3 d = pl_dir_chart(tg_chart_n, tg_chart_u, tg_chart_v, (float(x) + 0.5 * float(s)) / PL_FACE_HALF, (float(z) + 0.5 * float(s)) / PL_FACE_HALF);
-	const ivec3 p = ivec3(floor(d * 160000.0 + 0.5));  // planet.h PLANET_NOISE_RADIUS
+	const ivec3 p = ivec3(floor(d * PL_NOISE_R + 0.5));
+#ifdef TG_THEME
+	return top ? th_top(seed, p, h, slope * 4 > s * 5) : th_under(seed, p);
+#else
 	if (top) {
 		if (slope * 4 > s * 5) {
 			return tg_make_value(tg_rgb565(128u, 124u, 118u), TG_ROCK);
@@ -450,6 +492,7 @@ uint tg_planet_value_for(uint seed, int level, int x, int z, int h, int slope, b
 	}
 	const uint dirt = tg_planet_blob(seed, p, 2, 114u) == 0u ? tg_rgb565(120u, 86u, 58u) : tg_rgb565(110u, 78u, 52u);
 	return tg_make_value(dirt, TG_DIRT);
+#endif
 }
 #endif
 
@@ -470,7 +513,7 @@ int tg_column_height(uint seed, int level, int cx, int cz) {
 		return -1000000;  // planet.h PLANET_AIR_HEIGHT: past the grid's reach
 	}
 	const vec3 d = pl_dir_chart(tg_chart_n, tg_chart_u, tg_chart_v, a / PL_FACE_HALF, b / PL_FACE_HALF);
-	return tg_planet_height(seed, ivec3(floor(d * 160000.0 + 0.5)), level);  // planet.h PLANET_NOISE_RADIUS
+	return tg_planet_height(seed, ivec3(floor(d * PL_NOISE_R + 0.5)), level);
 #else
 	return tg_height(seed, cx * s + hs, cz * s + hs, level);
 #endif

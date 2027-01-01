@@ -2,7 +2,8 @@ class_name PlanetScene
 extends Node3D
 
 
-## The planet (Docs/PlanetPlan.md): a 2 km cubed-sphere world you can fly around and leave for space.
+## The planet (Docs/PlanetPlan.md): a 2 km cubed-sphere world you can fly around and leave for space; or a smaller one, of
+## another kind, or an asteroid (P; PlanetBodies, Docs/PlanetBodies.md).
 ## Afar, its height map traced by the renderer's planet pass, the sea and the atmosphere (the sky shader
 ## past it). Near the ground, 5 cm voxels: the LOD rings on the grid of the AREA the camera is in
 ## (section 13): 150 fixed areas, a 5 x 5 lattice on each cube face, each with its own chart (a cube
@@ -41,18 +42,18 @@ const SKY_COLOR := Color(0.38, 0.46, 0.6)
 const GROUND_COLOR := Color(0.22, 0.2, 0.18)
 ## Voxels to ~820 m; past them the smooth height map (its texels are ~3 m: rings 6 and 7, 3.2 and 6.4 m voxels, showed no
 ## more than it does and reached round the planet).
-const RINGS := 6
-## The areas (Docs/PlanetPlan.md section 13): AREAS_PER_SIDE x AREAS_PER_SIDE centres on each cube face
+var rings_count := 6  ## (fewer on a smaller planet: PlanetBodies)
+## The areas (Docs/PlanetPlan.md section 13): areas_per_side x areas_per_side centres on each cube face
 ## (~630 m apart on the sea's sphere), each with a fixed chart. The rings use the area whose centre is
 ## nearest the camera, switching once another's is `switch_margin_m` nearer (walking along a boundary
 ## does not switch back and forth; a var: the passes set 0 to switch right at a boundary).
-const AREAS_PER_SIDE := 5
+var areas_per_side := 5  ## (fewer on a smaller planet)
 var switch_margin_m := 40.0
 ## Shallow tunnels in ring 1 (25-50 m away), so cave entrances show from there. For the next rings built.
 var ring1_caves := true
 ## Further than this from the current area's centre, the next area's rings take over even if not ready
 ## (the old rebuild: the planet's map shows until they are).
-const AREA_HARD_M := 900.0
+var area_hard_m := 900.0
 ## Frames the next chart's rings have all been whole before the swap (their last uploads and generation
 ## passes have run on the GPU).
 const PENDING_SETTLED_FRAMES := 3
@@ -82,6 +83,7 @@ const MENU_KEYS := [
 	["L", "light the lantern, or put it out"],
 	["N", "creative: put (or take away) a spring where you aim"],
 	["F", "creative: place a ball of water where you aim, as big as the dig size (up to 8 m)"],
+	["P", "planets and asteroids: go to another"],
 	["T, Shift+T", "next, last cube seam"],
 	["M", "the cube corners' beacons"],
 	["F8", "save"],
@@ -109,6 +111,8 @@ const JUMP_REBUILD_M := 300.0
 @onready var sun: DirectionalLight3D = $Sun
 @onready var environment: WorldEnvironment = $WorldEnvironment
 
+var body := {}  ## what it is like (VoxelPlanet.get_body)
+var gravity := 9.8  ## m/s2
 var planet: VoxelPlanet
 var renderer: VoxelRenderer  ## the one drawing (`world`)
 var renderers: Array[VoxelRenderer] = []  ## two: one draws, the other builds the next chart's rings (hidden)
@@ -165,6 +169,16 @@ var _hud_accum := 0.0
 func _ready() -> void:
 	if TEST_WINDOW.is_test_window():
 		TestWindow.use_default_settings()
+	PlanetBodies.begin(PlanetSaver.players_own())
+	body = VoxelPlanet.get_body()
+	gravity = PlanetBodies.gravity()
+	rings_count = PlanetBodies.rings()
+	areas_per_side = PlanetBodies.areas_per_side()
+	area_hard_m = 900.0 if areas_per_side == 5 else PlanetBodies.radius * 2.4 / areas_per_side
+	switch_margin_m = minf(40.0, PlanetBodies.radius * 0.05)
+	var kind: Dictionary = PlanetBodies.KINDS[PlanetBodies.theme]
+	var sky_light: Color = kind.get("sky", SKY_COLOR)
+	var ground_light: Color = kind.get("ground", GROUND_COLOR)
 	planet = VoxelPlanet.new()
 	var ms := planet.create(SEED, MAP_SIZE)
 	print("[planet] height map %d x %d a face, baked in %.0f ms; highest ground %.0f m over the sea" % [
@@ -173,7 +187,7 @@ func _ready() -> void:
 	for i in 2:
 		var r := VoxelRenderer.new()
 		r.set_planet(planet)
-		r.set_lighting(sun_dir, SUN_COLOR, SKY_COLOR, GROUND_COLOR)
+		r.set_lighting(sun_dir, SUN_COLOR * (1.0 if body.air else 1.5), sky_light, ground_light)  # (no air before the sun)
 		r.set_hidden(i == 1)
 		renderers.append(r)
 	renderer = renderers[0]
@@ -181,6 +195,9 @@ func _ready() -> void:
 	var sky_mat := environment.environment.sky.sky_material as ShaderMaterial
 	sky_mat.set_shader_parameter("sun_dir", sun_dir)
 	sky_mat.set_shader_parameter("planet_radius", planet.get_radius())
+	sky_mat.set_shader_parameter("atm_top", body.air_top)
+	sky_mat.set_shader_parameter("atm_h", body.air_high)
+	sky_mat.set_shader_parameter("beta", body.air_beta)
 	var comp := Compositor.new()
 	comp.compositor_effects = [renderers[0], renderers[1]]
 	camera.compositor = comp
@@ -188,7 +205,7 @@ func _ready() -> void:
 	camera.near = 0.05
 	camera.far = 60000.0
 	# In orbit over the day side, the terminator in view.
-	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * 7000.0
+	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * planet.get_radius() * 3.5
 	camera.look_from(from, Vector3.ZERO)
 	_make_areas()
 	link.world = self
@@ -288,11 +305,11 @@ func _on_setting(id: StringName, value: Variant) -> void:
 		elif id == &"bounce_light":
 			r.set_bounce_light(int(value) == 1)
 		elif id == &"clouds":
-			r.set_clouds(Settings.CLOUDS[int(value)])
+			r.set_clouds(Settings.CLOUDS[int(value)] if body.air else 0.0)
 		elif id == &"ground_fog":
-			r.set_ground_fog(Settings.GROUND_FOG[int(value)])
+			r.set_ground_fog(Settings.GROUND_FOG[int(value)] if body.air else 0.0)
 		elif id == &"light_shafts":
-			r.set_light_shafts(int(value) == 1)
+			r.set_light_shafts(int(value) == 1 and body.air)
 		elif id == &"debug_view":
 			r.set_debug_view(int(value))
 
@@ -306,7 +323,7 @@ func _new_rings(a: int) -> VoxelRings:
 	r.ring1_caves = ring1_caves
 	r.sim_sectors = SIM_SECTORS
 	r.islands_enabled = false  # what these edits cut loose fell when they were made
-	r.create(RINGS, SEED, 0)
+	r.create(rings_count, SEED, 0)
 	edits.start_rings(a, r)
 	return r
 
@@ -314,6 +331,7 @@ func _new_rings(a: int) -> VoxelRings:
 func _new_physics(r: VoxelRings) -> VoxelPhysics:
 	var p := VoxelPhysics.new()
 	p.create(r)
+	p.set_gravity(gravity)
 	return p
 
 
@@ -387,14 +405,15 @@ func _sync_masks() -> void:
 ## each chart centred there with the face's own x axis made tangent (a fixed heading per area).
 func _make_areas() -> void:
 	areas.clear()
-	var n := AREAS_PER_SIDE
+	var n := areas_per_side
+	var half := float(VoxelPlanet.get_body().face_half)
 	for f in 6:
 		var face_u: Vector3 = planet.chart_axes(VoxCore.planet_face_chart(f))[1]
 		for j in n:
 			for i in n:
 				var t := -1.0 + (2.0 * i + 1.0) / n
 				var s2 := -1.0 + (2.0 * j + 1.0) / n
-				var d := planet.to_world(f, Vector3(t * 32768.0, 3600.0, s2 * 32768.0)).normalized()
+				var d := planet.to_world(f, Vector3(t * half, 3600.0, s2 * half)).normalized()
 				areas.append([d, planet.chart_centred(d, face_u), "face %d (%d, %d)" % [f, i, j]])
 				edits.add_area(d, areas.back()[1])
 
@@ -521,7 +540,7 @@ func _arc_m(a: Vector3, b: Vector3) -> float:
 
 
 ## In another area (its centre `switch_margin_m` nearer than the current one's): its rings are built out
-## of sight and swapped in once ready; back in the current area, dropped. Past AREA_HARD_M from the
+## of sight and swapped in once ready; back in the current area, dropped. Past area_hard_m from the
 ## current centre, built at once.
 func _check_area() -> void:
 	var d := camera.global_position.normalized()
@@ -582,7 +601,7 @@ func _check_area() -> void:
 		pending_area = -1
 		recentres += 1
 		_built_ms = Time.get_ticks_msec()
-	elif off > AREA_HARD_M:
+	elif off > area_hard_m:
 		recentres += 1
 		recentre_rebuilds += 1
 		print("[planet] area %s -> %s, not ready: built anew" % [areas[area][2], areas[best][2]])
@@ -630,6 +649,11 @@ func make_edit(e: Variant) -> void:
 
 ## A sphere edit (mode 0 carve, 1 fill, 2 paint), kept for the rings built after this one.
 func edit_sphere(centre: Vector3, radius: float, mode: int, value: int) -> void:
+	# The core of a small planet cannot be dug: near its middle the voxels would be slivers.
+	if mode == 0 and PlanetBodies.theme != PlanetBodies.HOME:
+		radius = minf(radius, centre.length() - float(body.core_radius))
+		if radius < 0.05:
+			return
 	_sync_masks()  # those before it first
 	if not has_glass and mode > 0 and (value >> 16) == GLASS:
 		_see_glass()
@@ -669,6 +693,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			set_walking(not walker.active)
 		elif event.keycode == KEY_T:
 			go_to_seam(seam_index + (-1 if event.shift_pressed else 1))
+		elif event.keycode == KEY_P:
+			options.open_planets()
 		elif event.keycode == KEY_M:
 			toggle_corner_beacons()
 
@@ -776,6 +802,16 @@ func go_to_seam(i: int) -> void:
 	print("[planet] seam %d/%d: %s" % [seam_index + 1, seams.size(), s[2]])
 
 
+## To another planet or asteroid (PlanetBodies.KINDS, a radius): this one is saved, and the scene starts again there.
+func travel(kind: int, r: float) -> bool:
+	if saver.path != "" and not saver.save_now():
+		saver.say("This planet could not be saved, so you stay.")
+		return false
+	PlanetBodies.choose(kind, r, PlanetSaver.players_own())
+	get_tree().reload_current_scene.call_deferred()
+	return true
+
+
 func is_settled() -> bool:
 	return world != null and world.is_settled()
 
@@ -790,7 +826,7 @@ func _process(delta: float) -> void:
 	# Loading: a ring's window not full (just built after a jump, or catching up by several layers in a fast
 	# flight). Not is_settled: moving, new sectors are always on the way, and the loading budgets would cost
 	# smooth frames.
-	var loading := int(world.get_frame_stats().get("rings_ready", 0)) < RINGS
+	var loading := int(world.get_frame_stats().get("rings_ready", 0)) < rings_count
 	world.gpu_sectors_per_frame = GPU_SECTORS_LOADING if loading else GPU_SECTORS_PLAY
 	world.gpu_gen_ms = 0.0 if loading else GPU_GEN_MS_PLAY
 	world.update(camera.global_position, COMMIT_MS_LOADING if loading else COMMIT_MS_PLAY, UPLOAD_CAP_LOADING if loading else UPLOAD_CAP_PLAY)
@@ -814,8 +850,8 @@ func _process(delta: float) -> void:
 		# seldom true, nor in a fast flight a full window), and is around the camera now: swapped in while
 		# ring 0 was still behind it, the 5 cm ground was missing for a second. (Far past the boundary: whole is enough.)
 		var ps: Dictionary = pending.get_frame_stats()
-		var there := int(ps.get("rings_near", 0)) == RINGS or _arc_m(camera.global_position.normalized(), chart_centre) > AREA_HARD_M * 0.85
-		if int(ps.get("rings_built", 0)) == RINGS and there:
+		var there := int(ps.get("rings_near", 0)) == rings_count or _arc_m(camera.global_position.normalized(), chart_centre) > area_hard_m * 0.85
+		if int(ps.get("rings_built", 0)) == rings_count and there:
 			if _pending_settled == 0:
 				_built_ready_ms = Time.get_ticks_msec() - _pending_ms
 			_pending_settled += 1

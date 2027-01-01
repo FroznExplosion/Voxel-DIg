@@ -65,6 +65,7 @@ public:
 	void step_bodies(float delta);
 	// Bodies asleep for a moment are written back into the world as voxels and leave (default on).
 	// The most live bodies (B7: past it the most rested are written back). For probes.
+	void set_gravity(float g);  // what falls: m/s^2 (9.81 unless set)
 	void set_max_bodies(int n);
 	// kg/m^3 of bodies made from now on (under 1,000 floats); 0, the default: each by its voxels'
 	// materials (core/bodies.h material_density: rock 2,600, snow 450 floats).

@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2027-01-01: Planets of other sizes and kinds, asteroids; caves twice as big, oval
+
+[PlanetBodies.md](PlanetBodies.md): P goes to green, ice, desert and ash planets and moons of 400 m to 4 km across, and asteroids of 100 to 380 m. [CavePlan.md](CavePlan.md): bigger, oval caves.
+New: `planet_body_probe` 58, `--planet-shots --part=body` 7 or 8, `--part=travel` 3. "No brick missed its GPU pool" now reads the count it is about (the generator's comes back only while stats are gathered).
+
 ## 2027-01-01: Level caves with caverns; many lights for the price of three
 
 [CavePlan.md](CavePlan.md): galleries and caverns in storeys, mouths in the hillsides. [Lamp.md](Lamp.md): shadow maps, light from torches thrown back, lights seen from 3 km, water and glass colour their light.

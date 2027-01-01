@@ -8,7 +8,6 @@ extends Node3D
 const LIFETIME := 600.0
 const PICK_RADIUS := 1.5
 const PICK_DELAY := 1.0  ## seconds before it can be picked up: not at once by who threw it
-const GRAVITY := 9.8
 const MAX_DROPS := 200
 const MODEL_M := 0.28
 const REST_HEIGHT := 0.16  ## of its middle over the ground
@@ -95,7 +94,7 @@ func _ground(p: Vector3, reach: float) -> Dictionary:
 func _fall(d: Dictionary, delta: float) -> void:
 	var p: Vector3 = d.pos
 	var up := p.normalized()
-	d.vel = d.vel * exp(-delta * 1.0) - up * GRAVITY * delta
+	d.vel = d.vel * exp(-delta * 1.0) - up * items.scene.gravity * delta
 	var go: Vector3 = d.vel * delta
 	# What it would fly into: it drops down there.
 	var far := go.length()

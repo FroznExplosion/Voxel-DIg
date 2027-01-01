@@ -1,6 +1,8 @@
 // Engine-agnostic. NO Godot headers here. Integer arithmetic only (Docs/Phase1Plan.md decision 3).
 #include "core/terrain_gen.h"
 
+#include "core/planet_body.h"
+
 #include "core/planet.h"
 
 #include <cstring>
@@ -131,20 +133,20 @@ struct NoiseBlock {
 // sea. Each has, at every point of the map, a floor that rises and sinks gently and an opening over it: galleries along
 // the line where one noise is at its middle, caverns where another is high. So a cave is walked along, and where a
 // storey meets a hillside it opens into it. Storeys meet where a floor sinks or a cavern is high.
-constexpr int32_t CAVE_STOREY = 260;       // 13 m
-constexpr int32_t CAVE_DEPTH[3] = { 900, 900, 200 };  // by level: how far under the surface: 45 m; ring 2: 10 m, the entrances
-constexpr int32_t CAVE_FADE = 760;         // storeys under this close up
+constexpr int32_t CAVE_STOREY = 400;       // 20 m
+// By level: how far under the surface: 60 m (less in a small planet: PlanetBody). Ring 2 too: a cavern is wider than ring 1.
+inline int32_t cave_depth(int) { return planet_body().cave_depth; }
 constexpr int32_t CAVE_OPEN_MIN = 12;      // lower than 60 cm: closed
-constexpr int32_t CAVE_UNDER = 300, CAVE_OVER = 640;  // the most a storey reaches under and over its height
+constexpr int32_t CAVE_UNDER = 560, CAVE_OVER = 740;  // the most a storey reaches under and over its height
+constexpr int32_t CAVE_FIRM = 1600;       // 80 m round the flat world's middle without caves, to 55 m closing up
 constexpr int CAVE_TRIES = 10;             // storeys looked at under a column's highest
 constexpr int CAVE_STEP_LOG2 = 2;
-constexpr int32_t GALLERY_WIDTH = 3000;    // |noise - 32768| under this: about 2.5 m to each side
-constexpr int32_t GALLERY_HIGH = 62;       // 3.1 m
-constexpr int32_t CAVERN_FROM = 44000, CAVERN_FULL = 11000;
-constexpr int32_t CAVERN_HIGH = 320;       // 16 m
+constexpr int32_t GALLERY_WIDTH = 3000;    // |noise - 32768| under this: about 5 m to each side
+constexpr int32_t GALLERY_HIGH = 112;      // 5.6 m
+constexpr int32_t CAVERN_FROM = 45500, CAVERN_FULL = 11000;
 
 enum CaveNoise { CN_GATE, CN_LINE, CN_LINE2, CN_CAVERN, CN_CAVERN2, CN_FLOOR, CN_FLOOR2, CN_ROUGH, CN_SPIKE, CN_ROOF, CN_COUNT };
-constexpr int CAVE_NOISE_LOG2[CN_COUNT] = { 11, 9, 7, 10, 8, 9, 7, 6, 5, 8 };
+constexpr int CAVE_NOISE_LOG2[CN_COUNT] = { 12, 10, 8, 11, 9, 10, 8, 7, 6, 8 };
 inline uint32_t cave_salt(int32_t storey, int k) { return 500u + uint32_t(storey & 63) * 16u + uint32_t(k); }
 
 inline uint32_t cave_pack(int32_t floor, int32_t open, int32_t roof) {
@@ -154,32 +156,50 @@ inline int32_t cave_floor(uint32_t v) { return int32_t(v & 2047u) - 1024; }
 inline int32_t cave_open(uint32_t v) { return int32_t((v >> 11) & 2047u) - 512; }
 inline int32_t cave_roof(uint32_t v) { return int32_t(v >> 22); }
 
+// An oval's height, 0..256, `v` of the way in from its edge to its middle (0..256); before the edge it falls on below 0.
+inline int32_t cave_oval(int32_t v) {
+	if (v <= 0) {
+		return v;
+	}
+	const int32_t q = v * (512 - v);  // 256^2 (1 - r^2)
+	int32_t root = 0;
+	for (int32_t bit = 256; bit > 0; bit >>= 1) {
+		if ((root + bit) * (root + bit) <= q) {
+			root += bit;
+		}
+	}
+	return root;
+}
+
 // How high a storey is open before its walls are roughened; `big`: the caverns' part of it.
-inline int32_t cave_opening(int32_t gate, int32_t line, int32_t line2, int32_t cavern, int32_t cavern2, int32_t deep, int32_t &big) {
-	const int32_t wide = GALLERY_WIDTH * std::clamp((gate - 21000) / 30, 0, 256) / 256;
+inline int32_t cave_opening(int level, int32_t gate, int32_t line, int32_t line2, int32_t cavern, int32_t cavern2, int32_t deep, int32_t &big) {
+	int32_t wide = GALLERY_WIDTH * std::clamp((gate - 21000) / 30, 0, 256) / 256;
+	if (level > 1) {  // ring 2: what is seen of it from inside a cavern is the cavern; galleries only near the surface
+		wide = wide * std::clamp(500 - deep, 0, 256) / 256;
+	}
 	const int32_t off = std::abs((5 * line + line2) / 6 - 32768);
 	const int32_t g = wide > 0 ? std::clamp((wide - off) * 256 / wide, -256, 256) : -256;
 	const int32_t c = std::clamp(((5 * cavern + cavern2) / 6 - CAVERN_FROM) * 256 / CAVERN_FULL, -256, 256);
-	const int32_t og = (GALLERY_HIGH * g * (512 - g)) >> 16;
-	big = (CAVERN_HIGH * c * (512 - c)) >> 16;
+	const int32_t og = (GALLERY_HIGH * cave_oval(g)) >> 8;
+	big = (planet_body().cavern_high * cave_oval(c)) >> 8;
 	const int32_t open = og > 0 && big > 0 ? og + big : std::max(og, big);
 	big = std::max(big, 0);
-	return open - 3 * std::max(0, deep - CAVE_FADE);
+	return open - 3 * std::max(0, deep - planet_body().cave_fade);
 }
 
 // The rest of a point of a storey.
 inline uint32_t cave_finish(int32_t open, int32_t big, int32_t floor, int32_t floor2, int32_t rough, int32_t spike, int32_t roof) {
-	int32_t f = (((floor - 32768) * 140) >> 15) + (((floor2 - 32768) * 24) >> 15) - big * 3 / 10;
+	int32_t f = (((floor - 32768) * 140) >> 15) + (((floor2 - 32768) * 24) >> 15) - std::max(open, 0) * 45 / 100;  // as far down from the middle as up
 	if (open > 0) {
-		open += ((rough - 32768) * (std::min(open, 64) >> 2)) >> 15;
+		open += ((rough - 32768) * (std::min(open, 96) >> 2)) >> 15;
 	}
-	if (open > 80 && spike > 46000) {  // stone hanging from the roof, and standing under it; some meet
+	if (open > 150 && spike > 46000) {  // stone hanging from the roof, and standing under it; some meet
 		const int32_t q = (spike - 46000) >> 6;  // 0..305
 		const int32_t hang = (open * ((q * q) >> 8)) >> 8, stand = (hang * 102) >> 8;
 		f += stand;
 		open -= hang + stand;
 	}
-	return cave_pack(f, open, std::clamp((roof - 21000) / 60, 0, 50));
+	return cave_pack(f, open, std::clamp((roof - 21000) / 60, 0, 50) * (100 + big / 2) / 100);  // 2.5 m of rock over a gallery, 8 over a cavern
 }
 
 } // namespace
@@ -222,7 +242,6 @@ constexpr uint32_t SAND[2] = { rgb565(204, 186, 140), rgb565(190, 172, 128) };
 // asks its own cell only. A deposit is a lump: solid in its middle, ragged by a noise towards its rim. It takes the
 // place of rock alone (a cliff's too), never of soil or a cave's air.
 constexpr int ORE_CELL_LOG2 = 10;
-constexpr uint32_t ORE_SHARE = 88;         // of 256 cells
 constexpr int32_t ORE_REACH = 256;         // the most a deposit reaches from its middle: 3.2 m
 constexpr int ORE_MAX_LEVEL = 2;           // coarser rings (from ~100 m away) show plain rock
 constexpr int32_t ORE_DEPTH_FAR = 200;     // rings 1+: the top 10 m only (as the caves: deep down nothing is seen from there)
@@ -235,7 +254,7 @@ constexpr uint32_t ORE_COLOURS[4] = { rgb565(44, 42, 46), rgb565(168, 84, 52), r
 Deposit ore_deposit(uint32_t seed, int32_t x, int32_t y, int32_t z) {
 	Deposit d;
 	const uint32_t h = hash5(seed, x, y, z, 300);
-	if ((h & 255u) >= ORE_SHARE) {
+	if ((h & 255u) >= planet_body().ore_share) {
 		return d;
 	}
 	const uint32_t p = hash5(seed, x, y, z, 301);
@@ -248,7 +267,7 @@ Deposit ore_deposit(uint32_t seed, int32_t x, int32_t y, int32_t z) {
 	}
 	const uint32_t kind = (h >> 8) & 255u;
 	int ore = kind < 96 ? 0 : (kind < 176 ? 1 : (kind < 224 ? 2 : 3));
-	constexpr int64_t GOLD_R = (int64_t(PLANET_R0_M / PLANET_VOXEL_M + 0.5) + ORE_GOLD_Y) * (1 << PLANET_NOISE_SHIFT);
+	const int64_t GOLD_R = (int64_t(PLANET_R0_M / PLANET_VOXEL_M + 0.5) + ORE_GOLD_Y) * (1 << PLANET_NOISE_SHIFT);
 	if (ore == 3 && far2 > GOLD_R * GOLD_R) {
 		ore = 1;
 	}
@@ -293,7 +312,7 @@ void TerrainGen::brick_caves(BrickColumn &col) const {
 			}
 		}
 	}
-	const int32_t top = fdiv(col.hmax + CAVE_UNDER, CAVE_STOREY), bottom = std::max(fdiv(col.hmin - CAVE_DEPTH[col.level] - CAVE_OVER, CAVE_STOREY), top - CAVE_TRIES);
+	const int32_t top = fdiv(col.hmax + CAVE_UNDER, CAVE_STOREY), bottom = std::max(fdiv(col.hmin - cave_depth(col.level) - CAVE_OVER, CAVE_STOREY), top - CAVE_TRIES);
 	for (int32_t storey = top; storey > bottom && col.n_caves < CAVE_LAYERS; --storey) {
 		int32_t v[CN_COUNT][N];
 		auto sample = [&](int k) {
@@ -318,7 +337,10 @@ void TerrainGen::brick_caves(BrickColumn &col) const {
 		int32_t open[N], big[N], most = -1000;
 		for (int i = 0; i < N; ++i) {
 			const int32_t h = col.h[(i / CAVE_LAT * 4 + 1) * 18 + (i % CAVE_LAT) * 4 + 1];
-			open[i] = cave_opening(v[CN_GATE][i], v[CN_LINE][i], v[CN_LINE2][i], v[CN_CAVERN][i], v[CN_CAVERN2][i], h - l.base, big[i]);
+			open[i] = cave_opening(col.level, v[CN_GATE][i], v[CN_LINE][i], v[CN_LINE2][i], v[CN_CAVERN][i], v[CN_CAVERN2][i], h - l.base, big[i]);
+			if (!planet_) {  // the flat world's start is on firm ground
+				open[i] -= std::max(0, CAVE_FIRM - std::max(std::abs(p[i][0]), std::abs(p[i][2])));
+			}
 			most = std::max(most, open[i]);
 		}
 		if (most <= CAVE_OPEN_MIN * 3 / 4) {
@@ -337,7 +359,7 @@ void TerrainGen::brick_caves(BrickColumn &col) const {
 			l.lo = std::min(l.lo, f - 2);
 			l.hi = std::max(l.hi, f + o + 2);
 		}
-		if (most > CAVE_OPEN_MIN && l.hi > col.hmin - CAVE_DEPTH[col.level] && l.lo < col.hmax) {
+		if (most > CAVE_OPEN_MIN && l.hi > col.hmin - cave_depth(col.level) && l.lo < col.hmax) {
 			col.n_caves++;
 		}
 	}
@@ -345,7 +367,7 @@ void TerrainGen::brick_caves(BrickColumn &col) const {
 
 bool TerrainGen::cave_possible(const BrickColumn &col, int32_t by) const {
 	const int32_t s = 1 << col.level, y0 = by * 16 * s, y1 = y0 + 16 * s;
-	if (y0 > col.hmax || y1 < col.hmin - CAVE_DEPTH[std::min(col.level, 2)]) {
+	if (y0 > col.hmax || y1 < col.hmin - cave_depth(col.level)) {
 		return false;
 	}
 	for (int k = 0; k < col.n_caves; ++k) {
@@ -395,7 +417,18 @@ constexpr int32_t PLANET_MOUNTAIN_AMP = 4000;  // up to +200 m
 // all over gentle ground (cliff rock speckled on the grass).
 constexpr Octave PLANET_OCTAVES[] = { { 14, 2400 }, { 12, 1100 }, { 10, 320 }, { 8, 90 }, { 6, 14 }, { 4, 2 } };
 
+int32_t body_noise3(uint32_t seed, const int32_t p[3], int cell_log2, uint32_t salt) {
+	return value_noise3(seed, p[0], p[1], p[2], cell_log2, salt);
+}
+
+uint32_t body_hash5(uint32_t seed, int32_t x, int32_t y, int32_t z, uint32_t salt) {
+	return hash5(seed, x, y, z, salt);
+}
+
 int32_t TerrainGen::planet_height(const int32_t p[3], int level) const {
+	if (planet_body().theme != THEME_HOME) {
+		return theme_height(seed_, p, level);
+	}
 	int64_t h = PLANET_BASE_HEIGHT;
 	uint32_t salt = 1;
 	for (const Octave &o : PLANET_OCTAVES) {
@@ -447,6 +480,17 @@ bool TerrainGen::planet_brick_heights(int level, int32_t bx, int32_t bz, BrickCo
 				hi[c] = std::max(hi[c], q[c]);
 			}
 		}
+	}
+	if (planet_body().theme != THEME_HOME) {
+		for (int i = 0; i < 324; ++i) {
+			const int32_t h = out.h[i] = theme_height(seed_, p[i], level);
+			const int x = i % 18, z = i / 18;
+			if (x > 0 && x < 17 && z > 0 && z < 17) {
+				out.hmin = std::min(out.hmin, h);
+				out.hmax = std::max(out.hmax, h);
+			}
+		}
+		return true;
 	}
 	constexpr int N = int(std::size(PLANET_OCTAVES));
 	NoiseBlock oct[N], mask, ridge;
@@ -534,6 +578,7 @@ const char *material_name(uint32_t m) {
 		case GMAT_COPPER: return "copper ore";
 		case GMAT_GOLD: return "gold ore";
 		case GMAT_GLASS: return "glass";
+		case GMAT_ICE: return "ice";
 		default: return "";
 	}
 }
@@ -683,6 +728,9 @@ Value TerrainGen::value_for(int level, int32_t x, int32_t z, int32_t y_lo, int32
 	}
 	// Strata by absolute height, in bands that never split a brick at this level.
 	const int32_t band = fdiv(y_lo, std::max<int32_t>(32, 16 * s));
+	if (planet_ && planet_body().theme != THEME_HOME) {
+		return theme_band(uint32_t(band) % 6u);
+	}
 	return make_value(ROCK_BANDS[uint32_t(band) % 6u], GMAT_ROCK);
 }
 
@@ -698,6 +746,9 @@ Value TerrainGen::planet_value_for(int level, int32_t x, int32_t z, int32_t h, i
 	planet_dir(chart_, double(x) + 0.5 * double(s), double(z) + 0.5 * double(s), d);
 	int32_t p[3];
 	planet_noise_point(d, p);
+	if (planet_body().theme != THEME_HOME) {
+		return top ? theme_top(seed_, p, h, slope * 4 > s * 5) : theme_under(seed_, p);
+	}
 	auto blob = [&](int cell_log2, uint32_t salt) { return value_noise3(seed_, p[0], p[1], p[2], cell_log2 + PLANET_NOISE_SHIFT, salt) > 32768 ? 1u : 0u; };
 	if (top) {
 		if (slope * 4 > s * 5) {
@@ -772,7 +823,7 @@ void TerrainGen::fill_brick(const BrickColumn &col, int32_t by, Value *dense) co
 			}
 			auto cave = [&](int32_t y) {  // y: the voxel's centre
 				const int32_t depth = h - y;
-				if (depth < 0 || depth > CAVE_DEPTH[col.level] || sea_sealed(y, depth)) {
+				if (depth < 0 || depth > cave_depth(col.level) || sea_sealed(y, depth)) {
 					return false;
 				}
 				for (int k = 0; k < n_open; ++k) {
