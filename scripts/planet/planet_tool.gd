@@ -186,7 +186,7 @@ func _press_right() -> void:
 	match ItemCatalog.kind(s.id):
 		"block":
 			_build_held = true
-		"chest", "station", "backpack":
+		"chest", "station", "backpack", "light":
 			items.put_down(a, _aim(REACH))
 		"bucket":
 			_water_key = KEY_B

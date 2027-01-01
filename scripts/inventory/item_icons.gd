@@ -239,6 +239,18 @@ static func _model(d: Dictionary) -> Node3D:
 			_part(inner, _cyl(0.24, 0.1, 0.14), _mat(Color(0.7, 0.72, 0.76), 0.3), Vector3(0, 0.04, -0.46), Basis(Vector3.RIGHT, -PI * 0.5))
 			_part(inner, _cyl(0.02, 0.02, 0.4), _mat(Color(0.7, 0.72, 0.76), 0.3), Vector3(0.24, 0.24, -0.3))
 			_part(inner, _box(Vector3(0.07, 0.07, 0.07)), _mat(col, 0.2, 1.0, true), Vector3(0.24, 0.45, -0.3))
+		"torch":
+			_part(inner, _box(Vector3(0.1, 0.72, 0.1)), _mat(Color(0.42, 0.3, 0.2), 0.9), Vector3(0, 0.36, 0))
+			_part(inner, _box(Vector3(0.15, 0.1, 0.15)), dark, Vector3(0, 0.74, 0))
+			_part(inner, _box(Vector3(0.14, 0.18, 0.14)), _mat(col, 0.5, 1.0, true), Vector3(0, 0.88, 0))
+			_part(inner, _box(Vector3(0.07, 0.1, 0.07)), _mat(Color(1.0, 0.92, 0.6), 0.5, 1.0, true), Vector3(0, 1.0, 0))
+		"flashlight":
+			# Lying along Z, its glass toward -Z.
+			var along := Basis(Vector3.RIGHT, PI * 0.5)
+			_part(inner, _cyl(0.1, 0.1, 0.66), _mat(col, 0.4), Vector3(0, 0, 0.14), along)
+			_part(inner, _cyl(0.11, 0.17, 0.2), dark, Vector3(0, 0, -0.28), Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.RIGHT, PI))
+			_part(inner, _cyl(0.15, 0.15, 0.03), _mat(Color(1.0, 0.98, 0.9), 0.1, 1.0, true), Vector3(0, 0, -0.39), along)
+			_part(inner, _box(Vector3(0.05, 0.03, 0.1)), _mat(Color(0.85, 0.25, 0.15), 0.4), Vector3(0, 0.11, 0.0))
 		"backpack":
 			var m := _mat(col, 0.7)
 			var trim := _mat(col.darkened(0.3), 0.7)

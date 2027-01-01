@@ -1,6 +1,8 @@
 {
 	"recipes": [
 		{ "name": "Workbench", "output": "workbench", "pattern": ["RR", "RR"], "key": { "R": { "item": "rock", "count": 100 } } },
+		{ "name": "Torches", "output": "torch", "count": 4, "inputs": { "coal": 10, "rock": 10 } },
+		{ "name": "Flashlight", "station": "workbench", "output": "flashlight", "pattern": ["GCI"], "key": { "G": { "item": "glass", "count": 20 }, "C": { "item": "copper_ingot", "count": 1 }, "I": { "item": "iron_ingot", "count": 1 } } },
 		{ "name": "Furnace", "station": "workbench", "output": "furnace", "pattern": ["RRR", "R R", "RRR"], "key": { "R": { "item": "rock", "count": 100 } } },
 		{ "name": "Chest", "station": "workbench", "output": "chest", "pattern": ["RRR", "RIR", "RRR"], "key": { "R": { "item": "rock", "count": 50 }, "I": { "item": "iron_ingot", "count": 1 } } },
 		{ "name": "Hand drill", "station": "workbench", "output": "hand_drill", "pattern": ["IR", " R"], "key": { "R": { "item": "rock", "count": 50 }, "I": { "item": "iron_ingot", "count": 2 } } },

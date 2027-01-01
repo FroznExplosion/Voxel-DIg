@@ -286,7 +286,7 @@ static func category_of_item(id: StringName) -> String:
 	match str(d.get("kind", "")):
 		"block", "fluid":
 			return "blocks"
-		"digger", "scanner", "bucket", "backpack":
+		"digger", "scanner", "bucket", "backpack", "light":
 			return "tools"
 		"chest", "station":
 			return "stations"

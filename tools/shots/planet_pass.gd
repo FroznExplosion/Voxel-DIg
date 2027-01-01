@@ -10,7 +10,7 @@ extends Node
 ## the planet and ends (`--die`: killed instead, after a save; `--waiting`: with a piece cut loose that the renderer has no
 ## room for yet), `--part=load --save=FILE` finds it all there.
 ## `--no-ring1-caves`: `cross` without ring 1's caves (what they cost).
-## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|edge|ore|air|glass|items` runs one part (they do not depend on each other: several can
+## `--part=shots|walk|cross|seams|build|far|map|caves|fall|bodies|big|water|spring|flow|edge|turning|lights|ore|air|glass|items` runs one part (they do not depend on each other: several can
 ## run at once; the pictures' timings then mean nothing).
 
 var scene: PlanetScene
@@ -128,6 +128,10 @@ func _run() -> void:
 		await _spring()
 	if part == "" or part == "flow":
 		await _flow_look()
+	if part == "" or part == "turning":
+		await _turning()
+	if part == "" or part == "lights":
+		await _lights()
 	if part == "" or part == "edge":
 		await _edge()
 	if part == "" or part == "air":
@@ -2505,3 +2509,143 @@ func _loose_glass() -> void:
 	scene.physics.debug_show_none()
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR2
 	get_viewport().scaling_3d_scale = 0.67
+
+
+## The sky while the view turns (clouds, stars): a picture taken in the turn against one of the same view held still. What
+## the picture smoothing (FSR2) is not told of the sky's way across the screen is smeared along it.
+func _turning() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	_air(0.4, 0.8, 0.3, true)
+	var sun := scene.SUN_DIR.normalized()
+	var line := PackedStringArray()
+	var worst := 0.0
+	var day := _find(40.0, 120.0)
+	var night := Vector3.ZERO
+	for k in 4000:
+		var d := Vector3(sin(k * 1.7), cos(k * 2.3), sin(k * 0.9 + 1.0)).normalized()
+		if d.dot(sun) < -0.12 and d.dot(sun) > -0.3 and scene.planet.surface_radius(d) > scene.planet.get_radius() + 15.0:
+			night = d
+			break
+	for part: Array in [[day, 1.0, 0.0, "day"], [night, 1.0, 0.0, "night"], [night, 4.0, 0.0, "night_fast"], [night, 1.0, 0.1, "night_walking"], [day, 0.5, 0.4, "day_flying"]]:
+		var land: Vector3 = part[0]
+		var turn: float = part[1]  # degrees a frame
+		var east := land.cross(Vector3.UP if absf(land.y) < 0.9 else Vector3.RIGHT).normalized()
+		var at := land * (scene.planet.surface_radius(land) + 6.0)
+		var end := (east + land * 0.6).normalized()
+		cam.look_from(at, at + end * 10.0)
+		await _wait_settled()
+		for k in range(50, -1, -1):
+			var way := end.rotated(land, deg_to_rad(turn * k))
+			var from := at - east * float(part[2]) * k
+			cam.look_from(from, from + way * 10.0)
+			await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var pics: Array[Image] = [get_viewport().get_texture().get_image()]
+		for wait in [60, 10]:
+			await _frames(wait)
+			await RenderingServer.frame_post_draw
+			pics.append(get_viewport().get_texture().get_image())
+		var size := pics[0].get_size()
+		var d := [0.0, 0.0]
+		var mean := 0.0
+		var n := 0
+		for y in range(4, size.y / 3, 2):
+			for x in range(4, size.x - 4, 2):
+				var s := pics[1].get_pixel(x, y).get_luminance()
+				mean += s
+				d[0] += absf(pics[0].get_pixel(x, y).get_luminance() - s)
+				d[1] += absf(pics[2].get_pixel(x, y).get_luminance() - s)
+				n += 1
+		line.append("%s %.1f%% (held still %.1f%%)" % [part[3], 100.0 * d[0] / mean, 100.0 * d[1] / mean])
+		worst = maxf(worst, (d[0] - d[1]) / mean)
+		pics[0].save_png("res://shots/planet_turning_%s.png" % part[3])
+		pics[1].save_png("res://shots/planet_turned_%s.png" % part[3])
+	_air(0.0, 0.0)
+	check("turning the view does not smear the clouds and the stars", worst < 0.1, "(of them only stars smaller than a pixel flicker) of the sky's light: " + "; ".join(line))
+
+
+## Torches and flashlights at night (Docs/Lamp.md): in the hand, on the ground, on a wall; out again; kept in a save's shape;
+## what a few and the most of them cost.
+func _lights() -> void:
+	var cam := scene.camera
+	var it := scene.items
+	cam.scripted = true
+	var sun := scene.SUN_DIR.normalized()
+	var d := Vector3.ZERO
+	for k in 8000:
+		var q := Vector3(sin(k * 1.7), cos(k * 2.3), sin(k * 0.9 + 1.0)).normalized()
+		if q.dot(sun) < -0.3 and scene.planet.surface_radius(q) > scene.planet.get_radius() + 15.0:
+			d = q
+			break
+	var east := d.cross(Vector3.UP if absf(d.y) < 0.9 else Vector3.RIGHT).normalized()
+	var g := scene.planet.surface_radius(d)
+	var eye := d * (g + 1.8)
+	cam.look_from(eye, d * (g + 0.6) + east * 4.0)
+	await _wait_settled()
+	it.held.force_visible = true
+	# A wall to hang one on, 4 m off.
+	var rock := VoxelRings.make_value(Color(0.55, 0.52, 0.5), 3)
+	for k in 7:
+		for j in 4:
+			scene.edit_sphere(d * (g + 0.4 + 0.7 * j) + east * 4.5 + d.cross(east) * (k - 3) * 0.7, 0.7, 1, rock)
+	await get_tree().create_timer(1.0).timeout
+	var hands := [Inventory.addr(&"hotbar_0", 0), Inventory.addr(&"offhand", 0)]
+	it.inv.active_hotbar = 0
+	it.inv.active_slot = 0
+	var see := func(name: String) -> float:
+		await _frames(50)
+		await _shot_here("lights_" + name)
+		var size := get_viewport().get_visible_rect().size
+		return _mean_tone(get_viewport().get_texture().get_image(), Rect2i(size.x / 4, size.y / 4, size.x / 2, size.y / 2)).get_luminance()
+	it.inv.set_slot(hands[0], null)
+	it.inv.set_slot(hands[1], null)
+	var dark: float = await see.call("none")
+	it.inv.set_slot(hands[1], ItemStack.make(&"torch", 64))
+	var torch: float = await see.call("torch_in_hand")
+	it.inv.set_slot(hands[1], ItemStack.make(&"flashlight"))
+	var beam: float = await see.call("flashlight_in_hand")
+	check("a torch and a flashlight in the hand light the night", torch > dark + 0.02 and beam > dark + 0.02, "the middle of the view: %.3f without, %.3f torch, %.3f flashlight" % [dark, torch, beam])
+	# Put down: on the wall looked at, on the ground before it.
+	it.inv.set_slot(hands[1], ItemStack.make(&"torch", 64))
+	var aim := func() -> Dictionary: return scene.world.raycast(cam.global_position, -cam.global_basis.z, 8.0)
+	var on_wall: bool = it.put_down(hands[1], aim.call())
+	var kept := it.placed.things.keys()
+	var hung: bool = on_wall and it.placed.things[kept[-1]].wall != Vector3.ZERO
+	var spot := func(q: Vector3) -> Vector3: return q.normalized() * scene.world.raycast(q.normalized() * (g + 3.0), -q.normalized(), 20.0).position.length()
+	cam.look_from(eye, spot.call(d * g + east * 1.6 + d.cross(east) * 0.9))
+	await _frames(3)
+	var on_ground := it.put_down(hands[1], aim.call())
+	it.inv.set_slot(hands[1], ItemStack.make(&"flashlight"))
+	cam.look_from(eye, spot.call(d * g + east * 1.6 - d.cross(east) * 1.0))
+	await _frames(3)
+	var lies := it.put_down(hands[1], aim.call())
+	it.inv.set_slot(hands[1], null)
+	cam.look_from(eye - east * 1.5, d * (g + 0.9) + east * 4.0)
+	var put: float = await see.call("put_down")
+	await get_tree().create_timer(0.5).timeout
+	var all := it.placed.things.values().all(func(t: Dictionary) -> bool: return t.rest)
+	check("put down they shine on, on a wall and on the ground", hung and on_ground and lies and put > dark + 0.02 and all, "%.3f, %d of them (wall %s, ground %s, flashlight %s), all at rest: %s" % [put, it.placed.things.size(), hung, on_ground, lies, all])
+	var saved := it.placed.to_save()
+	for key: String in it.placed.things.keys():
+		it.placed.switch_light(key)
+	var out: float = await see.call("switched_off")
+	it.placed.restore(saved)
+	var back: float = await see.call("restored")
+	check("switched off they are dark, and a save brings them back", absf(out - dark) < 0.02 and absf(back - put) < 0.02, "%.3f off, %.3f back" % [out, back])
+	# The wall dug away: its torch falls.
+	scene.edit_sphere(d * (g + 1.2) + east * 4.5, 3.0, 0, 0)
+	await get_tree().create_timer(2.5).timeout
+	check("its wall dug away, a torch falls to the ground", it.placed.things.values().filter(func(t: Dictionary) -> bool: return t.wall != Vector3.ZERO).is_empty() and it.placed.things.size() == 3, "")
+	# The cost: 3, then 23.
+	var few: float = await _median_of("lamp_gpu_ms", 40)
+	for k in 20:
+		var q := d * (g + 1.0) + east * (1.0 + k % 5 * 1.6) + d.cross(east) * ((k / 5) - 1.5) * 1.8
+		var hit: Dictionary = scene.world.raycast(q + q.normalized() * 2.0, -q.normalized(), 10.0)
+		it.placed.place(&"torch", hit.position, east, [], true)
+	await _frames(30)
+	await _shot_here("lights_many")
+	var many: float = await _median_of("lamp_gpu_ms", 40)
+	check("23 of them close together, all in view, cost under 4.5 ms", many < 4.5, "lamp pass %.3f ms with 3, %.3f with 23" % [few, many])
+	it.placed.clear()
+	it.held.force_visible = false

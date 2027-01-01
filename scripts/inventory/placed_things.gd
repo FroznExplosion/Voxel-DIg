@@ -35,7 +35,7 @@ static func slot_count(item: StringName) -> int:
 
 
 ## Put down at `pos` (the middle of its foot), its front toward `front`. Its key, or "" where there is no room.
-func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], force := false) -> String:
+func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], force := false, wall := Vector3.ZERO) -> String:
 	var up := pos.normalized()
 	var z := front - up * front.dot(up)
 	z = z.normalized() if z.length() > 1e-3 else up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.UP).normalized()
@@ -43,10 +43,12 @@ func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], fo
 	var m := ItemIcons._model(ItemCatalog.get_def(item))
 	node.add_child(m)
 	var box := _box_of(m)
-	m.scale = Vector3.ONE * SCALE
-	m.position = Vector3(0, -box.position.y * SCALE, 0)
-	var half := box.size * SCALE * 0.5
-	var t := {"item": item, "pos": pos, "front": z, "slots": slots, "node": node, "half": half, "vel": 0.0, "rest": false}
+	var high := float(ItemCatalog.get_def(item).height)
+	var size := high if high > 0.0 else SCALE
+	m.scale = Vector3.ONE * size
+	m.position = Vector3(0, -box.position.y * size, 0)
+	var half := box.size * size * 0.5
+	var t := {"item": item, "pos": pos, "front": z, "slots": slots, "node": node, "half": half, "vel": 0.0, "rest": false, "wall": wall, "off": false}
 	if not force and not _room(t):
 		node.free()
 		return ""
@@ -78,6 +80,8 @@ static func _box_of(m: Node3D) -> AABB:
 
 func _frame(t: Dictionary) -> Transform3D:
 	var up: Vector3 = t.pos.normalized()
+	if t.wall != Vector3.ZERO:
+		up = (up + t.wall * 0.55).normalized()  # a torch on a wall leans out from it
 	var z: Vector3 = (t.front - up * t.front.dot(up)).normalized()
 	return Transform3D(Basis(up.cross(z), up, z), t.pos)
 
@@ -96,6 +100,11 @@ func _aabb(t: Dictionary) -> AABB:
 
 ## Open ground, nothing else there, nobody in it.
 func _room(t: Dictionary) -> bool:
+	if is_light(t):
+		for key: String in things:
+			if (things[key].pos as Vector3).distance_to(t.pos) < (0.15 if is_light(things[key]) else things[key].half.x):
+				return false
+		return true
 	var f := _frame(t)
 	var up := f.basis.y
 	for x: float in [-0.7, 0.0, 0.7]:
@@ -116,6 +125,38 @@ func _room(t: Dictionary) -> bool:
 	return true
 
 
+static func is_light(t: Dictionary) -> bool:
+	return ItemCatalog.kind(t.item) == "light"
+
+
+## Every light put down and lit: [item, where it shines from, a beam's direction].
+func lights() -> Array:
+	var out := []
+	for key: String in things:
+		var t: Dictionary = things[key]
+		if is_light(t) and not t.off:
+			var f := _frame(t)
+			out.append([t.item, f * (Vector3(0, t.half.y * 1.8, 0) if t.item == &"torch" else Vector3(0, t.half.y + 0.03, -t.half.z - 0.03)) + t.wall * 0.15, -f.basis.z])
+	return out
+
+
+## A light put down goes out, or on again. False: it is no light.
+func switch_light(key: String) -> bool:
+	if not is_light(things[key]):
+		return false
+	_set_off(things[key], not things[key].off)
+	items.scene.saver.changed()
+	return true
+
+
+func _set_off(t: Dictionary, off: bool) -> void:
+	t.off = off
+	for n: Node in (t.node as Node).find_children("*", "MeshInstance3D", true, false):
+		var m := (n as MeshInstance3D).material_override as StandardMaterial3D
+		if m != null and m.emission_enabled and not m.has_meta(&"colour"):
+			m.emission_energy_multiplier = 0.0 if off else 1.0
+
+
 ## The nearest thing along a ray: {key, dist}, or {}.
 func ray(from: Vector3, dir: Vector3, reach: float) -> Dictionary:
 	var best := {}
@@ -124,7 +165,7 @@ func ray(from: Vector3, dir: Vector3, reach: float) -> Dictionary:
 		if from.distance_to(t.pos) > reach + 2.0:
 			continue
 		var inv_f := _frame(t).affine_inverse()
-		var at: Variant = _aabb(t).intersects_ray(inv_f * from, inv_f.basis * dir)
+		var at: Variant = (_aabb(t).grow(0.06) if is_light(t) else _aabb(t)).intersects_ray(inv_f * from, inv_f.basis * dir)
 		if at != null:
 			var d := (inv_f * from).distance_to(at)
 			if d <= reach and (best.is_empty() or d < best.dist):
@@ -208,11 +249,14 @@ func _physics_process(delta: float) -> void:
 	_look = (_look + 1) % things.size()
 	var t: Dictionary = things[things.keys()[_look]]
 	if t.rest and cam.distance_to(t.pos) < LOOK_WITHIN:
-		t.rest = _under(t, 0.1) >= 0.0
+		t.rest = _stays(t)
 		NodeShade.put(t.node, NodeShade.light_at(scene, _middle(t)))
 	for key: String in things:
 		t = things[key]
 		if t.rest or cam.distance_to(t.pos) > LOOK_WITHIN:
+			continue
+		if t.wall != Vector3.ZERO and _stays(t):
+			t.rest = true
 			continue
 		t.vel += GRAVITY * delta
 		var step: float = t.vel * delta
@@ -224,6 +268,16 @@ func _physics_process(delta: float) -> void:
 		t.pos -= t.pos.normalized() * step
 		_stand(t)
 		scene.saver.changed()
+
+
+## Is what holds it still there?
+func _stays(t: Dictionary) -> bool:
+	if t.wall == Vector3.ZERO:
+		return _under(t, 0.1) >= 0.0
+	if not items.scene.world.raycast(t.pos + t.wall * 0.1, -t.wall, 0.3).is_empty():
+		return true
+	t.wall = Vector3.ZERO  # its wall is gone: it falls
+	return false
 
 
 ## Metres down to the ground under its foot (the nearest of five rays), at most `reach`; -1: none.
@@ -245,7 +299,7 @@ func hold(feet: Vector3, move: Vector3) -> Array:
 	var stands := false
 	for key: String in things:
 		var t: Dictionary = things[key]
-		if feet.distance_squared_to(t.pos) > 9.0:
+		if feet.distance_squared_to(t.pos) > 9.0 or is_light(t):
 			continue
 		var f := _frame(t)
 		var to := f.affine_inverse()
@@ -279,6 +333,9 @@ func to_save() -> Array:
 	for key: String in things:
 		var t: Dictionary = things[key]
 		var e := {"item": String(t.item), "pos": t.pos, "front": t.front, "slots": Inventory._save_array(t.slots)}
+		if is_light(t):
+			e["wall"] = t.wall
+			e["off"] = t.off
 		if t.has("furnace"):
 			e["furnace"] = t.furnace.duplicate()
 		out.append(e)
@@ -293,6 +350,8 @@ func restore(saved: Array) -> void:
 			continue
 		var slots := Inventory._empty(slot_count(item))
 		Inventory._load_array(slots, e.slots)
-		var key := place(item, e.pos, e.front, slots, true)
+		var key := place(item, e.pos, e.front, slots, true, e.get("wall", Vector3.ZERO))
+		if e.get("off", false):
+			_set_off(things[key], true)
 		if e.has("furnace") and things[key].has("furnace"):
 			things[key].furnace = e.furnace.duplicate()

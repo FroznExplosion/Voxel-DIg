@@ -134,6 +134,12 @@ public:
 	// it is drawn in whatever thread draws; the caller keeps it out of the ground. `strength`: its light at the flame.
 	void set_lamp(int mode, Vector3 offset, float strength, float reach_m);
 	int get_lamp_mode() const;
+	// The other lights, torches and flashlights in the hand or put down (Docs/Lamp.md): LIGHT_FLOATS numbers each, at most
+	// MAX_LIGHTS - 1 (the rest left out): x, y, z; 1 where that is in the camera's own axes, 0 in the world; its reach (m);
+	// the distance it is half as strong at; r, g, b times its strength; a beam's direction (in the same axes), the cosine of its edge (-1:
+	// all round) and of its whole part. mode as set_lamp's.
+	void set_lights(int mode, const PackedFloat32Array &lights);
+	static constexpr int LIGHT_FLOATS = 14, MAX_LIGHTS = 24;
 	// TESTS ONLY: 0..1, the share of the ambient light the pass leaves everywhere (1 changes nothing); below 0 (the
 	// default) not asked for.
 	void set_ambient_share(float v) { ambient_share_ = v; }
@@ -223,6 +229,8 @@ private:
 	int lamp_mode_ = 0;  // under settings_mutex_, as the three after it
 	Vector3 lamp_offset_;
 	float lamp_strength_ = 0.0f, lamp_reach_ = 0.0f;
+	int lights_mode_ = 0;
+	PackedFloat32Array lights_;
 
 	// Render-thread state.
 	RenderingDevice *rd_ = nullptr;
@@ -280,7 +288,9 @@ private:
 		int mode = 0;
 		Vector3 offset;
 		float strength = 0.0f, reach = 0.0f;
+		PackedFloat32Array others;  // set_lights
 	};
+	RID lights_buf_;
 	bool sky_seen_ = false;  // this frame: img_sky_soft_ holds the sky seen
 	bool lamp_lit_ = false;  // this frame: img_lamp_ holds its light
 	void run_lamp(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, Vector2i size, uint32_t objects, const Lamp &lamp, bool add, bool add_sun, const float *chart);

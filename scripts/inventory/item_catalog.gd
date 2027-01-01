@@ -9,11 +9,12 @@ extends RefCounted
 ##   digger    size (its biggest ball's radius, m), reach (m), repeat (s)
 ##   scanner   range (m), amounts (says how much is left)
 ##   station   grid (its crafting grid), smelter
+##   light     light (CarriedLights), height (m, put down)
 
 const TABLE := "res://data/items.json"
-const KINDS := ["block", "fluid", "bucket", "digger", "scanner", "backpack", "chest", "station", "misc"]
+const KINDS := ["block", "fluid", "bucket", "digger", "scanner", "backpack", "chest", "station", "light", "misc"]
 ## What the right mouse button uses: may go in the off-hand.
-const OFFHAND_KINDS := ["block", "chest", "station", "backpack", "fluid", "bucket"]
+const OFFHAND_KINDS := ["block", "chest", "station", "backpack", "fluid", "bucket", "light"]
 ## Litres a slot holds: 10 m³.
 const BLOCK_STACK := 9999
 const BULK_STACKS := 2
@@ -72,6 +73,8 @@ static func _complete(id: StringName, e: Dictionary) -> Dictionary:
 		"repeat": float(e.get("repeat", 0.2)),
 		"range": float(e.get("range", 0.0)),
 		"amounts": bool(e.get("amounts", false)),
+		"light": e.get("light", {}),
+		"height": float(e.get("height", 0.0)),
 	}
 
 

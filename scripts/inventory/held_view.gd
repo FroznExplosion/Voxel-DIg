@@ -6,7 +6,7 @@ extends Node3D
 
 const RIGHT := Vector3(0.36, -0.27, -0.62)
 const LEFT := Vector3(-0.42, -0.27, -0.68)
-const SIZES := {"digger": 0.3, "scanner": 0.2, "misc": 0.11, "block": 0.11}
+const SIZES := {"digger": 0.3, "scanner": 0.2, "misc": 0.11, "light": 0.3, "block": 0.11}
 const SIZE := 0.12
 
 var items: PlayerItems
@@ -31,6 +31,20 @@ func set_light(c: Color) -> void:
 			NodeShade.put(n, _light)
 
 
+## The lights in the hands: [item, where it shines from in the camera's axes] each.
+func lights() -> Array:
+	var out := []
+	for h: Array in [[items.inv.main_hand(), RIGHT], [_off_shown(), LEFT]]:
+		var s: ItemStack = h[0]
+		if s != null and not CarriedLights.of(s.id).is_empty():
+			out.append([s.id, h[1] + (Vector3(0, 0.14, 0) if s.id == &"torch" else Vector3(0, 0, -0.16))])
+	return out
+
+
+func _off_shown() -> ItemStack:
+	return items.inv.offhand() if not items.scene.lantern.lit else null  # the lantern is in that hand
+
+
 func _model(s: ItemStack) -> Node3D:
 	if s == null or ItemCatalog.kind(s.id) == "bucket":
 		return null
@@ -39,6 +53,8 @@ func _model(s: ItemStack) -> Node3D:
 	var kind := ItemCatalog.kind(s.id)
 	m.scale = Vector3.ONE * float(SIZES.get(kind, SIZE))
 	m.rotation = Vector3(0.1, 0.12, 0.0) if kind == "digger" else (Vector3(0.5, 0.15, 0.0) if kind == "scanner" else Vector3(0.1, 0.6, 0.0))
+	if kind == "light":
+		m.rotation = Vector3(-0.15, 0.3, 0.0) if s.id == &"torch" else Vector3(0.06, 0.05, 0.0)
 	for part: Node in m.find_children("*", "MeshInstance3D", true, false):
 		(part as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(m)
@@ -50,7 +66,7 @@ func _model(s: ItemStack) -> Node3D:
 func _process(delta: float) -> void:
 	visible = force_visible or not (items.scene.camera.scripted or TestWindow.hands_off)
 	var main := items.inv.main_hand()
-	var off := items.inv.offhand() if not items.scene.lantern.lit else null  # the lantern is in that hand
+	var off := _off_shown()
 	var id := main.id if main != null else &""
 	if id != _main_id:
 		_main_id = id

@@ -145,6 +145,7 @@ var walker: PlanetWalker
 var tool: PlanetTool
 var items: PlayerItems
 var lantern: Lantern
+var lights: CarriedLights  ## torches and flashlights, in the hand and put down
 var saver: PlanetSaver
 ## Every edit goes through here: alone it is made at once; with others the host makes it (Docs/MultiplayerPlan.md).
 var link := WorldLink.new()
@@ -153,6 +154,7 @@ var has_glass := false
 var mined := {}
 var options: OptionsMenu
 var _hud: Label
+var _fps: Label  ## frames a second, top right
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
 var corner_beacons: Node3D  ## M: the corners' beacons (made on first use)
@@ -220,6 +222,10 @@ func _ready() -> void:
 	items.name = "Items"
 	items.scene = self
 	add_child(items)
+	lights = CarriedLights.new()
+	lights.name = "Lights"
+	lights.scene = self
+	add_child(lights)
 	tool = PlanetTool.new()
 	tool.name = "Tool"
 	tool.scene = self
@@ -248,6 +254,15 @@ func _ready() -> void:
 	_hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	_hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 10)
 	hud_layer.add_child(_hud)
+	_fps = Label.new()
+	_fps.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	_fps.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_fps.offset_right = -14.0
+	_fps.offset_top = 8.0
+	_fps.add_theme_font_size_override("font_size", 22)
+	_fps.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	_fps.add_theme_constant_override("outline_size", 6)
+	hud_layer.add_child(_fps)
 	if "--planet-closeups" in OS.get_cmdline_user_args():
 		var close_node: Node = load("res://tools/shots/planet_closeups.gd").new()
 		close_node.set("scene", self)
@@ -813,6 +828,8 @@ func _process(delta: float) -> void:
 	if corner_beacons != null and corner_beacons.visible:
 		_update_corner_labels()
 	_hud.visible = not TestWindow.hands_off
+	_fps.visible = _hud.visible
+	_fps.text = "%d fps" % roundi(Engine.get_frames_per_second())
 	var st: Dictionary = renderer.get_stats()
 	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position

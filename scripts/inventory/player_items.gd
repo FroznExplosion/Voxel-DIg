@@ -218,6 +218,8 @@ func thing_looked_at(ground_d: float) -> String:
 
 
 func open_thing(key: String) -> void:
+	if placed.switch_light(key):
+		return
 	var item := placed.item_of(key)
 	var smelter := PlacedThings.is_smelter(item)
 	if PlacedThings.slot_count(item) > 0:
@@ -238,10 +240,20 @@ func put_down(a: Dictionary, hit: Dictionary) -> bool:
 		var under: Dictionary = scene.world.raycast(open_at, -open_at.normalized(), 0.8)
 		if not under.is_empty():
 			at = open_at.normalized() * ((under.position as Vector3).length() + 0.025)
+	var wall := Vector3.ZERO
+	if s.id == &"torch" and not hit.is_empty() and cam.global_position.distance_to(hit.position) < 8.0:
+		var out: Vector3 = (scene.world.grid_to_world(Vector3(hit.before) + Vector3.ONE * 0.5) - hit.position as Vector3).normalized()
+		var up := (hit.position as Vector3).normalized()
+		# A wall goes on over and under what is looked at: the side of a stone on the ground is none.
+		var tall := [-0.15, 0.2].all(func(h: float) -> bool:
+			return not scene.world.raycast(hit.position + out * 0.1 + up * h, -out, 0.25).is_empty())
+		if absf(out.dot(up)) < 0.5 and tall:
+			wall = out
+			at = hit.position + out * 0.025
 	if at == Vector3.ZERO:
 		say("Look at the ground nearby to put it down")
 		return false
-	var key := placed.place(s.id, at, cam.global_position - at, s.contents)
+	var key := placed.place(s.id, at, wall if wall != Vector3.ZERO else cam.global_position - at, s.contents, false, wall)
 	if key == "":
 		say("No room for it there")
 		return false
