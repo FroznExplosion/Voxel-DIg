@@ -1,4 +1,5 @@
 shader_type sky;
+render_mode use_half_res_pass;  // (the auroras: soft, and dear)
 
 // The sky around the planet (Docs/PlanetPlan.md section 4): the atmosphere is a shell over the sea's
 // sphere, density exp(-h / atm_h) up to atm_top, light scattered with Rayleigh-like colours. The same
@@ -26,8 +27,13 @@ uniform samplerCubeArray space_shape : filter_linear_mipmap;
 uniform vec4 space_shade = vec4(0.0);
 uniform vec4 space_eye = vec4(1.0);
 uniform vec4 space_glow[17];
+uniform vec4 space_ring[12];
+uniform vec4 space_pole = vec4(0.0);
+uniform vec4 space_curtain = vec4(0.0);
+uniform vec4 space_meteor[8];
 #include "res://shaders/space_shade.gdshaderinc"
 #include "res://shaders/space_bodies.gdshaderinc"
+#include "res://shaders/space_sky.gdshaderinc"
 
 vec2 sphere(vec3 o, vec3 d, float r) {
 	float b = dot(o, d);
@@ -49,13 +55,10 @@ vec3 sun_transmit(vec3 p, vec3 sun) {
 	return exp(-beta * depth) * (shadow * (0.03 + 0.97 * space_shadow(p)));
 }
 
-float hash(vec3 p) {
-	p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
-	p *= 17.0;
-	return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-
 void sky() {
+	if (AT_HALF_RES_PASS) {
+		COLOR = !AT_CUBEMAP_PASS && space_sun.w > 0.0 && space_pole.w > 0.0 ? space_aurora(POSITION, normalize(EYEDIR), normalize(sun_dir), 1e9) : vec3(0.0);
+	} else {
 	vec3 o = POSITION;
 	vec3 d = normalize(EYEDIR);
 	vec3 sun = normalize(sun_dir);
@@ -89,18 +92,21 @@ void sky() {
 				float met;
 				vec4 balls = space_look(o, d, vec3(1.0, 0.96, 0.9), met);
 				shows = balls.a;
-				col += tr * (balls.rgb + space_sunlight(o, d, sun_color, balls.a));
+				vec4 rings = space_rings(o, d, vec3(1.0, 0.96, 0.9), met > 0.0 ? met : 1e9);
+				col += tr * (rings.rgb + rings.a * (balls.rgb + space_sunlight(o, d, sun_color, balls.a)));
+				shows *= rings.a;
+				col += HALF_RES_COLOR.rgb + tr * space_meteors(o, d) * shows;
 			}
 		} else {
 			float mu = dot(d, sun);
 			col += tr * sun_color * smoothstep(0.99955, 0.99975, mu) * 30.0;
 			col += tr * sun_color * pow(max(mu, 0.0), 800.0) * 2.0;
 		}
-		vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
-		float s = hash(cell);
-		float star = step(0.9975, s) * (0.4 + 0.6 * hash(cell + 7.0));
 		float night = clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * shows;
-		col += vec3(star) * tr * night * 1.5;
+		if (night > 0.0) {
+			col += space_deep(space_rotate(space_stars, d), night) * tr;
+		}
 	}
 	COLOR = col;
+	}
 }

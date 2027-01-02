@@ -46,11 +46,16 @@ layout(set = 0, binding = 10, std140) uniform SpaceBodies {  // as voxel_air.gls
 	vec4 space_shade;
 	vec4 space_eye;
 	vec4 space_glow[17];
+	vec4 space_ring[12];
+	vec4 space_pole;
+	vec4 space_curtain;
+	vec4 space_meteor[8];
 };
 #include "space_shade.gdshaderinc"
 layout(set = 0, binding = 11) uniform samplerCubeArray space_colour;
 layout(set = 0, binding = 12) uniform samplerCubeArray space_shape;
 #include "space_bodies.gdshaderinc"
+#include "space_sky.gdshaderinc"
 
 layout(push_constant, std430) uniform Params {
 	vec4 sun_dir;       // towards the sun; w: time (s)
@@ -524,6 +529,14 @@ void main() {
 				atmosphere(o, rd, t_hit, ins, tr);
 			}
 			color = color * tr + ins;
+			if (space_sun.w > 0.0) {
+				// What of a ring is before it, and seen from over them the auroras.
+				const vec4 rings = space_rings(o, rd, vec3(1.0, 0.96, 0.9), t_hit);
+				color = color * rings.a + rings.rgb;
+				if (length(o) > space_misc.w + space_curtain.x) {
+					color += space_aurora(o, rd, sun, t_hit);
+				}
+			}
 		}
 	}
 	if (!drawn) {

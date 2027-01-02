@@ -88,9 +88,9 @@ struct AirParams {
 	uint32_t objects, pad[3];
 };
 static_assert(sizeof(AirParams) == 160, "uniform block layout");
-constexpr uint32_t SPACE_BYTES = (16 * 4 + 5 + 17) * 16;  // voxel_air.glsl SpaceBodies
+constexpr uint32_t SPACE_BYTES = (16 * 4 + 5 + 17 + 12 + 2 + 8) * 16;  // voxel_air.glsl SpaceBodies
 constexpr uint32_t SUN_EDGE = 256, SUN_LIST = 16384, SUN_HEAD = 80;  // sun_map.glslinc
-constexpr uint32_t LIGHT_CELLS = 131072, LIGHT_CELL_BYTES = 64;  // light_cells.glslinc
+constexpr uint32_t LIGHT_CELLS = 131072, LIGHT_CELL_BYTES = 80;  // light_cells.glslinc
 constexpr double SUN_WIDE = 96.0;            // ... metres
 constexpr uint32_t BEAMS_X = 96, BEAMS_Y = 60, BEAMS_Z = 40;  // voxel_air.glsl BEAMS
 constexpr int AIR_BEFORE = 1, AIR_GLASS = 2, AIR_THICK = 4, AIR_SHAFTS = 8;  // there
@@ -2665,8 +2665,14 @@ void VoxelRenderer::run_sun_map(RenderSceneDataRD *sd, const PackedByteArray &ri
 	const Vector3 side = sun.cross(std::fabs(sun.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized(), up = sun.cross(side);
 	// Its middle goes by whole texels, or the shafts' edges would shiver as the player walks.
 	const double texel = SUN_WIDE / SUN_EDGE;
-	const double a = std::floor(double(cam.dot(side)) / texel + 0.5) * texel, b = std::floor(double(cam.dot(up)) / texel + 0.5) * texel;
-	const Vector3 mid = side * a + up * b + sun * cam.dot(sun);
+	// (Whole texels from a place near by, not from the planet's middle: the sun goes round, and two kilometres off a hair of its turn is half a texel, so
+	// the grid slid under the shafts every frame and they shook.)
+	if (!sun_map_ok_ || cam.distance_to(sun_map_from_) > 40.0) {
+		sun_map_from_ = cam;
+	}
+	const Vector3 rel = cam - sun_map_from_;
+	const double a = std::floor(double(rel.dot(side)) / texel + 0.5) * texel, b = std::floor(double(rel.dot(up)) / texel + 0.5) * texel;
+	const Vector3 mid = sun_map_from_ + side * a + up * b + sun * rel.dot(sun);
 	for (int k = 0; k < 3; ++k) {
 		h.mid[k] = float(mid[k]);
 		h.side[k] = float(side[k]);

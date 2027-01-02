@@ -39,6 +39,7 @@ Vector3 middle_of(const vox::ObjectView &v) {  // in the rocks' frame
 
 void VoxelRocks::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_rock", "key", "seed", "radius", "at", "velocity", "spin", "turned"), &VoxelRocks::add_rock, DEFVAL(Basis()));
+	ClassDB::bind_method(D_METHOD("add_ball", "key", "at", "radius", "value", "velocity"), &VoxelRocks::add_ball);
 	ClassDB::bind_static_method("VoxelRocks", D_METHOD("far_shape", "seed", "radius", "n"), &VoxelRocks::far_shape);
 	ClassDB::bind_method(D_METHOD("has", "key"), &VoxelRocks::has);
 	ClassDB::bind_method(D_METHOD("keep_near", "p", "far"), &VoxelRocks::keep_near);
@@ -182,6 +183,26 @@ void VoxelRocks::add_rock(int64_t key, int seed, float radius, Vector3 at, Vecto
 		std::lock_guard<std::mutex> lock(made_mutex_);
 		made_.push_back(std::move(m));
 	});
+}
+
+void VoxelRocks::add_ball(int64_t key, Vector3 at, float radius, int value, Vector3 velocity) {
+	if (has(key)) {
+		return;
+	}
+	vox::BodySet::Carried c;
+	c.grid = vox::make_ball(std::min(radius, 4.0f), vox::Value(value));
+	c.density = c.grid->density;
+	const Vector3 corner = at - Vector3(1, 1, 1) * float(c.grid->dims[0] * 0.5 * vox::VOXEL_SIZE_M);
+	for (int k = 0; k < 3; ++k) {
+		c.pose.pos[k] = double(corner[k]);
+		c.vel[k] = float(velocity[k]);
+		c.spin[k] = 0.0f;
+	}
+	c.pose.rot[0] = c.pose.rot[1] = c.pose.rot[2] = 0.0f;
+	c.pose.rot[3] = 1.0f;
+	made_got_[vox::value_material(vox::Value(value))] += c.grid->voxels;
+	place(std::move(c), key);
+	changed_.insert(key);
 }
 
 void VoxelRocks::keep_near(Vector3 p, float far) {

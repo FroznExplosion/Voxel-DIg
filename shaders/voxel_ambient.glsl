@@ -92,6 +92,10 @@ layout(set = 0, binding = 9, std140) uniform SpaceBodies {
 	vec4 space_shade;
 	vec4 space_eye;
 	vec4 space_glow[17];
+	vec4 space_ring[12];
+	vec4 space_pole;
+	vec4 space_curtain;
+	vec4 space_meteor[8];
 };
 #include "space_shade.gdshaderinc"
 #define CELLS_BINDING 10
@@ -194,9 +198,10 @@ float sky_share(ivec2 px, float id, float wide) {
 	// In a cave the cells know its light; by whichever face was near on the screen it flickered.
 	if (g_way < 8u) {
 		float sure;
-		const vec4 c = cell_light(g_place, g_way, distance(g_place, scene_mat3x4(scene.data.inv_view_matrix)[3].xyz), sure);
+		vec3 lamps;
+		const vec4 c = cell_light(g_place, g_way, distance(g_place, scene_mat3x4(scene.data.inv_view_matrix)[3].xyz), sure, lamps);
 		if (sure >= 1.0 && c.w < 0.4) {
-			g_thrown = (pc.flags & FLAG_BOUNCE) != 0u ? c.rgb : vec3(0.0);
+			g_thrown = (pc.flags & FLAG_BOUNCE) != 0u ? c.rgb * dark_eyes(c.w, pc.sky.y) + lamps : vec3(0.0);
 			return c.w;
 		}
 	}

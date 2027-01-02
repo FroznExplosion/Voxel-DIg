@@ -95,11 +95,13 @@ vec4 space_look(vec3 o, vec3 d, vec3 sunlight, out float met) {
 					albedo = mix(mix(albedo, vec3(0.30, 0.30, 0.31), 0.3) * 2.3, albedo, near);
 				}
 				vec3 c = albedo * sunlight * (air > 0.0 ? 1.0 : 1.5) *
-						 (max(dot(normal, s), 0.0) * day * (vec3(seen) + (1.0 - seen) * (1.0 - near) * vec3(0.16, 0.05, 0.02))  // (in its planet's shadow: copper) + vec3(0.30, 0.34, 0.42) * (air > 0.0 ? 1.0 : 0.25) * (0.15 + 0.85 * day * seen)  // (its night as light as it is there)
-						 + vec3(0.85, 0.95, 1.1) * max(dot(normal, space_glow[i].xyz), 0.0));
+						 (max(dot(normal, s), 0.0) * day * (vec3(seen) + (1.0 - seen) * (1.0 - near) * vec3(0.16, 0.05, 0.02))  // (in its planet's shadow: copper) + (air > 0.0 ? vec3(0.38, 0.46, 0.60) : vec3(0.08, 0.085, 0.10)) * (0.15 + 0.85 * day * seen)  // (its night as light as it is there)
+						 + vec3(1.25, 1.4, 1.7) * max(dot(normal, space_glow[i].xyz), 0.0));
 				// Its air before its ground: more of it towards the edge.
 				float haze = air * (0.26 + 0.70 * pow(1.0 - max(-dot(d, up), 0.0), 3.0));
-				c = mix(c, space_air[i].rgb * sunlight * (0.5 * day * seen), haze);
+				c *= 1.0 + 0.35 * air;  // (the ground's own pass is so much lighter)
+				c += air * vec3(0.004, 0.011, 0.016) * (0.4 + 7.0 * max(dot(up, space_glow[i].xyz), 0.0)) * (1.0 - day);  // (the sea has the night sky in it)
+				c = c * (1.0 - 0.3 * haze) + space_air[i].rgb * sunlight * (0.62 * day * seen * haze);  // (light put to it, none taken: by night it was darker than the ground one came to)
 				nearest = hit;
 				met = hit;
 				light = c;

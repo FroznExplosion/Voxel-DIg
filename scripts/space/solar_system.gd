@@ -44,11 +44,17 @@ func _by_hand() -> void:
 	var ice := _planet("Frost", &"ice", 800, 30800.0, 77.0, 0.3, 22.0)
 	_moon("Shard", &"asteroid", 18, ice, 2150.0, 80.0, 4.0)
 	_moon("Shade", &"moon", 400, ice, 3300.0, 250.0, 0.8)
+	bodies[ice].ring = 0.95
 
 
 ## How far out a planet's rocks float (RockBelt).
 static func belt(radius: float) -> float:
 	return 1.6 * radius + 300.0
+
+
+## Where a planet's ring of ice and dust begins and ends, if it has one (`ring`: how thick it is): its rocks float in it, its moons go round outside.
+static func ring_span(radius: float) -> Vector2:
+	return Vector2(1.32 * radius, belt(radius) + 110.0)
 
 
 ## How long a planet at `orbit` takes round the sun, s.
@@ -120,6 +126,10 @@ func _by_number() -> void:
 		at += out + (rng.randf_range(300.0, 1500.0) if k > 0 else 0.0)
 		var me := _planet(PlanetBodies.name_of(own) if own else String(PlanetBodies.KINDS[PlanetBodies.index_of(kind)].name), kind, r, at, turn, rng.randf_range(-0.8, 0.8), rng.randf_range(0.0, 28.0), rng.randf_range(0.9, 1.15))
 		bodies[me].recipe = own
+		var chance := RandomNumberGenerator.new()  # (a throw of its own: the systems there were stay as they are)
+		chance.seed = hash([number, k, "ring"])
+		if r >= 800 and chance.randf() < 0.35:
+			bodies[me].ring = chance.randf_range(0.5, 1.0)
 		for m: Array in moons:
 			_moon("%s %s" % [bodies[me].name, "I" if m == moons[0] else "II"], &"moon" if m[0] else &"asteroid", m[1], me, m[2], rng.randf() * 360.0, rng.randf_range(-2.0, 2.0))
 		if bodies.size() < MOST - 1 and rng.randf() < 0.35:
@@ -131,7 +141,7 @@ func _by_number() -> void:
 func _add(nm: String, kind: StringName, radius: int, parent: int, orbit: float, phase_deg: float, period_min: float, lean_deg: float, day_min: float, tilt_deg: float) -> int:
 	var tilt := deg_to_rad(tilt_deg)
 	var way := phase_deg * 0.7
-	bodies.append({"name": nm, "kind": kind, "radius": float(radius), "recipe": {}, "parent": parent, "orbit": orbit, "phase": deg_to_rad(phase_deg), "period": period_min * 60.0,
+	bodies.append({"name": nm, "kind": kind, "radius": float(radius), "recipe": {}, "ring": 0.0, "parent": parent, "orbit": orbit, "phase": deg_to_rad(phase_deg), "period": period_min * 60.0,
 			"lean": deg_to_rad(lean_deg), "day": day_min * 60.0, "axis": Vector3(sin(tilt) * cos(way), cos(tilt), sin(tilt) * sin(way))})
 	return bodies.size() - 1
 

@@ -49,11 +49,23 @@ func choose_path() -> void:
 			on = not TEST_WINDOW.is_test_window()
 		elif a.begins_with("--save="):
 			own = a.trim_prefix("--save=")
-	if own != "" and PlanetBodies.theme != PlanetBodies.HOME:  # a run's own file: one a planet
-		own = own.get_basename() + "_%s." % PlanetBodies.code() + own.get_extension()
-	path = own if own != "" else ("user://%s.save" % PlanetBodies.save_name() if on else "")
+	path = _file_of(own, on)
 	if path == "":
 		print("[planet] this run is not saved (a test, or flags without --save)")
+
+
+## The file a run was given (--save=FILE).
+static func runs_own() -> String:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--save="):
+			return a.trim_prefix("--save=")
+	return ""
+
+
+static func _file_of(own: String, on: bool) -> String:
+	if own != "" and PlanetBodies.theme != PlanetBodies.HOME:  # a run's own file: one a planet
+		own = own.get_basename() + "_%s." % PlanetBodies.code() + own.get_extension()
+	return own if own != "" else ("user://%s.save" % PlanetBodies.save_name() if on else "")
 
 
 ## For the next planet.

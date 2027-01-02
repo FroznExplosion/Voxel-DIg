@@ -3,6 +3,10 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2027-01-02: Rings, the Milky Way, auroras, meteors; ice in space; caves dark again
+
+[Space.md](Space.md) "The sky's show" and "Ideas kept for later"; [Lamp.md](Lamp.md) "Lamps' light kept apart" and "Weak graphics cards".
+
 ## 2027-01-02: Cave light without grain, and cheaper; moonlight; still on rocks
 
 [Lamp.md](Lamp.md) "Light kept by place"; [Space.md](Space.md) "Light from moons and planets".

@@ -32,6 +32,9 @@ void dig_grid(const std::shared_ptr<const BodyGrid> &g, const double c[3], doubl
 constexpr int32_t ROCK_MOST = 448;  // 22 m
 RockPart fill_grid(const std::shared_ptr<const BodyGrid> &g, const double c[3], double r, Value value, uint32_t &made);
 
+// A ball of `value` by itself.
+std::shared_ptr<const BodyGrid> make_ball(double radius_m, Value value);
+
 // The least way out of the piece's voxels for a ball (middle and radius in voxels): out[] is added to its middle. False: it touches none.
 bool push_ball(const BodyGrid &g, const double c[3], double r, double out[3]);
 
