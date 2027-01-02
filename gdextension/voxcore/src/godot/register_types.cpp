@@ -9,6 +9,7 @@
 #include "godot/voxel_planet.h"
 #include "godot/voxel_renderer.h"
 #include "godot/voxel_rings.h"
+#include "godot/voxel_rocks.h"
 #include "godot/voxel_save.h"
 #include "godot/voxel_water.h"
 #include "godot/voxel_world.h"
@@ -29,6 +30,7 @@ static void initialize_voxcore(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(VoxelWater);
 	GDREGISTER_CLASS(VoxelPlanet);
 	GDREGISTER_CLASS(VoxelPlanetSave);
+	GDREGISTER_CLASS(VoxelRocks);
 }
 
 static void uninitialize_voxcore(ModuleInitializationLevel p_level) {

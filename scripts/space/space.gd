@@ -25,6 +25,7 @@ static var number := 1
 static var time := 0.0
 static var rate := 2  ## of RATES
 static var _read := false
+static var _new := false  ## no clock was kept: it starts by day where the player is
 static var balls := {}  ## PlanetBodies' code -> [six Images of colour, six of shape, highest over radius]: kept while the game runs
 
 var scene: PlanetScene
@@ -45,6 +46,8 @@ var _ball_at := -1
 var _ball_order: Array = []
 var _ball_done: Array = []
 var _next := {}  ## the body being made ready: index, task, planet, renderers, since
+var belt: RockBelt
+var _belt_label: Label
 var _clouds_left := 0.0
 var _labels: Array[Label] = []
 var _layer: CanvasLayer
@@ -59,6 +62,8 @@ static func read(players_own: bool) -> void:
 		number = maxi(1, int(c.get_value("universe", "number", 1)))
 		time = maxf(0.0, float(c.get_value("universe", "time", 0.0)))
 		rate = clampi(int(c.get_value("universe", "rate", 2)), 0, RATES.size() - 1)
+	else:
+		_new = true
 
 
 static func write() -> void:
@@ -103,6 +108,12 @@ func begin() -> void:
 		l.visible = false
 		_layer.add_child(l)
 		_labels.append(l)
+	_belt_label = _labels[0].duplicate()
+	_layer.add_child(_belt_label)
+	belt = RockBelt.new()
+	belt.name = "Belt"
+	belt.space = self
+	add_child(belt)
 
 
 func _exit_tree() -> void:
@@ -110,8 +121,27 @@ func _exit_tree() -> void:
 		WorkerThreadPool.wait_for_task_completion(_ball_task)
 		_ball_task = -1
 	_forget_next()
+	if belt != null:
+		belt.let_go()
 	if PlanetSaver.players_own():
 		write()
+
+
+## The first time: the clock put to the forenoon at the place the player is over.
+func first_morning(p: Vector3) -> void:
+	if not on or not _new:
+		return
+	_new = false
+	var up := p.normalized()
+	var day: float = system.bodies[here].day
+	var best := -2.0
+	var t := 0.0
+	while t < day:
+		var high := up.dot(seen_at(-1, t).normalized())
+		if high > best and high < 0.75 and up.dot(seen_at(-1, t + 5.0).normalized()) > high:
+			best = high
+			time = t
+		t += day / 200.0
 
 
 static func seed_of(b: Dictionary) -> int:
@@ -262,6 +292,9 @@ func frame(delta: float) -> void:
 		for id: StringName in [&"clouds", &"ground_fog"]:
 			scene._on_setting(id, Settings.get_value(id))
 	_light()
+	belt.frame(delta)
+	if belt.rocks != null:
+		cam.clear = minf(cam.clear, maxf(belt.rocks.clear_of(cam.global_position), 0.0) + 2.0)
 
 
 func _light() -> void:
@@ -327,6 +360,7 @@ func _light() -> void:
 func _name_them() -> void:
 	var cam := scene.camera
 	var show := cam.space and not TestWindow.hands_off and not scene.options.visible
+	_name_belt(show)
 	for i in _labels.size():
 		var l := _labels[i]
 		l.visible = false
@@ -342,6 +376,20 @@ func _name_them() -> void:
 		l.visible = true
 		l.text = "%s, %.1f km" % [system.bodies[i].name, far / 1000.0]
 		l.position = at + Vector2(10.0 + float(system.bodies[i].radius) / far * 500.0, -9.0)
+
+
+## The nearest place of the belt of rocks, told from space until the player is in it.
+func _name_belt(show: bool) -> void:
+	_belt_label.visible = false
+	if not show or belt.out == 0.0:
+		return
+	var m := belt.nearest(scene.camera.global_position)
+	var far := m.distance_to(scene.camera.global_position)
+	if far < RockBelt.WIDE_M * 2.0 or far > 15000.0 or scene.camera.is_position_behind(m) or _hidden_by_here(m):
+		return
+	_belt_label.visible = true
+	_belt_label.text = "Rock belt, %.1f km" % (far / 1000.0)
+	_belt_label.position = scene.camera.unproject_position(m) + Vector2(8.0, -9.0)
 
 
 func _hidden_by_here(m: Vector3) -> bool:

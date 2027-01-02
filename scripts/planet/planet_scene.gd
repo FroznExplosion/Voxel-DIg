@@ -204,6 +204,7 @@ func _ready() -> void:
 		if edits.has_material(GLASS):
 			_see_glass()
 		saver.give_view()
+	space.first_morning(camera.global_position)
 	_build_rings(camera.global_position, saver.saved_area())
 	saver.give_world()
 	# The hidden renderer's GPU pools (~300 MB) are created now, while loading, not on the first
@@ -242,6 +243,8 @@ func _ready() -> void:
 
 	add_child(options)
 	add_child(space)
+	if space.belt != null:
+		space.belt.begin()
 	var watch := RayWatch.new()
 	watch.scene = self
 	add_child(watch)
@@ -301,6 +304,7 @@ func let_go(its: Array, p: VoxelPlanet) -> void:
 func _take_planet(p: VoxelPlanet, its: Array[VoxelRenderer]) -> void:
 	planet = p
 	planet.make_current()
+	link.place = PlanetBodies.code()
 	renderers = its
 	renderer = renderers[0]
 	renderer.set_hidden(false)
@@ -339,6 +343,9 @@ func set_sun(dir: Vector3, seen: float) -> void:
 func arrive(b: Dictionary, p: VoxelPlanet, its: Array[VoxelRenderer], at: Vector3, look: Basis) -> void:
 	items.close()
 	var carried := items.carried()
+	if space.belt != null:
+		space.belt.save()
+		space.belt.let_go()
 	saver.leaving = true  # (its save has the player over it, not out here)
 	saver.save_now()
 	_drop_pending()
@@ -379,6 +386,7 @@ func arrive(b: Dictionary, p: VoxelPlanet, its: Array[VoxelRenderer], at: Vector
 	mined = saver.state.get("mined", {})
 	items.restore(saver.state.get("items", items.nothing()))
 	items.carry(carried)
+	space.belt.begin()
 	_warm = _new_rings(area)
 	renderers[1].set_rings(_warm)
 
@@ -893,6 +901,19 @@ func go_to_seam(i: int) -> void:
 	if walker.active:
 		walker.place(d * (ground + 0.02))
 	print("[planet] seam %d/%d: %s" % [seam_index + 1, seams.size(), s[2]])
+
+
+## Into the belt of rocks round this planet. Returns why not.
+func see_rocks() -> String:
+	if space.belt == null or space.belt.out == 0.0:
+		return "There are none round this one."
+	if walker.active:
+		set_walking(false)
+	var at := space.belt.nearest(camera.global_position)
+	var n: Vector3 = space.turn().inverse() * space.system.bodies[space.here].axis
+	camera.look_from(at, at + n.cross(at).normalized() * 50.0)
+	camera.space = true
+	return ""
 
 
 ## The clock put forward to just before the next eclipse, and the player where its shadow falls, looking at the sun. Returns why not.

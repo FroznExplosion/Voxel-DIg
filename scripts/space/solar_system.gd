@@ -28,14 +28,14 @@ func _by_hand() -> void:
 	var cinder := _add("Cinder", &"ash", 400, -1, 24000.0, 200.0, 360.0, 0.0, 14.0, 4.0)
 	var dune := _add("Dune", &"desert", 800, -1, 40000.0, 150.0, 420.0, 0.5, 24.0, 12.0)
 	var home := _add("Home", &"home", 2000, -1, 58000.0, 95.0, 480.0, 0.0, 20.0, 9.0)
-	_add("Pale", &"moon", 400, home, 6600.0, 20.0, 24.0, 1.0, 30.0, 3.0)
+	_add("Pale", &"moon", 400, home, 9000.0, 20.0, 30.0, 1.0, 30.0, 3.0)
 	_add("Long Rock", &"asteroid", 150, -1, 69000.0, 79.0, 510.0, 1.0, 9.0, 30.0)
 	_add("Far Rock", &"asteroid", 40, -1, 70500.0, 76.5, 516.0, -1.0, 6.0, 50.0)
 	var green := _add("Meadow", &"green", 800, -1, 82000.0, 60.0, 540.0, 0.4, 18.0, 16.0)
 	_add("Little Moon", &"moon", 200, green, 3700.0, 140.0, 16.0, 0.6, 22.0, 2.0)
 	_add("Pebble", &"asteroid", 75, green, 5600.0, 300.0, 25.0, -3.0, 7.0, 40.0)
 	var ice := _add("Frost", &"ice", 800, -1, 104000.0, 38.0, 620.0, 0.3, 26.0, 22.0)
-	_add("Shard", &"asteroid", 18, ice, 2600.0, 80.0, 12.0, 4.0, 5.0, 60.0)
+	_add("Shard", &"asteroid", 18, ice, 2300.0, 80.0, 12.0, 4.0, 5.0, 60.0)
 	_add("Shade", &"moon", 400, ice, 4600.0, 250.0, 21.0, 0.8, 28.0, 5.0)
 	assert(cinder + dune < home)
 
@@ -67,18 +67,21 @@ func _by_number() -> void:
 			own = PlanetBodies.whole(own)
 		var me := _add(PlanetBodies.name_of(own) if own else String(PlanetBodies.KINDS[PlanetBodies.index_of(kind)].name), kind, r, -1, at, turn, 320.0 + 70.0 * k, rng.randf_range(-0.8, 0.8), rng.randf_range(12.0, 30.0), rng.randf_range(0.0, 28.0))
 		bodies[me].recipe = own
-		var out := r * 2.5 + 900.0
+		var out := r * 3.0 + 900.0  # (outside its belt of rocks: RockBelt)
+		var before := 0.0
 		for m in rng.randi_range(0, 2):
 			if bodies.size() >= MOST - 2:
 				break
-			out += rng.randf_range(900.0, 2200.0)
 			var big := r >= 800 and rng.randf() < 0.7
-			_add("%s %s" % [bodies[me].name, "I" if m == 0 else "II"], &"moon" if big else &"asteroid", (200 if r < 2000 else 400) if big else [18, 40, 75][rng.randi_range(0, 2)], me, out, rng.randf() * 360.0,
+			var mine: int = (200 if r < 2000 else 400) if big else [18, 40, 75][rng.randi_range(0, 2)]
+			out += rng.randf_range(700.0, 1700.0) + 1.7 * (before + mine)
+			before = mine
+			_add("%s %s" % [bodies[me].name, "I" if m == 0 else "II"], &"moon" if big else &"asteroid", mine, me, out, rng.randf() * 360.0,
 					rng.randf_range(12.0, 28.0), rng.randf_range(-2.0, 2.0), rng.randf_range(6.0, 30.0), rng.randf_range(0.0, 40.0))
 		turn += rng.randf_range(-42.0, -24.0)
 		at += rng.randf_range(17000.0, 24000.0)
 	while bodies.size() < MOST - 1 and rng.randf() < 0.7:
-		_add("Rock %d" % bodies.size(), &"asteroid", [40, 75, 150][rng.randi_range(0, 2)], -1, at - 11000.0 + rng.randf_range(-2500.0, 2500.0), turn + rng.randf_range(0.0, 90.0), 700.0, rng.randf_range(-2.0, 2.0), 8.0, 40.0)
+		_add("Rock %d" % bodies.size(), &"asteroid", [40, 75, 150][rng.randi_range(0, 2)], -1, at + 2000.0 + rng.randf_range(0.0, 9000.0), turn + rng.randf_range(0.0, 90.0), 700.0, rng.randf_range(-2.0, 2.0), 8.0, 40.0)
 
 
 func _add(nm: String, kind: StringName, radius: int, parent: int, orbit: float, phase_deg: float, period_min: float, lean_deg: float, day_min: float, tilt_deg: float) -> int:

@@ -355,6 +355,7 @@ void VoxelRenderer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_rings", "rings"), &VoxelRenderer::set_rings);
 	ClassDB::bind_method(D_METHOD("set_hidden", "hidden"), &VoxelRenderer::set_hidden);
 	ClassDB::bind_method(D_METHOD("prepare"), &VoxelRenderer::prepare);
+	ClassDB::bind_method(D_METHOD("set_rocks", "rocks"), &VoxelRenderer::set_rocks);
 	ClassDB::bind_method(D_METHOD("set_space", "bodies", "colour", "shape"), &VoxelRenderer::set_space);
 	ClassDB::bind_method(D_METHOD("is_prepared"), &VoxelRenderer::is_prepared);
 	ClassDB::bind_method(D_METHOD("get_hidden"), &VoxelRenderer::get_hidden);
@@ -2759,10 +2760,23 @@ void VoxelRenderer::pool_free(PoolRange r) {
 // the world that wait to be drawable (their grids are told, BodyGrid::gpu), then those of the physics ahead
 // (set_physics_ahead: its bodies come here at an area switch). A grid's range is freed when nothing holds it
 // any more. Every frame, hidden or not.
+void VoxelRenderer::set_rocks(const Ref<VoxelRocks> &rocks) {
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	if (rocks_.is_valid() && rocks_ != rocks) {
+		rocks_->set_drawn(false);
+	}
+	rocks_ = rocks;
+	if (rocks_.is_valid()) {
+		rocks_->set_drawn(true);
+	}
+}
+
 void VoxelRenderer::send_grids() {
 	Ref<VoxelPhysics> phys, ahead;
+	Ref<VoxelRocks> rocks;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
+		rocks = rocks_;
 		phys = physics_;
 		ahead = physics_ahead_;
 	}
@@ -2775,11 +2789,23 @@ void VoxelRenderer::send_grids() {
 		}
 	}
 	obj_views_.clear();
-	if ((phys.is_null() && ahead.is_null()) || !objects_pipeline_.is_valid()) {
+	rocks_seen_.views.clear();
+	if ((phys.is_null() && ahead.is_null() && rocks.is_null()) || !objects_pipeline_.is_valid()) {
 		return;
 	}
 	uint64_t left = object_bytes_per_frame_.load() / 4;
 	std::vector<std::shared_ptr<const vox::BodyGrid>> offered;
+	if (rocks.is_valid()) {
+		rocks->seen(rocks_seen_);
+		for (const auto &g : rocks_seen_.offered) {  // (a dug rock's parts first: it waits for them)
+			const bool room = send_grid(g, left);
+			const GridOnGpu *on = room ? &obj_grids_.at(g->id) : nullptr;
+			g->gpu.store(!room ? vox::BodyGrid::NO_ROOM : (on->sent == on->range.len ? vox::BodyGrid::DRAWABLE : vox::BodyGrid::UNSENT));
+		}
+		for (const vox::ObjectView &o : rocks_seen_.views) {
+			send_grid(o.grid, left);
+		}
+	}
 	if (phys.is_valid()) {
 		// What is offered first: a piece that becomes a body between the two is then in both, not in neither.
 		phys->offered_snapshot(offered);
@@ -2848,11 +2874,12 @@ bool VoxelRenderer::send_grid(const std::shared_ptr<const vox::BodyGrid> &g, uin
 uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray &rings_push, Vector2i size, const float *chart) {
 	for (auto it = obj_unseen_.begin(); it != obj_unseen_.end();) {
 		const uint32_t id = *it;
-		const bool alive = std::any_of(obj_views_.begin(), obj_views_.end(), [id](const vox::ObjectView &o) { return o.id == id; });
+		const auto is = [id](const vox::ObjectView &o) { return o.id == id; };
+		const bool alive = std::any_of(obj_views_.begin(), obj_views_.end(), is) || std::any_of(rocks_seen_.views.begin(), rocks_seen_.views.end(), is);
 		it = alive ? std::next(it) : obj_unseen_.erase(it);
 	}
 	objects_unseen_ = uint32_t(obj_unseen_.size());
-	if (!objects_pipeline_.is_valid() || obj_views_.empty()) {
+	if (!objects_pipeline_.is_valid() || (obj_views_.empty() && rocks_seen_.views.empty())) {
 		objects_drawn_ = 0;
 		return 0;
 	}
@@ -2862,9 +2889,14 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 	const double c[3] = { chart ? 0.0 : cam_w[0], chart ? 0.0 : cam_w[1], chart ? 0.0 : cam_w[2] };
 	const vox::PlanetFace face = chart ? vox::planet_chart(chart) : vox::PlanetFace{};
 	std::vector<ObjectRow> rows;
-	rows.reserve(obj_views_.size());
+	rows.reserve(obj_views_.size() + rocks_seen_.views.size());
 	uint32_t skipped = 0;
-	for (const vox::ObjectView &o : obj_views_) {
+	const Basis turns[2] = { rocks_seen_.turn, rocks_seen_.was };
+	const Quaternion turn_q[2] = { turns[0].get_rotation_quaternion(), turns[1].get_rotation_quaternion() };
+	const size_t pieces = obj_views_.size();
+	for (size_t n = 0; n < pieces + rocks_seen_.views.size(); ++n) {
+		const bool rock = n >= pieces;
+		const vox::ObjectView &o = rock ? rocks_seen_.views[n - pieces] : obj_views_[n];
 		if (rows.size() >= OBJECTS_MAX || !o.grid) {
 			skipped++;
 			continue;
@@ -2883,11 +2915,38 @@ uint32_t VoxelRenderer::run_objects(RenderSceneDataRD *sd, const PackedByteArray
 		}
 		const uint32_t off = it->second.range.off;
 		ObjectRow r{};
+		if (rock) {  // (straight, wherever it is)
+			const vox::BodyPose *poses[2] = { &o.pose, &o.prev };
+			Vector3 at;
+			for (int w = 0; w < 2; ++w) {
+				const Vector3 p = turns[w].xform(Vector3(float(poses[w]->pos[0]), float(poses[w]->pos[1]), float(poses[w]->pos[2])));
+				const Quaternion q = (turn_q[w] * Quaternion(poses[w]->rot[0], poses[w]->rot[1], poses[w]->rot[2], poses[w]->rot[3])).normalized();
+				const double rel[3] = { p.x - cam_w[0], p.y - cam_w[1], p.z - cam_w[2] };
+				const float qf[4] = { float(q.x), float(q.y), float(q.z), float(q.w) };
+				quat_rows(qf, rel, w == 0 ? r.rot : r.prev_rot);
+				at = w == 0 ? p : at;
+			}
+			for (int i = 0; i < 3; ++i) {
+				for (int k = 0; k < 3; ++k) {
+					r.inv[i * 4 + k] = r.rot[k * 4 + i];
+				}
+			}
+			// By day wherever the planet is not before the sun.
+			const Vector3 s = sun_dir_;
+			const bool night = at.dot(s) < 0.0 && (at - s * at.dot(s)).length() < planet_state_.radius_m;
+			for (int k = 0; k < 3; ++k) {
+				r.up[k] = float(night ? -s[k] : s[k]);
+			}
+			r.up[3] = 1.f;
+		}
 		const double now[3] = { o.pose.pos[0] - c[0], o.pose.pos[1] - c[1], o.pose.pos[2] - c[2] };
 		const double prev[3] = { o.prev.pos[0] - c[0], o.prev.pos[1] - c[1], o.prev.pos[2] - c[2] };
-		quat_rows(o.pose.rot, now, r.rot);
-		quat_rows(o.prev.rot, prev, r.prev_rot);
-		if (chart) {
+		if (!rock) {
+			quat_rows(o.pose.rot, now, r.rot);
+			quat_rows(o.prev.rot, prev, r.prev_rot);
+		}
+		if (rock) {
+		} else if (chart) {
 			planet_rows(face, g, cam_w, r.rot, r.inv, r.up);
 			planet_rows(face, g, cam_w, r.prev_rot, nullptr, nullptr);
 		} else {

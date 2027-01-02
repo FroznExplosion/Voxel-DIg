@@ -245,6 +245,15 @@ public:
 	void record_impacts(bool on);
 	void take_impacts(std::vector<Impact> &out) { out.swap(impacts_); impacts_.clear(); }
 	void set_max_bodies(int n) { max_bodies_ = n; }
+	// No ground and no weight (VoxelRocks): a body starts as soon as its shape is there, goes on turning for ever, and may be anywhere.
+	void set_space(bool on) { space_ = on; }
+	uint32_t add_free(Carried &&c) {  // its id
+		add(std::move(c));
+		publish();
+		return entries_.back().id;
+	}
+	bool take_any(uint32_t id, Carried &out);  // one of them out of this set, started or not
+	void copy_named(std::vector<std::pair<uint32_t, Carried>> &out) const;
 	int room() const { return entries_.empty() ? INT32_MAX : max_bodies_ - int(entries_.size()); }  // more under the cap
 
 private:
@@ -307,6 +316,7 @@ private:
 	uint64_t steps_ = 0;
 	bool breaking_ = true;
 	bool drawn_ = false;
+	bool space_ = false;
 	struct Before {  // a body before the step
 		const void *body;  // JPH::Body
 		uint32_t id;

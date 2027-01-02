@@ -250,6 +250,16 @@ func _system_page() -> Control:
 		else:
 			eclipse.text = what)
 	row.add_child(eclipse)
+	var rocks := Button.new()
+	rocks.name = "See_rocks"
+	rocks.text = "Go to its floating rocks"
+	rocks.pressed.connect(func() -> void:
+		var what: String = scene.see_rocks()
+		if what == "":
+			close()
+		else:
+			rocks.text = what)
+	row.add_child(rocks)
 	list.add_child(row)
 	var other := HBoxContainer.new()
 	other.add_theme_constant_override("separation", 8)

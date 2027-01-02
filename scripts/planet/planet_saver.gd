@@ -260,6 +260,8 @@ func _land_task() -> void:
 	_last_ms = Time.get_ticks_msec()
 	if _written:
 		_write_player()
+		if scene.space != null and scene.space.belt != null:
+			scene.space.belt.save()
 		if scene.space != null and players_own():
 			Space.write()
 		saves += 1

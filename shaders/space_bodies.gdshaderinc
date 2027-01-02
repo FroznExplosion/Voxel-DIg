@@ -90,9 +90,9 @@ vec4 space_look(vec3 o, vec3 d, vec3 sunlight, out float met) {
 				float day = smoothstep(-0.08, 0.06, dot(up, s));
 				float seen = day > 0.0 ? space_sun_seen(at, i) : 0.0;
 				vec3 c = albedo * sunlight * (air > 0.0 ? 1.0 : 1.5) *  // (as PlanetScene.set_sun)
-						 (max(dot(normal, s), 0.0) * seen * day + 0.10 * air * day * seen + 0.004);
+						 (vec3(max(dot(normal, s), 0.0) * seen * day) + vec3(0.30, 0.34, 0.42) * (air > 0.0 ? 1.0 : 0.25) * (0.15 + 0.85 * day * seen));  // (its night as light as it is there)
 				// Its air before its ground: more of it towards the edge.
-				float haze = air * (0.22 + 0.70 * pow(1.0 - max(-dot(d, up), 0.0), 3.0));
+				float haze = air * (0.26 + 0.70 * pow(1.0 - max(-dot(d, up), 0.0), 3.0));
 				c = mix(c, space_air[i].rgb * sunlight * (0.5 * day * seen), haze);
 				nearest = hit;
 				met = hit;
@@ -105,8 +105,8 @@ vec4 space_look(vec3 o, vec3 d, vec3 sunlight, out float met) {
 			float over = max(sqrt(d2) - r, 0.0) / (r * space_more[i].z);
 			vec3 at = space_at[i].xyz - perp;
 			vec3 s = normalize(space_sun.xyz - at);
-			float day = smoothstep(-0.7, 0.35, dot(normalize(-perp), s));
-			halo += space_air[i].rgb * sunlight * (0.75 * air * day * exp(-over * 1.1));
+			float day = smoothstep(-0.25, 0.06, dot(normalize(-perp), s));
+			halo += space_air[i].rgb * sunlight * (0.85 * air * day * exp(-over * 0.8) * (1.0 - smoothstep(3.2, 4.4, over)));
 		}
 	}
 	return vec4(light + halo * through, through);
