@@ -74,6 +74,7 @@ bool VoxelPlanetSave::capture(int seed, const Ref<VoxelPlanetEdits> &edits, cons
 }
 
 bool VoxelPlanetSave::write(const String &path) {
+	const vox::PlanetUse use(planet_);
 	const auto t0 = Clock::now();
 	PackedByteArray raw;
 	{

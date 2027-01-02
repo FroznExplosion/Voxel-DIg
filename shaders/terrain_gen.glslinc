@@ -161,7 +161,7 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 // ---- Caves (as TerrainGen::brick_caves / cave_possible / fill_brick; Docs/CavePlan.md) ----
 
 #ifndef TG_CAVE_MAX_LEVEL  // VoxelRenderer compiles a 0 variant when the rings past ring 0 have no caves (VoxelRings.ring1_caves)
-#define TG_CAVE_MAX_LEVEL 2
+#define TG_CAVE_MAX_LEVEL 5
 #endif
 #define TG_CAVE_STOREY 400
 #ifndef TG_CAVE_DEEP  // (a small planet's: PlanetBody)
@@ -274,10 +274,13 @@ int tg_cave_opening(uint seed, int level, ivec3 p, int storey, int h, out int bi
 	big = (TG_CAVERN_HIGH * tg_cave_oval(c)) >> 8;
 	const int open = og > 0 && big > 0 ? og + big : max(og, big);
 	big = max(big, 0);
+	if (level > 2) {  // far rings: what is seen of it from outside, its mouths
+		return open - 3 * max(0, h - storey * TG_CAVE_STOREY - min(TG_CAVE_FADE, 300));
+	}
 	return open - 3 * max(0, h - storey * TG_CAVE_STOREY - TG_CAVE_FADE);
 }
 
-uint tg_cave_finish(uint seed, ivec3 p, int storey, int open, int big) {
+uint tg_cave_finish(uint seed, ivec3 p, int storey, int open, int big, int h) {  // h: the ground there
 	int n[5];
 	for (int k = 0; k < 5; ++k) {
 		n[k] = tg_cave_noise(seed, p, storey, k + 5, TG_CAVE_NOISE_LOG2[k + 5]);
@@ -288,7 +291,9 @@ uint tg_cave_finish(uint seed, ivec3 p, int storey, int open, int big) {
 	}
 	if (open > 150 && n[3] > 46000) {
 		const int q = (n[3] - 46000) >> 6;
-		const int hang = (open * ((q * q) >> 8)) >> 8, stand = (hang * 102) >> 8;
+		const int whole = (open * ((q * q) >> 8)) >> 8, stand = (whole * 102) >> 8;
+		// Only from rock that is there: under 3 m of it less and less.
+		const int hang = (whole * clamp((h - storey * TG_CAVE_STOREY - f - open) * 4, 0, 256)) >> 8;
 		f += stand;
 		open -= hang + stand;
 	}
@@ -510,7 +515,7 @@ int tg_column_height(uint seed, int level, int cx, int cz) {
 #ifdef TG_PLANET
 	const float off = level == 0 ? 0.5 : 0.0;
 	const float a = float(cx * s + hs) + off, b = float(cz * s + hs) + off;
-	if (abs(a) > 1.3 * PL_FACE_HALF || abs(b) > 1.3 * PL_FACE_HALF) {
+	if (abs(a) > PL_T_MAX * PL_FACE_HALF || abs(b) > PL_T_MAX * PL_FACE_HALF) {
 		return -1000000;  // planet.h PLANET_AIR_HEIGHT: past the grid's reach
 	}
 	const vec3 d = pl_dir_chart(tg_chart_n, tg_chart_u, tg_chart_v, a / PL_FACE_HALF, b / PL_FACE_HALF);

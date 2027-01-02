@@ -38,7 +38,7 @@ void make_caves(uint seed, int level, int bx, int bz, int hmin, int hmax) {
 	}
 	barrier();
 	if (j < tries && cm_most[j] > TG_CAVE_OPEN_MIN * 3 / 4) {
-		cm_at[t] = tg_cave_finish(seed, p, storey, cm_open[t], cm_big[t]);
+		cm_at[t] = tg_cave_finish(seed, p, storey, cm_open[t], cm_big[t], CAVE_HEIGHT(x, z));
 	}
 	barrier();
 	if (t == 0u) {

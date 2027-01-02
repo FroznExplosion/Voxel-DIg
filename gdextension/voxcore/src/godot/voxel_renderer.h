@@ -166,6 +166,9 @@ public:
 	// planet builds the next face's rings this way while the current ones are still drawn). A renderer
 	// with neither rings nor a world frees its pools.
 	void set_hidden(bool v) { hidden_ = v; }
+	// Its shaders made ahead on a thread of their own (after set_planet, before the compositor has it): it draws once they are.
+	void prepare();
+	bool is_prepared() const;
 	bool get_hidden() const { return hidden_; }
 	void set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground);
 
@@ -218,7 +221,11 @@ private:
 		std::thread thread;
 		std::atomic<bool> made{ false };
 	};
-	Late glass_late_, rays_late_;
+	Late init_late_, glass_late_, rays_late_;
+	bool preparing_ = false;
+	std::atomic<double> init_ms_{ 0.0 };
+	bool init();
+	vox::PlanetState planet_state_;  // set_planet's
 	bool make_late(Late &l, std::function<void()> make);
 	bool prev_air_ok_ = false;
 	std::atomic<double> glass_ms_{ 0.0 };
@@ -326,6 +333,8 @@ private:
 	// and img_prev_sky_, and smoothed into img_sky_soft_.
 	RID sky_shader_, sky_pipeline_, planet_sky_shader_, planet_sky_pipeline_;
 	RID air_shader_, air_pipeline_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_, air_params_buf_;
+	RID vol_beams_, vol_prev_beams_, vol_beams_sum_;  // the sun in the air of dark places (voxel_air.glsl BEAMS)
+	bool prev_beams_ok_ = false;
 	RID planet_bounce_shader_, planet_bounce_pipeline_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_;
 	RID img_sky_, img_prev_sky_, img_sky_soft_;
 	int32_t changed_lo_[3] = {}, changed_hi_[3] = {};  // what was dug or built last, level-0 voxels
@@ -373,7 +382,7 @@ private:
 	bool gen_bricks_ = false;
 	// The same two passes compiled with TG_CAVE_MAX_LEVEL 0 (no ring-1 caves), made when first needed.
 	RID gen_sectors0_shader_, gen_sectors0_pipeline_, gen_bricks0_shader_, gen_bricks0_pipeline_;
-	int gen_cave_level_ = 2;  // the rings' TerrainGen::cave_max_level, read in sync_world
+	int gen_cave_level_ = 5;  // the rings' TerrainGen::cave_max_level, read in sync_world
 	bool gen_is_planet_ = false;   // the rings are the planet's (Docs/PlanetPlan.md section 5), read in sync_world
 	float gen_chart_[4] = { 0, 0, 0, 1 };  // their chart (section 12)
 	struct GenVariant {

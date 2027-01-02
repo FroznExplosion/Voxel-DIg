@@ -184,18 +184,20 @@ inline int32_t cave_opening(int level, int32_t gate, int32_t line, int32_t line2
 	big = (planet_body().cavern_high * cave_oval(c)) >> 8;
 	const int32_t open = og > 0 && big > 0 ? og + big : std::max(og, big);
 	big = std::max(big, 0);
-	return open - 3 * std::max(0, deep - planet_body().cave_fade);
+	return open - 3 * std::max(0, deep - (level > 2 ? std::min(planet_body().cave_fade, 300) : planet_body().cave_fade));  // (far rings: its mouths)
 }
 
 // The rest of a point of a storey.
-inline uint32_t cave_finish(int32_t open, int32_t big, int32_t floor, int32_t floor2, int32_t rough, int32_t spike, int32_t roof) {
+inline uint32_t cave_finish(int32_t open, int32_t big, int32_t floor, int32_t floor2, int32_t rough, int32_t spike, int32_t roof, int32_t h) {  // h: the ground over the storey's height
 	int32_t f = (((floor - 32768) * 140) >> 15) + (((floor2 - 32768) * 24) >> 15) - std::max(open, 0) * 45 / 100;  // as far down from the middle as up
 	if (open > 0) {
 		open += ((rough - 32768) * (std::min(open, 96) >> 2)) >> 15;
 	}
 	if (open > 150 && spike > 46000) {  // stone hanging from the roof, and standing under it; some meet
 		const int32_t q = (spike - 46000) >> 6;  // 0..305
-		const int32_t hang = (open * ((q * q) >> 8)) >> 8, stand = (hang * 102) >> 8;
+		const int32_t whole = (open * ((q * q) >> 8)) >> 8, stand = (whole * 102) >> 8;
+		// Only from rock that is there: under 3 m of it less and less. (At a cave's mouth they hung from nothing.)
+		const int32_t hang = (whole * std::clamp((h - f - open) * 4, 0, 256)) >> 8;
 		f += stand;
 		open -= hang + stand;
 	}
@@ -353,7 +355,7 @@ void TerrainGen::brick_caves(BrickColumn &col) const {
 		l.hi = INT32_MIN;
 		most = -1000;
 		for (int i = 0; i < N; ++i) {
-			l.at[i] = cave_finish(open[i], big[i], v[CN_FLOOR][i], v[CN_FLOOR2][i], v[CN_ROUGH][i], v[CN_SPIKE][i], v[CN_ROOF][i]);
+			l.at[i] = cave_finish(open[i], big[i], v[CN_FLOOR][i], v[CN_FLOOR2][i], v[CN_ROUGH][i], v[CN_SPIKE][i], v[CN_ROOF][i], col.h[(i / CAVE_LAT * 4 + 1) * 18 + (i % CAVE_LAT) * 4 + 1] - l.base);
 			const int32_t f = l.base + cave_floor(l.at[i]), o = cave_open(l.at[i]);
 			most = std::max(most, o);
 			l.lo = std::min(l.lo, f - 2);
@@ -746,24 +748,25 @@ Value TerrainGen::planet_value_for(int level, int32_t x, int32_t z, int32_t h, i
 	planet_dir(chart_, double(x) + 0.5 * double(s), double(z) + 0.5 * double(s), d);
 	int32_t p[3];
 	planet_noise_point(d, p);
+	return top ? planet_top(p, h, slope * 4 > s * 5) : planet_body().theme != THEME_HOME ? theme_under(seed_, p) : make_value(DIRT[value_noise3(seed_, p[0], p[1], p[2], 2 + PLANET_NOISE_SHIFT, 114) > 32768 ? 1 : 0], GMAT_DIRT);
+}
+
+Value TerrainGen::planet_top(const int32_t p[3], int32_t h, bool steep) const {
 	if (planet_body().theme != THEME_HOME) {
-		return top ? theme_top(seed_, p, h, slope * 4 > s * 5) : theme_under(seed_, p);
+		return theme_top(seed_, p, h, steep);
 	}
 	auto blob = [&](int cell_log2, uint32_t salt) { return value_noise3(seed_, p[0], p[1], p[2], cell_log2 + PLANET_NOISE_SHIFT, salt) > 32768 ? 1u : 0u; };
-	if (top) {
-		if (slope * 4 > s * 5) {
-			return make_value(CLIFF, GMAT_ROCK);  // steep: bare rock
-		}
-		if (h < SEA_LEVEL + SEA_BEACH) {
-			return make_value(SAND[blob(3, 112)], GMAT_SAND);
-		}
-		if (h > SNOW_LINE + int32_t(value_noise3(seed_, p[0], p[1], p[2], 6 + PLANET_NOISE_SHIFT, 7) >> 8) * 4) {
-			return make_value(SNOW[blob(3, 113)], GMAT_SNOW);
-		}
-		const int dry = value_noise3(seed_, p[0], p[1], p[2], 11 + PLANET_NOISE_SHIFT, 9) > 40000 ? 1 : 0;
-		return make_value(GRASS[dry][blob(3, 110) | (blob(3, 111) << 1)], GMAT_GRASS);
+	if (steep) {
+		return make_value(CLIFF, GMAT_ROCK);  // bare rock
 	}
-	return make_value(DIRT[blob(2, 114)], GMAT_DIRT);
+	if (h < SEA_LEVEL + SEA_BEACH) {
+		return make_value(SAND[blob(3, 112)], GMAT_SAND);
+	}
+	if (h > SNOW_LINE + int32_t(value_noise3(seed_, p[0], p[1], p[2], 6 + PLANET_NOISE_SHIFT, 7) >> 8) * 4) {
+		return make_value(SNOW[blob(3, 113)], GMAT_SNOW);
+	}
+	const int dry = value_noise3(seed_, p[0], p[1], p[2], 11 + PLANET_NOISE_SHIFT, 9) > 40000 ? 1 : 0;
+	return make_value(GRASS[dry][blob(3, 110) | (blob(3, 111) << 1)], GMAT_GRASS);
 }
 
 NodeKind TerrainGen::classify_brick(const BrickColumn &col, int32_t by, Value &uniform) const {

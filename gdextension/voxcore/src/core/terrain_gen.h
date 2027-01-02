@@ -57,7 +57,7 @@ public:
 	// The coarsest level that carves caves: 0 = ring 0 only, 2 = rings 1 and 2 too (the default; ring 2 only
 	// near the surface: entrances). Set before generating; the GPU passes are compiled to match
 	// (TG_CAVE_MAX_LEVEL, VoxelRenderer).
-	void set_cave_max_level(int level) { cave_max_level_ = level < 0 ? 0 : (level > 2 ? 2 : level); }
+	void set_cave_max_level(int level) { cave_max_level_ = level < 0 ? 0 : (level > 5 ? 5 : level); }
 	int cave_max_level() const { return cave_max_level_; }
 	// The planet (Docs/PlanetPlan.md sections 5, 12): columns are those of a chart's grid (core/planet.h:
 	// a face's grid turned to any orientation, by its quaternion), their heights planet_height at the
@@ -91,6 +91,8 @@ public:
 	// point `p` (planet_noise_point: level-0 voxels on the sea's sphere) is. The flat terrain's octaves
 	// as 3D noise on the sphere, so the faces meet without a seam. Octaves finer than `level` dropped.
 	int32_t planet_height(const int32_t p[3], int level = 0) const;
+	// The ground's own colour and material there.
+	Value planet_top(const int32_t p[3], int32_t h, bool steep) const;
 	// Is level-0 column (x, z) generated sea (its surface under SEA_LEVEL)?
 	bool sea_column(int32_t x, int32_t z) const { return height(x, z, 0) < SEA_LEVEL; }
 
@@ -138,7 +140,7 @@ public:
 
 private:
 	uint32_t seed_;
-	int cave_max_level_ = 2;
+	int cave_max_level_ = 5;
 	bool planet_ = false;
 	float chart_q_[4] = { 0, 0, 0, 1 };
 	PlanetFace chart_ = {};

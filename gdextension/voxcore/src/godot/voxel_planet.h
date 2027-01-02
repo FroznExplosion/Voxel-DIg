@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/edit_ops.h"
+#include "core/planet_body.h"
 #include "core/terrain_gen.h"
 #include "godot/voxel_rings.h"
 
@@ -35,6 +36,14 @@ public:
 	// On all cores; returns the ms it took.
 	float create(int seed, int map_size);
 	int get_seed() const { return seed_; }
+	// Several planets may live at once (core/planet_body.h PlanetState). This thread goes over to this one, as it was when it was
+	// created: before anything is done with it, its rings, edits, water or pieces.
+	void make_current() const;
+	const vox::PlanetState &state() const { return planet_; }  // C++
+	// How it looks from far off: two cube maps (edge x edge a face, RGBA8; faces in Vulkan's order), 12 arrays: six of colour, then six
+	// of slope (x, y, z) and height (its radius over the sea's, 0.7 to 1.7).
+	Array bake_ball(int edge) const;
+	float highest() const { return float(planet_.r0_m + max_y_ * 0.05); }  // the radius of its highest ground
 	int get_map_size() const { return map_size_; }
 	float get_radius() const;          // the sea's radius, metres
 	float get_voxel_size() const;
@@ -86,6 +95,7 @@ public:
 
 private:
 	int seed_ = 0;
+	vox::PlanetState planet_ = vox::planet_state();
 	int map_size_ = 0;
 	vox::TerrainGen gen_{ 1 };
 	std::vector<uint32_t> map_;

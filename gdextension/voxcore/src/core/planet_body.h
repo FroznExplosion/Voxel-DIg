@@ -1,9 +1,11 @@
 // Engine-agnostic. NO Godot headers here.
 //
-// WHICH PLANET THIS IS (Docs/PlanetBodies.md): how big, and what its ground is like. One at a time in a process: the
-// numbers that depend on the size are plain variables in core/planet.h, set here before anything of a planet is made and
-// not changed while anything of one lives. The shaders get them as defines (planet_body_defines), and the ground's
-// colours with them, so only the shape of the ground is written twice: planet_body.cpp and shaders/planet_theme.glslinc.
+// WHICH PLANET THIS IS (Docs/PlanetBodies.md): how big, and what its ground is like. The numbers that depend on the size are
+// thread_local variables in core/planet.h: each thread works on one planet at a time. Set here (set_planet_body) before anything
+// of a planet is made, and kept (PlanetState) by whatever goes on working for it: the worker pools and the renderer put it back
+// on their own threads, the main thread changes over with PlanetUse or VoxelPlanet::make_current. The shaders get the numbers as
+// defines (planet_body_defines), and the ground's colours with them, so only the shape of the ground is written twice:
+// planet_body.cpp and shaders/planet_theme.glslinc.
 #pragma once
 
 #include <cstdint>
@@ -64,6 +66,29 @@ const PlanetBody &planet_body();
 // Before any planet, rings or renderer of it is made. theme 0 and 2000 m: the planet of before.
 void set_planet_body(int theme, double radius_m);
 void set_planet_body(const PlanetRecipe &recipe, double radius_m);
+
+// All of that of this thread's planet.
+struct PlanetState {
+	PlanetBody body;
+	double radius_m = 2000.0, r0_m = 1820.0, t_max = 1.3;
+	int32_t face_half = 32768, floor_y = -2400, noise_radius = 160000;
+};
+PlanetState planet_state();
+void set_planet_state(const PlanetState &s);
+
+// This thread works on another planet for a while.
+class PlanetUse {
+public:
+	explicit PlanetUse(const PlanetState &s) :
+			before_(planet_state()) { set_planet_state(s); }
+	~PlanetUse() { set_planet_state(before_); }
+	PlanetUse(const PlanetUse &) = delete;
+	PlanetUse &operator=(const PlanetUse &) = delete;
+
+private:
+	PlanetState before_;
+};
+
 // As text for the shaders ("" for the planet of before).
 std::string planet_body_defines();
 

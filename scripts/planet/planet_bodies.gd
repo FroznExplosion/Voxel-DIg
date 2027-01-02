@@ -199,9 +199,9 @@ static func gravity() -> float:
 	return g * 0.35 if KINDS[theme].id == &"moon" else g
 
 
-## LOD rings: out to some half of the radius (the ground falls away behind the horizon long before), six at most.
+## LOD rings: as far as the area's grid reaches, seen from well over the ground too; six at most.
 static func rings() -> int:
-	return clampi(ceili(log(radius * 0.45 / 25.6) / log(2.0)) + 1, 2, 6)
+	return clampi(ceili(log(radius * 2.2 / 25.6) / log(2.0)) + 1, 2, 6)
 
 
 ## The areas on a cube face's side: some 300 to 600 m each (150 on Home), none so wide that its cells are much askew.
