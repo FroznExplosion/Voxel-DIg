@@ -327,7 +327,12 @@ private:
 	uint64_t ground_changed_ = 0;  // the frame something was dug or built last
 	bool light_held_ = false;      // one is in the hand
 	uint64_t light_swung_ = 0;     // the frame that one moved last
-	MarchVariant light_map_, glass_light_map_;
+	MarchVariant light_map_, glass_light_map_, sun_map_, glass_sun_map_;
+	RID sun_map_buf_;  // shaders/sun_map.glslinc
+	bool sun_map_ok_ = false;
+	double sun_map_gpu_ms_ = 0.0;  // under stats_mutex_
+	Vector3 sun_map_at_;
+	void run_sun_map(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, uint32_t objects, const float *chart);
 	RID light_maps_buf_, img_lamp_fall_;
 	bool sky_seen_ = false;  // this frame: img_sky_soft_ holds the sky seen
 	bool lamp_lit_ = false;  // this frame: img_lamp_ holds its light

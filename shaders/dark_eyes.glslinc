@@ -1,0 +1,5 @@
+// Eyes get used to the dark: in a cave (`eye`: VoxelRenderer.eye_open) what little of the day comes to a face that sees `open` of the sky counts for more.
+// Not what lies in the light, and not the lamps' light. voxel_sky.glsl and voxel_ambient.glsl.
+float dark_eyes(float open, float eye) {
+	return 1.0 + 3.2 * (1.0 - clamp(eye, 0.0, 1.0)) * (1.0 - smoothstep(0.0, 0.2, open));
+}

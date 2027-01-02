@@ -3,6 +3,8 @@
 // Light of the sky is there wherever a little sky is seen: all of it from OPEN_ALL of the half dome on, none at none.
 #define OPEN_ALL 0.25
 
+#include "dark_eyes.glslinc"
+
 // By the most open spot around: water and air are not down in the notch between two voxels that the pixel's own face may
 // be in (by that face alone the open sea was full of black grain). In a cave there is none around either.
 float open_around(ivec2 px, float own) {

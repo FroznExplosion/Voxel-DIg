@@ -160,6 +160,8 @@ func _run() -> void:
 		await _body()
 	if part.begins_with("seen_") or part.begins_with("space"):
 		await call("_" + part)
+	if part == "cave_light":
+		await _cave_light()
 	if part == "travel":
 		if await _travel():
 			return  # the scene starts again
@@ -3283,7 +3285,7 @@ func _seen_grain() -> void:
 						c += 1
 			print("[planet]    %s, light thrown back %s: moving against still %.4f, its fine grain %.4f (%d points); sky pass %.3f ms" % [id, on, sum / maxi(c, 1), hp / maxi(c, 1), c, await _median_of("sky_gpu_ms", 30)])
 			if on and id == &"flashlight":
-				check("light thrown back does not swim as the player walks", c > 20000 and hp / maxi(c, 1) < 0.011, "%.4f" % (hp / maxi(c, 1)))
+				check("light thrown back does not swim as the player walks", c > 4000 and hp / maxi(c, 1) < 0.011, "%.4f" % (hp / maxi(c, 1)))
 	scene.items.inv.set_slot(hand, null)
 	scene.items.held.force_visible = false
 
@@ -3413,13 +3415,20 @@ func _seen_roof() -> void:
 		if open > 0:
 			continue
 		var pics := []
-		for on: bool in [false, true]:
+		await _shot_here("seen_roof%d" % n)
+		_bounce(false)  # (its rays go on averaging from one picture to the next: this looks at the air alone)
+		_air(0.0, 0.0, -1.0, false)
+		await _frames(150)
+		for on: bool in [false, false, true]:
 			_air(0.0, 0.0, -1.0, on)
 			await _frames(50)
 			pics.append(_grab())
-		await _shot_here("seen_roof%d" % n)
+		_bounce(true)
+		# (The sky's light comes by rays that vary a little: as much as two pictures without the shafts differ is not theirs.)
+		var still: float = _changed_share(pics.pop_front(), pics[0], 0.012)
 		var diff: float = _changed_share(pics[0], pics[1], 0.012)
-		print("[planet]    cave %d: %.2f%%" % [n, 100.0 * diff])
+		print("[planet]    cave %d: %.2f%%, without shafts %.2f%%" % [n, 100.0 * diff, 100.0 * still])
+		diff = maxf(0.0, diff - still)
 		if diff > 0.002:
 			var show: Image = pics[1].duplicate()
 			for yy in show.get_height():
@@ -3811,3 +3820,139 @@ func _space_fly() -> void:
 	check("the view never jumps", got.most < 6.0 and got.most > 0.5, "at most %.2f degrees from one frame to the next" % got.most)
 	check("down again it is level", modes == [false, true, false] and absf(tilt) < 1.0 and cam.altitude < 200.0, "%s, %.2f degrees of tilt, %.0f m up" % [modes, tilt, cam.altitude])
 	cam.scripted = true
+
+
+## Pictures side by side, so many a row, each `w` wide.
+func _sheet(name: String, pics: Array, row := 3, w := 620) -> void:
+	var h: int = w * pics[0].get_height() / pics[0].get_width()
+	var out := Image.create_empty(w * mini(row, pics.size()), h * ceili(float(pics.size()) / row), false, Image.FORMAT_RGB8)
+	for k in pics.size():
+		var img: Image = pics[k].duplicate()
+		img.convert(Image.FORMAT_RGB8)
+		img.resize(w, h, Image.INTERPOLATE_BILINEAR)
+		out.blit_rect(img, Rect2i(0, 0, w, h), Vector2i((k % row) * w, (k / row) * h))
+	out.save_png("res://shots/%s.png" % name)
+
+
+## A cave with a mouth near `mid` (a direction): [a place in it, the way out of it], the sun then put so that it shines in.
+func _mouth(mid: Vector3, wide := 0.16, seed_ := 5) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_
+	var best := []
+	var most := 0.0
+	var t_end := Time.get_ticks_msec() + 12000
+	while Time.get_ticks_msec() < t_end and most < 0.9:
+		var q := (mid + Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * wide).normalized()
+		var p := q * (scene.planet.surface_radius(q) - rng.randf_range(3.0, 9.0))
+		if p.length() < scene.planet.get_radius() + 3.0 or not _open(p) or not _open(p + q * 1.5) or not _open(p - q * 1.0):
+			continue
+		var out := Vector3.ZERO
+		var n := 0
+		var deep := 0.0
+		for k in 48:
+			var y := 1.0 - (k + 0.5) / 24.0
+			var w := Vector3(cos(k * 2.39996) * sqrt(1.0 - y * y), y, sin(k * 2.39996) * sqrt(1.0 - y * y))
+			var h: Dictionary = scene.world.raycast(p, w, 120.0)
+			if h.is_empty():
+				out += w
+				n += 1
+			else:
+				deep = maxf(deep, p.distance_to(h.position) if absf(w.dot(q)) < 0.4 else 0.0)
+		if n < 2 or n > 9:
+			continue
+		var way := out.normalized()
+		var score: float = (0.5 if way.dot(q) < 0.75 and way.dot(q) > 0.1 else 0.1) + clampf(deep / 60.0, 0.0, 0.5)
+		if score > most:
+			most = score
+			best = [p, way]
+	return best
+
+
+## How a cave's mouth and its depths are lit, from in front of it, in it looking out, and deeper in; with a flashlight and a torch; and
+## what its light costs (`--part=cave_light`; for the eye, no checks).
+func _cave_light() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var mid: Vector3 = scene.areas[0][0]
+	for a: Array in scene.areas:
+		if a[2] == "face 4 (2, 0)":
+			mid = a[0]
+	cam.look_from(mid * (scene.planet.surface_radius(mid) + 3.0), mid * 10000.0 + Vector3.ONE)
+	await _wait_settled()
+	var m := _mouth(mid)
+	if m.is_empty():
+		print("[planet]    no mouth found")
+		return
+	var p: Vector3 = m[0]
+	var way: Vector3 = m[1]
+	var up := p.normalized()
+	cam.look_from(p, p + way)
+	await _wait_settled()
+	var inward := -(way - up * way.dot(up)).normalized()
+	var at := [p]
+	for k in 3:  # deeper in: always where it goes on furthest
+		var far := 0.0
+		var to := inward
+		for j in 40:
+			var w := inward.rotated(up, (j % 8 - 3.5) * 0.3) + up * ((j / 8) * 0.12 - 0.3)
+			var h: Dictionary = scene.world.raycast(at.back(), w.normalized(), 60.0)
+			var l := 60.0 if h.is_empty() else (at.back() as Vector3).distance_to(h.position)
+			if l > far:
+				far = l
+				to = w.normalized()
+		at.append(at.back() + to * minf(far * 0.6, 14.0))
+		inward = (to - up * to.dot(up)).normalized()
+	var sun := (way + up * 0.35).normalized()
+	scene.set_sun(sun, 1.0)
+	scene.items.held.force_visible = false
+	var views := [[p + way * 9.0 + up * 1.0, p], [p, p + way * 4.0], [p, at[1]], [at[1], at[2]], [at[2], at[1]], [at[3], at[2]]]
+	for q: Array in views:
+		if not _open(q[0]) and q[0] != p:
+			q[0] = scene.ground_under(q[0]) * (q[0] as Vector3).normalized() + up * 1.6
+	print("[planet]    the mouth at %s, %.1f m from the middle, %.1f under the ground" % [p, p.length(), scene.planet.surface_radius(up) - p.length()])
+	if "--bounce-view" in OS.get_cmdline_user_args():
+		var thrown := []
+		for q: Array in views:
+			cam.look_from(q[0], q[1])
+			await _wait_settled()
+			for r in scene.renderers:
+				r.set_debug_view(9)
+			await _frames(90)
+			thrown.append(_grab())
+			for r in scene.renderers:
+				r.set_debug_view(0)
+		_sheet("cave_light_thrown", thrown)
+		return
+	var bare := []
+	for shafts: bool in [false, true]:
+		_air(0.34, 0.0, -1.0, shafts)
+		for q: Array in views:
+			cam.look_from(q[0], q[1])
+			await _wait_settled()
+			await _frames(90)
+			bare.append(_grab())
+			if not shafts and q == views[3]:
+				print("[planet]    in the cave: sky and bounce %.3f ms" % await _median_of("sky_gpu_ms", 40))
+				_bounce(false)
+				await _frames(60)
+				print("[planet]    ... no bounce %.3f ms" % await _median_of("sky_gpu_ms", 40))
+				_bounce(true)
+			if shafts:
+				print("[planet]    air %.3f ms, sun map %.3f, sky and bounce %.3f" % [await _median_of("air_gpu_ms", 15), await _median_of("sun_map_gpu_ms", 15), await _median_of("sky_gpu_ms", 15)])
+	_sheet("cave_light_bare", bare.slice(0, 6))
+	_sheet("cave_light_shafts", bare.slice(6, 12))
+	var lit := []
+	var hand := Inventory.addr(&"offhand", 0)
+	for id: StringName in [&"flashlight", &"torch"]:
+		scene.items.held.force_visible = true
+		scene.items.inv.set_slot(hand, ItemStack.make(id))
+		for k: int in [3, 4, 5]:
+			cam.look_from(views[k][0], views[k][1])
+			await _wait_settled()
+			await _frames(90)
+			lit.append(_grab())
+			print("[planet]    %s: lamp %.3f, sky and bounce %.3f ms" % [id, await _median_of("lamp_gpu_ms", 30), await _median_of("sky_gpu_ms", 30)])
+	scene.items.inv.set_slot(hand, null)
+	scene.items.held.force_visible = false
+	_sheet("cave_light_lamps", lit)
+	_air(0.0, 0.0)

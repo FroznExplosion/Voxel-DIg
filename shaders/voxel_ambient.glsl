@@ -220,7 +220,7 @@ void main() {
 		if (sky) {
 			const float open = sky_share(px, surface_id(s), wide);
 			g_thrown *= corner;
-			share *= mix(pc.sky.x, 1.0, open);
+			share *= mix(pc.sky.x, 1.0, min(open * dark_eyes(open, pc.sky.y), 1.0));
 			air = (pc.flags & FLAG_FOGGED) == 0u ? 1.0 : air_light(open_around(px, open), pc.sky.y, pc.sky.x);
 		}
 	}

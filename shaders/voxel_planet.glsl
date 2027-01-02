@@ -285,6 +285,27 @@ float trace_sea(vec3 cam, vec3 o, vec3 rd, float t_max, float amp) {
 	return t_flat > 299.0 ? t_flat : -1.0;
 }
 
+// The same from the eye to a pixel where either may be in a cave: what of the way is under the ground has no light of the sky in its air, and too
+// little air to hide anything. (Laid over the whole way wherever some sky was seen, it stood in caves as a blue fog.)
+void atmosphere_dug(vec3 o, vec3 d, float t_end, float least, out vec3 inscatter, out vec3 transmit) {
+	inscatter = vec3(0.0);
+	transmit = vec3(1.0);
+	const int N = 12;
+	const float mu = dot(d, normalize(pc.sun_dir.xyz)), phase = 0.0596831 * (1.0 + mu * mu);
+	float from = 0.0;
+	for (int i = 0; i < N; i++) {
+		const float u = float(i + 1) / float(N), to = t_end * u * u;
+		const vec3 p = o + d * (0.5 * (from + to));
+		const float r = length(p);
+		const float open = smoothstep(-5.0, -0.5, r - ground_radius(p / r));
+		const vec3 ext = ATM_BETA * exp(-max(r - PL_RADIUS_M, 0.0) / ATM_H) * ((to - from) * mix(least, 1.0, open));
+		inscatter += transmit * sun_transmit(p) * ext * phase * ATM_SUN;
+		transmit *= exp(-ext);
+		from = to;
+	}
+	inscatter *= pc.sun_color.rgb;
+}
+
 void main() {
 	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
 	if (px.x >= pc.size.x || px.y >= pc.size.y) {
@@ -491,8 +512,12 @@ void main() {
 		}
 		if (drawn) {
 			vec3 ins, tr;
-			atmosphere(o, rd, t_hit, ins, tr);
-			color = color * tr + ins * (under_ground ? air_light(open, pc.dark.z, pc.dark.y) : 1.0);
+			if (under_ground && min(open, pc.dark.z) < 1.0 && t_hit < 1500.0) {
+				atmosphere_dug(o, rd, t_hit, pc.dark.y, ins, tr);
+			} else {
+				atmosphere(o, rd, t_hit, ins, tr);
+			}
+			color = color * tr + ins;
 		}
 	}
 	if (!drawn) {
