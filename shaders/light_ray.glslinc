@@ -94,8 +94,11 @@ bool piece_in_the_way(vec3 rel, vec3 n, vec3 sun) {
 #endif
 }
 
+// A ray from the air, not from a face: rock it starts in is in its way. (A piece's ray goes on out of rock it starts in, and from
+// just under a cave's roof it went out through the roof.)
+#define IN_AIR 254u
 #ifdef PLANET
-// The ground between the point and the sun, on the planet. `code`: the normal image's alpha.
+// The ground between the point and the sun, on the planet. `code`: the normal image's alpha; IN_AIR: the point is on nothing.
 bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 #ifdef GLASS
 	g_glass_tau = vec3(0.0);
@@ -105,11 +108,11 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 #endif
 	pl_chart(pc.chart, g_N, g_U, g_V);
 	const vec3 cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
-	const bool piece = code == 255u;
+	const bool air = code == IN_AIR, piece = code == 255u || air;
 	// Far ground lit as a smooth slope (voxel_planet_march.glsl SMOOTH_CODE): from over its voxel's top, or the steps of
 	// the slope would shade each other.
 	const bool slope = !piece && (code & 64u) != 0u;
-	if (piece) {
+	if (piece && !air) {
 		rel += n * (0.5 * pc.cam_frac.w);
 	} else if (slope) {
 		rel += normalize(cam + rel) * (1.5 * pc.cam_frac.w * float(1u << (code & 7u)));
@@ -165,11 +168,11 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 	const float t_end = -ray.od + sqrt(disc);
 #endif
 #ifdef RAY_KEEP
-	g_hit = march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece || slope);
+	g_hit = march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, (piece || slope) && !air);
 	g_from = rel;
 	return ray_hit(g_hit);
 #else
-	return ray_hit(march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, piece || slope));
+	return ray_hit(march(ray, 0.0, t_end, RAY_CAP, 0, L, cell, (piece || slope) && !air));
 #endif
 }
 #else
@@ -181,6 +184,11 @@ bool ground_in_the_way(vec3 rel, vec3 n, uint code, vec3 sun) {
 	const uint cap = RAY_CAP;
 	const vec3 a = round(n);
 	const vec3 slack = sun * start_slack(length(rel));
+	if (code == IN_AIR) {
+		ivec3 at = cell_at(0, p);
+		const int R = ring_of(at);
+		return R < pc.cam.w && ray_hit(march(p, sun, cap, 0, R, at, false));
+	}
 	if (code != 255u) {
 		const int L = int(code);
 		return ray_hit(march(p, sun, cap, 0, L, cell_at(L, p + a * 0.5 * float(1 << L) + slack), false));

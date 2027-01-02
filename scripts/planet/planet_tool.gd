@@ -244,6 +244,16 @@ func use(dig: bool) -> bool:
 	var cam := scene.camera
 	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_transform.basis.z, with[1])
 	last_distance = -1.0
+	# A floating rock before any ground.
+	var belt: RockBelt = scene.space.belt
+	if belt != null and belt.rocks != null:
+		var rock: Dictionary = belt.rocks.raycast(cam.global_position, -cam.global_transform.basis.z, with[1])
+		if not rock.is_empty() and (hit.is_empty() or float(rock.distance) < cam.global_position.distance_to(hit.position)):
+			last_distance = rock.distance
+			if not dig:
+				scene.items.say("Nothing can be built on a floating rock yet")
+				return false
+			return belt.rocks.dig(rock.position, radius())
 	if hit.is_empty():
 		return false
 	var at: Vector3 = hit.position

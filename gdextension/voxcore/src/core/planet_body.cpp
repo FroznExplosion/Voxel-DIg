@@ -11,7 +11,7 @@
 namespace vox {
 
 namespace {
-PlanetBody g_body;
+thread_local PlanetBody g_body;
 
 constexpr uint32_t c565(uint32_t m, uint32_t r, uint32_t g, uint32_t b) {
 	return (((r * 31u + 127u) / 255u) << 11) | (((g * 63u + 127u) / 255u) << 5) | ((b * 31u + 127u) / 255u) | (m << 16);
@@ -152,6 +152,28 @@ const PlanetBody &planet_body() {
 	return g_body;
 }
 
+PlanetState planet_state() {
+	PlanetState s;
+	s.body = g_body;
+	s.radius_m = PLANET_RADIUS_M;
+	s.r0_m = PLANET_R0_M;
+	s.t_max = PLANET_T_MAX;
+	s.face_half = PLANET_FACE_HALF;
+	s.floor_y = PLANET_FLOOR_Y;
+	s.noise_radius = PLANET_NOISE_RADIUS;
+	return s;
+}
+
+void set_planet_state(const PlanetState &s) {
+	g_body = s.body;
+	PLANET_RADIUS_M = s.radius_m;
+	PLANET_R0_M = s.r0_m;
+	PLANET_T_MAX = s.t_max;
+	PLANET_FACE_HALF = s.face_half;
+	PLANET_FLOOR_Y = s.floor_y;
+	PLANET_NOISE_RADIUS = s.noise_radius;
+}
+
 PlanetRecipe planet_recipe(int theme) {
 	PlanetRecipe r;
 	r.shape = r.look = std::clamp(theme, 0, THEME_COUNT - 1);
@@ -183,6 +205,7 @@ void set_planet_body(const PlanetRecipe &recipe, double radius_m) {
 	PLANET_FACE_HALF = int32_t(std::lround(b.radius_m * 32768.0 / 2000.0));
 	PLANET_R0_M = b.radius_m - PLANET_SEA_Y * PLANET_VOXEL_M;
 	PLANET_NOISE_RADIUS = int32_t(std::lround(b.radius_m / PLANET_VOXEL_M * (1 << PLANET_NOISE_SHIFT)));
+	PLANET_T_MAX = b.theme != THEME_HOME && b.radius_m <= 400.0 ? 1.9 : 1.3;
 	PLANET_FLOOR_Y = PLANET_SEA_Y - int32_t(std::min(300.0, 0.5 * b.radius_m) / PLANET_VOXEL_M);
 	if (b.theme != THEME_HOME) {
 		const double vox = b.radius_m / PLANET_VOXEL_M;
@@ -385,6 +408,7 @@ std::string planet_body_defines() {
 	num("TG_CAVERN_HIGH", b.cavern_high);
 	num("TG_CAVERN_FROM", b.cavern_from);
 	num("PL_REACH", int64_t(PLANET_T_MAX * PLANET_FACE_HALF) / 32 * 32);  // (whole cells of every ring)
+	real("PL_T_MAX", PLANET_T_MAX);
 	num("TH_LOOK", b.recipe.look);
 	num("TH_MARK_KIND", b.recipe.mark);
 	num("TH_MARK_FLOOR", b.mark_floor);

@@ -5,8 +5,8 @@ extends Node
 ## asks it what the hands hold; PlanetSaver keeps `to_save`.
 ##
 ## CREATIVE (a planet starts so): everything to hand, nothing used up, digs give nothing. SURVIVAL: a dig gives what it took,
-## by the litre, a build uses it up, tools have a size and a reach. Each mode has its own belongings on a planet; what is put
-## down is the same in both. The mode is changed in the options (Esc).
+## by the litre, a build uses it up, tools have a size and a reach. Each mode has its own belongings, which go with the player from
+## planet to planet (`carried`); what is put down stays where it is, the same in both. The mode is changed in the options (Esc).
 
 const MESSAGE_S := 4.0
 
@@ -397,3 +397,25 @@ func restore(d: Dictionary) -> void:
 	inv.creative = bool(d.creative)
 	placed.restore(d.placed)
 	drops.restore(d.drops)
+
+
+## What goes with the player to another planet: the two modes' belongings, and which mode it is.
+func carried() -> Dictionary:
+	return {"format": 1, "creative": inv.creative, "bag": inv.to_dict(), "other": _other, "rest": _rest}
+
+
+func carry(d: Dictionary) -> void:
+	if int(d.get("format", 0)) != 1:
+		return
+	_rest = d.get("rest", {})
+	_other = d.get("other", {})
+	inv.creative = bool(d.creative)
+	inv.from_dict(d.bag)
+	inv.creative = bool(d.creative)
+
+
+## A planet where nothing was put down yet.
+func nothing() -> Dictionary:
+	var d := carried()
+	d.merge({"placed": [], "drops": [], "clock": 0.0})
+	return d

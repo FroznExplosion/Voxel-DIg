@@ -35,6 +35,19 @@ layout(rg16f, set = 0, binding = 8) uniform restrict readonly image2D in_sky;  /
 #include "sky_here.glslinc"
 layout(set = 0, binding = 9) uniform sampler3D cloud_noise;
 
+layout(set = 0, binding = 10, std140) uniform SpaceBodies {  // as voxel_air.glsl
+	vec4 space_at[16];
+	vec4 space_turn[16];
+	vec4 space_air[16];
+	vec4 space_more[16];
+	vec4 space_sun;
+	vec4 space_misc;
+	vec4 space_stars;
+};
+layout(set = 0, binding = 11) uniform samplerCubeArray space_colour;
+layout(set = 0, binding = 12) uniform samplerCubeArray space_shape;
+#include "space_bodies.gdshaderinc"
+
 layout(push_constant, std430) uniform Params {
 	vec4 sun_dir;       // towards the sun; w: time (s)
 	vec4 sun_color;     // w: flags (bit 0: the voxel march drew first: keep its pixels)
@@ -461,6 +474,18 @@ void main() {
 				color = white;  // before the sky, which Godot draws later: some pixels each frame
 				t_hit = t_spray;
 				n = up;
+				drawn = true;
+			}
+		}
+		if (!drawn && space_sun.w > 0.0) {
+			// Another planet or a moon. (The sky draws it too, but the sky's pixels have no motion of their own: flown towards
+			// it was smeared.)
+			float met;
+			const vec4 ball = space_look(o, rd, vec3(1.0, 0.96, 0.9), met);
+			if (met > 0.0) {
+				color = ball.rgb;
+				n = -rd;
+				t_hit = met;
 				drawn = true;
 			}
 		}

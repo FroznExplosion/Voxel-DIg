@@ -1,6 +1,8 @@
 // Engine-agnostic. NO Godot headers here.
 #include "core/rings.h"
 
+#include "core/planet_body.h"
+
 #include "core/bodies.h"
 #include "core/far_terrain.h"
 #include "core/planet.h"
@@ -47,7 +49,8 @@ NormalPriority::~NormalPriority() {
 
 WorkerTeam::WorkerTeam(int threads) {
 	for (int i = 1; i < std::max(1, threads); ++i) {
-		threads_.emplace_back([this]() {
+		threads_.emplace_back([this, planet = planet_state()]() {
+			set_planet_state(planet);
 #ifdef _WIN32
 			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
@@ -120,7 +123,8 @@ JobPool::JobPool(int threads, bool lowest) :
 		lowest_(lowest) {
 	threads = std::max(1, threads);
 	for (int i = 0; i < threads; ++i) {
-		threads_.emplace_back([this]() {
+		threads_.emplace_back([this, planet = planet_state()]() {
+			set_planet_state(planet);  // whoever makes a pool, it works for their planet
 			int is_low = -1;
 			auto priority = [&]() {
 				const int low = lowest_ ? 1 : 0;

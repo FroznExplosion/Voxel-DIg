@@ -18,6 +18,10 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 // RAYS: the rings and loose pieces are at hand (set 1), and with AIR_SHAFTS one ray a texel goes from the fog it sees to the
 // sun: past hills and through holes. And there is a little dust in the air under a roof (DUST), seen only where the sun gets
 // in: a shaft of light through a cave's mouth, a window, a pane of coloured glass (GLASS).
+//
+// BEAMS (2, 3): that dust's light, in a grid of BEAMS boxes over the view, the nearer the smaller. Each box asks the sun by one ray
+// every other frame, from another point in it each time, averaged where the box's middle was last frame (it is a place in the air,
+// so nothing trails behind as the view moves); then the light from the eye to each box is summed up, and APPLY reads it once.
 
 #include "scene_data.glslinc"
 #ifndef FLAT
@@ -45,8 +49,9 @@ layout(rgba16f, set = 0, binding = 11) uniform restrict readonly image2D in_glas
 layout(rgba8, set = 0, binding = 12) uniform restrict readonly image2D in_glass_normal;
 
 layout(push_constant, std430) uniform Step {
-	int apply;  // 0 MARCH, 1 APPLY
-	int pad0, pad1, pad2;
+	int apply;  // 0 MARCH, 1 APPLY, 2 and 3 BEAMS
+	int beams_before;  // last frame's are there
+	int pad1, pad2;
 } which;
 
 layout(set = 0, binding = 13, std140) uniform Params {  // VoxelRenderer::run_air, AirParams
@@ -63,6 +68,22 @@ layout(set = 0, binding = 13, std140) uniform Params {  // VoxelRenderer::run_ai
 	uint objects;       // RAYS: loose pieces
 	uint pad0, pad1, pad2;
 } pc;
+
+#ifndef FLAT
+// The other planets and the sun (space_bodies.gdshaderinc, as planet_sky.gdshader has them).
+layout(set = 0, binding = 19, std140) uniform SpaceBodies {
+	vec4 space_at[16];
+	vec4 space_turn[16];
+	vec4 space_air[16];
+	vec4 space_more[16];
+	vec4 space_sun;
+	vec4 space_misc;
+	vec4 space_stars;
+};
+layout(set = 0, binding = 20) uniform samplerCubeArray space_colour;
+layout(set = 0, binding = 21) uniform samplerCubeArray space_shape;
+#include "space_bodies.gdshaderinc"
+#endif
 
 #ifdef RAYS
 struct Object {  // as voxel_objects.glsl
@@ -86,15 +107,22 @@ layout(set = 1, binding = 7, std430) restrict readonly buffer Rings { RingWindow
 #define HEIGHTS_PER_RING 4369u
 #define WALK_SUN
 #ifdef GLASS
-#define RAY_CAP 192u
+#define RAY_CAP 224u
 #else
-#define RAY_CAP 96u
+#define RAY_CAP 160u
 #endif
+#define RAY_LOST
 #include "object_grid.glslinc"
 #ifndef FLAT
 #define PLANET
 #endif
 #include "light_ray.glslinc"
+#include "ring_cells.glslinc"
+#define BEAMS ivec3(96, 60, 40)  // VoxelRenderer BEAMS_X, _Y, _Z
+// Light from the sun in the box, and how much of it is air. beams_sum: from the eye to the box's far side.
+layout(rgba16f, set = 0, binding = 16) uniform restrict image3D beams_now;
+layout(rgba16f, set = 0, binding = 17) uniform restrict readonly image3D beams_before;
+layout(rgba16f, set = 0, binding = 18) uniform restrict image3D beams_sum;
 #endif
 
 #define AIR_BEFORE 1  // air_before is last frame's
@@ -226,22 +254,27 @@ void lay(inout Air a, vec3 light, float thick, float t) {
 
 #ifdef RAYS
 #define DUST 0.07        // per metre, of the sun's light
-#define DUST_FAR 40.0    // metres it is looked for
+#define DUST_FAR 48.0    // metres it is looked for
 #define ROOF_VOXELS 40   // so far under the top of its column (0.8 m wide) a place counts as under a roof
 
-// What gets from the sun to the point `rel` (metres from the camera).
-vec3 sun_reaches(vec3 rel, vec3 sun) {
-	if (ground_in_the_way(rel, sun, 255u, sun) || piece_in_the_way(rel, sun, sun)) {
+// What gets from the sun to the point `rel` (metres from the camera). `lost`: when the ray found no end.
+vec3 sun_reaches(vec3 rel, vec3 sun, float lost) {
+	if (ground_in_the_way(rel, sun, IN_AIR, sun)) {
+		return vec3(0.0);
+	}
+	const bool unknown = g_lost;
+	if (piece_in_the_way(rel, sun, sun)) {
 		return vec3(0.0);
 	}
 #ifdef GLASS
-	return glass_left();
+	return glass_left() * (unknown ? lost : 1.0);
 #else
-	return vec3(1.0);
+	return vec3(unknown ? lost : 1.0);
 #endif
 }
 
-bool under_roof(vec3 cam, vec3 rel) {
+// Is a point in the air under a roof (1), in the open (0), or in the ground (-1)?
+int dark_air(vec3 cam, vec3 rel) {
 #ifdef FLAT
 	ivec3 cell = pc.cam.xyz + ivec3(floor(pc.cam_frac.xyz + rel / pc.cam_frac.w));
 #else
@@ -252,9 +285,97 @@ bool under_roof(vec3 cam, vec3 rel) {
 	ivec3 cell = pc.cam.xyz + ivec3(floor(grid_rel(pray_make(cam, rel / t), t)));
 #endif
 	const int L = ring_of(cell);
+	if (L >= pc.cam.w) {
+		return 0;
+	}
 	// (A column with no ground in the ring's reach is INT_MIN high: nothing may be taken from that. Open air over deep water
 	// was a cave, with a shaft of light in it.)
-	return L < pc.cam.w && column_height(L, 0, cell.xz) > cell.y + (ROOF_VOXELS >> L);
+	if (column_height(L, 0, cell.xz) <= cell.y + (ROOF_VOXELS >> L)) {
+		return 0;
+	}
+	return ring_solid(L, cell) ? -1 : 1;
+}
+
+float beam_far(float z) {  // metres to box z's near side
+	return DUST_FAR * pow(z / float(BEAMS.z), 1.5);
+}
+
+// The ray of a place on the screen (0 to 1), not of a pixel.
+vec3 way_of(vec2 uv) {
+	const vec4 pn = scene.data.inv_projection_matrix * vec4(uv * 2.0 - 1.0, 1.0, 1.0), pm = scene.data.inv_projection_matrix * vec4(uv * 2.0 - 1.0, 0.5, 1.0);
+	return normalize(mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (pm.xyz / pm.w - pn.xyz / pn.w));
+}
+
+void beam_box(ivec3 b) {
+	const vec3 o = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz, sun = normalize(pc.sun_dir.xyz);
+	const vec3 mid = way_of((vec2(b.xy) + 0.5) / vec2(BEAMS.xy)) * beam_far(float(b.z) + 0.5);
+	const int frame = int(pc.sun_dir.w) & 1023;
+	// Where its middle was.
+	vec4 old = vec4(0.0);
+	bool known = false;
+	if (which.beams_before != 0) {
+		const vec3 rel = mid + o - scene_mat3x4(scene.prev_data.inv_view_matrix)[3].xyz;
+		const vec4 clip = scene.prev_data.projection_matrix * vec4(mat3(scene_mat3x4(scene.prev_data.view_matrix)) * rel, 1.0);
+		const vec3 at = vec3((clip.xy / clip.w * 0.5 + 0.5) * vec2(BEAMS.xy), pow(length(rel) / DUST_FAR, 1.0 / 1.5) * float(BEAMS.z)) - 0.5;
+		if (clip.w > 0.0 && all(greaterThan(at, vec3(-1.0))) && all(lessThan(at, vec3(BEAMS)))) {
+			const ivec3 base = ivec3(floor(at));
+			const vec3 f = at - vec3(base);
+			for (int k = 0; k < 8; k++) {
+				const ivec3 c = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+				const vec3 w = mix(1.0 - f, f, vec3(c));
+				old += w.x * w.y * w.z * imageLoad(beams_before, clamp(base + c, ivec3(0), BEAMS - 1));
+			}
+			known = true;
+		}
+	}
+	if (known && ((b.x + b.y + b.z + frame) & 1) != 0) {
+		imageStore(beams_now, b, old);
+		return;
+	}
+	const float k = float(frame >> 1);
+	const vec3 by = fract(vec3(blue_noise(b.xy + ivec2(7, 3) * b.z), blue_noise(b.xy + ivec2(31, 17) + ivec2(5, 11) * b.z), blue_noise(b.xy + ivec2(13, 41) + ivec2(3, 9) * b.z)) + k * vec3(0.8191725134, 0.6710436067, 0.5497004779));
+	const float t = max(beam_far(float(b.z) + by.z), 0.06);
+	const vec3 rel = way_of((vec2(b.xy) + by.xy) / vec2(BEAMS.xy)) * t;
+	const vec3 p = o + rel;
+	vec4 now = vec4(0.0, 0.0, 0.0, 1.0);
+	const float high = dot(air_up(p), sun);
+	const int dark = high > -0.05 ? dark_air(o, rel) : 0;
+	if (dark < 0) {
+		now = vec4(0.0);
+	} else if (dark > 0) {
+		now.rgb = pc.sun_color.rgb * sun_transmit(p) * cloud_shadow(p, sun, pc.air) * smoothstep(-0.05, 0.15, high) * sun_reaches(rel, sun, 0.0);
+	}
+	imageStore(beams_now, b, known ? mix(old, now, 0.14) : now);
+}
+
+void beam_sum(ivec2 b) {
+	const float mu = dot(way_of((vec2(b) + 0.5) / vec2(BEAMS.xy)), normalize(pc.sun_dir.xyz));
+	const float gives = DUST * (0.35 + 0.22 * lobes(mu));
+	vec3 sum = vec3(0.0);
+	for (int z = 0; z < BEAMS.z; z++) {
+		const vec4 v = imageLoad(beams_now, ivec3(b, z));
+		const float way = beam_far(float(z) + 1.0) - beam_far(float(z));
+		// (A box with rock in it: by the air in it.) Gone softly at the far end.
+		sum += v.rgb / max(v.a, 0.25) * gives * way * (1.0 - smoothstep(0.75, 1.0, float(z) / float(BEAMS.z)));
+		imageStore(beams_sum, ivec3(b, z), vec4(sum, 0.0));
+	}
+}
+
+// The light in the air from the eye to `t` metres along the ray of the place uv of the screen.
+vec3 beams_at(vec2 uv, float t) {
+	const vec3 at = vec3(uv * vec2(BEAMS.xy) - 0.5, pow(min(t, DUST_FAR) / DUST_FAR, 1.0 / 1.5) * float(BEAMS.z) - 1.0);
+	const ivec3 base = ivec3(floor(at));
+	const vec3 f = at - vec3(base);
+	vec3 sum = vec3(0.0);
+	for (int k = 0; k < 8; k++) {
+		const ivec3 c = ivec3(k & 1, (k >> 1) & 1, k >> 2), q = base + c;
+		if (q.z < 0) {
+			continue;  // at the eye: nothing yet
+		}
+		const vec3 w = mix(1.0 - f, f, vec3(c));
+		sum += w.x * w.y * w.z * imageLoad(beams_sum, clamp(q, ivec3(0), BEAMS - 1)).rgb;
+	}
+	return sum;
 }
 #endif
 
@@ -305,23 +426,10 @@ void march_air(ivec2 h) {
 		}
 #ifdef RAYS
 		if (chosen >= 0.0 && (int(pc.sun_color.w) & AIR_SHAFTS) != 0) {
-			sunlit *= sun_reaches(rd * chosen, sun);
+			sunlit *= sun_reaches(rd * chosen, sun, 1.0);
 		}
 #endif
 	}
-#ifdef RAYS
-	if ((int(pc.sun_color.w) & AIR_SHAFTS) != 0) {
-		const float from = ray.near, way = min(end, DUST_FAR) - from;
-		for (int i = 0; i < 2 && way > 0.0; i++) {
-			const vec3 rel = rd * (from + way * (float(i) + dither) * 0.5);
-			const vec3 p = o + rel;
-			const float high = dot(air_up(p), sun);
-			if (high > -0.05 && under_roof(o, rel)) {
-				sunlit += a.left * pc.sun_color.rgb * sun_transmit(p) * cloud_shadow(p, sun, pc.air) * smoothstep(-0.05, 0.15, high) * (DUST * way * 0.5 * (0.35 + 0.22 * lobes(mu))) * sun_reaches(rel, sun);
-			}
-		}
-	}
-#endif
 	a.light += sunlit;
 
 	if (pc.air.x > 0.0) {
@@ -447,11 +555,19 @@ vec3 sky_behind(vec3 o, vec3 d) {
 			}
 		}
 	}
-	vec3 col = ins * SKY_SUN;
+	vec3 col = ins * SKY_SUN * space_misc.y;
 	if (!blocked) {
-		col += tr * SKY_SUN * (smoothstep(0.99955, 0.99975, mu) * 30.0 + pow(max(mu, 0.0), 800.0) * 2.0);
-		const vec3 cell = floor(d * 420.0);
-		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * 1.5;
+		float shows = 1.0;
+		if (space_sun.w > 0.0) {
+			float met;
+			const vec4 balls = space_look(o, d, vec3(1.0, 0.96, 0.9), met);
+			shows = balls.a;
+			col += tr * (balls.rgb + space_sunlight(o, d, SKY_SUN, balls.a));
+		} else {
+			col += tr * SKY_SUN * (smoothstep(0.99955, 0.99975, mu) * 30.0 + pow(max(mu, 0.0), 800.0) * 2.0);
+		}
+		const vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
+		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins * space_misc.y, vec3(6.0)), 0.0, 1.0) * 1.5 * shows;
 	}
 	return col;
 }
@@ -485,14 +601,20 @@ void apply(ivec2 px) {
 	float met = 0.0;
 	const vec4 air = (flags & AIR_THICK) != 0 ? air_over(px, shown, met) : vec4(0.0, 0.0, 0.0, 1.0);
 	const vec4 glass = (flags & AIR_GLASS) != 0 ? imageLoad(in_glass, px) : vec4(1.0, 1.0, 1.0, 0.0);
+	vec3 beams = vec3(0.0);
+#ifdef RAYS
+	if ((flags & AIR_SHAFTS) != 0) {
+		beams = beams_at((vec2(px) + 0.5) / vec2(pc.size), shown > 0.0 ? shown : DUST_FAR);
+	}
+#endif
 	// Water or a loose piece before the glass hides it.
 	const bool pane = glass.a > 0.0 && (shown <= 0.0 || shown > glass.a - 0.02);
-	if (air.a > 0.998 && !pane && max(air.r, max(air.g, air.b)) < 0.001) {
+	if (air.a > 0.998 && !pane && max(air.r, max(air.g, air.b)) < 0.001 && max(beams.r, max(beams.g, beams.b)) < 0.0005) {
 		return;
 	}
 	const vec3 eye = ray.cam + ray.rd * ray.near;
 	vec3 color = shown > 0.0 ? imageLoad(out_color, px).rgb : sky_behind(eye, ray.rd);
-	color = color * air.a + air.rgb;
+	color = color * air.a + air.rgb + beams;
 	if (pane) {
 		const vec3 n = normalize(imageLoad(in_glass_normal, px).xyz * 2.0 - 1.0);
 		const vec3 p = ray.cam + ray.rd * glass.a, up = air_up(p), sun = normalize(pc.sun_dir.xyz);
@@ -534,6 +656,21 @@ void main() {
 	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
 #ifdef FLAT
 	g_air_cam = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz;
+#endif
+#ifdef RAYS
+	if (which.apply == 2) {
+		const ivec3 b = ivec3(gl_GlobalInvocationID.xyz);
+		if (all(lessThan(b, BEAMS))) {
+			beam_box(b);
+		}
+		return;
+	}
+	if (which.apply == 3) {
+		if (all(lessThan(at, BEAMS.xy))) {
+			beam_sum(at);
+		}
+		return;
+	}
 #endif
 	if (which.apply == 0) {
 		if (all(lessThan(at, (pc.size + 1) / 2))) {

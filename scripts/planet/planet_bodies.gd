@@ -99,10 +99,10 @@ static func _pick(kind: int, r: float, own := {}) -> void:
 
 
 ## The next scene is on this one (PlanetScene.travel). `own`: of the player's making, `kind` is not looked at.
-static func choose(kind: int, r: float, players_own: bool, own := {}) -> void:
+static func choose(kind: int, r: float, players_own: bool, own := {}, flown := false) -> void:
 	chosen = true
 	_pick(kind, r, own)
-	if recipe:
+	if recipe and not flown:
 		made = made.filter(func(m: Array) -> bool: return m[0] != recipe or m[1] != radius)
 		made.append([recipe, radius])
 		if made.size() > MADE_MOST:
@@ -113,6 +113,7 @@ static func choose(kind: int, r: float, players_own: bool, own := {}) -> void:
 		c.set_value("planet", "radius", radius)
 		if recipe:
 			c.set_value("planet", "recipe", recipe)
+		if recipe and not flown:
 			var all := ConfigFile.new()
 			for k in made.size():
 				all.set_value("planet %d" % k, "recipe", made[k][0])
@@ -199,9 +200,9 @@ static func gravity() -> float:
 	return g * 0.35 if KINDS[theme].id == &"moon" else g
 
 
-## LOD rings: out to some half of the radius (the ground falls away behind the horizon long before), six at most.
+## LOD rings: as far as the area's grid reaches, seen from well over the ground too; six at most.
 static func rings() -> int:
-	return clampi(ceili(log(radius * 0.45 / 25.6) / log(2.0)) + 1, 2, 6)
+	return clampi(ceili(log(radius * 2.2 / 25.6) / log(2.0)) + 1, 2, 6)
 
 
 ## The areas on a cube face's side: some 300 to 600 m each (150 on Home), none so wide that its cells are much askew.

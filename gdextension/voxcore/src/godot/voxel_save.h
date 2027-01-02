@@ -1,6 +1,7 @@
 // Thin GDExtension class around core/planet_save.h: a planet's save file (Docs/PlanetPlan.md section 20).
 #pragma once
 
+#include "core/planet_body.h"
 #include "core/planet_save.h"
 #include "godot/voxel_physics.h"
 #include "godot/voxel_planet.h"
@@ -47,6 +48,7 @@ public:
 	Dictionary get_stats() const;  // edits, bodies, water_columns, raw_bytes, file_bytes, capture_ms, write_ms, read_ms, previous
 
 private:
+	vox::PlanetState planet_ = vox::planet_state();  // (written on another thread)
 	vox::PlanetSave s_;
 	// Saving: the store is held, its edits stay where they are.
 	Ref<VoxelPlanetEdits> store_;

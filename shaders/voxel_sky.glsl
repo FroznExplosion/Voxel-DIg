@@ -137,7 +137,7 @@ float day_at(vec3 up) {
 }
 
 #define LAMPS_ASKED 24u
-#define THROWN_ON 1.5  // what is thrown back is thrown on again and again, in a cave most of all: not followed, but counted
+#define THROWN_ON 1.6  // what is thrown back is thrown on again and again, in a cave most of all: not followed, but counted
 
 #define SPOTS 12  // places the lamps light, looked at for each texel
 
@@ -147,6 +147,9 @@ vec3 map_spot(Light it, int slot, ivec2 q, out float dist) {
 	dist = unpackHalf2x16(maps[slot * MAP_EDGE * MAP_EDGE + q.y * MAP_EDGE + q.x].x).x;
 	return it.at.xyz + map_way(it, (vec2(q) + 0.5) / float(MAP_EDGE)) * dist;
 }
+
+// Of what a place throws back, so much comes by other walls, from everywhere: a face turned away from it is not black.
+#define ROUND 0.06
 
 // What the places the lamps light send to the face at `rel`, normal n, as light that falls there. Each of SPOTS places, spread
 // evenly over a lamp's light, is a small light itself; one of them, the likelier the more it gives, is asked whether it is in
@@ -168,6 +171,7 @@ vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
 	float sum = 0.0, one = 0.0;
 	vec3 colour = vec3(0.0), spot = vec3(0.0);
 	float pick = at.z;
+	bool aside = false;  // the chosen one is behind the face: asked from a little way out
 	for (int s = 0; s < SPOTS; s++) {
 		const float u = (float(s) + at.z) / float(SPOTS) * all_w;
 		uint i = 0u;
@@ -193,7 +197,7 @@ vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
 		const float r2 = max(dot(to, to), 1e-4);
 		to /= sqrt(r2);
 		const float here = dot(n, to);
-		if (strong <= 0.0 || here <= 0.0) {
+		if (strong <= 0.0) {
 			continue;
 		}
 		// The ground's slope there, by the places a little to the sides.
@@ -207,7 +211,8 @@ vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
 		const vec3 d = -way;
 		const float flat_way = beam ? dot(d, it.way.xyz) : abs(d.x) + abs(d.y) + abs(d.z);
 		const float angle = 4.0 * (beam ? it.core.z * it.core.z : 1.0) * flat_way * flat_way * flat_way;
-		const float gives = strong * dist * dist * angle * here * there / (3.14159265 * (r2 + 0.2)) / share;
+		// (The lamp's whole light, however near: light_strength stops growing near the lamp, where the spot it lights grows small.)
+		const float gives = strong * (dist * dist + it.colour.w * it.colour.w) * angle * (max(here, 0.0) * there + ROUND) / (3.14159265 * (r2 + 0.1)) / share;
 		const float w = gives * light_bright(it);
 		if (w <= 0.0) {
 			continue;
@@ -215,6 +220,7 @@ vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
 		sum += w;
 		const float take = w / sum;
 		if (pick < take) {
+			aside = here < 0.05;
 			pick /= take;
 			one = w;
 			spot = p;
@@ -228,10 +234,11 @@ vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
 	if (one <= 0.0 || sum / float(SPOTS) < 1e-5) {
 		return vec3(0.0);
 	}
-	const vec3 to = spot - from;
-	const float dist = length(to);
+	const vec3 eye = aside ? from + n * 0.6 : from;
+	const vec3 to = spot - eye;
+	const float dist = max(length(to), 1e-3);
 	vec3 albedo = vec3(0.25);
-	if (ground_in_the_way(rel, n, 255u, to / dist)) {
+	if (ground_in_the_way(eye, n, 255u, to / dist)) {
 		if (g_hit.t < dist - 0.25 - 0.03 * dist) {
 			return vec3(0.0);
 		}

@@ -14,7 +14,7 @@ extends RefCounted
 enum { ALONE, HOST, GUEST }
 enum { HELLO = 1, WELCOME, ASK, EDITS, MORE, POSE, CHECK, REFUSED }
 
-const VERSION := 1  ## of the messages, the generator and the edits: only the same ones can play together
+const VERSION := 2  ## of the messages, the generator and the edits: only the same ones can play together
 const HOST_ID := 1
 const MOST_BYTES := 32 * 1024  ## of edits in a message (a big piece alone may be more)
 const AHEAD := 4  ## messages of edits sent to a guest before it says it has them
@@ -33,7 +33,9 @@ var id := HOST_ID  ## a guest's is the host's to give (WELCOME)
 var world: Object
 var world_seed := 0
 var send: Callable  ## (to: int, bytes: PackedByteArray, sure: bool): `sure` ones should arrive, in any order; the rest may be lost
-var poses := {}  ## id -> {position, heading, pitch, walking, n}: the others
+var poses := {}  ## id -> {position, heading, pitch, walking, n, place}: the others. Positions are metres on the planet `place` (PlanetBodies.code):
+## it turns and goes round the sun, and where somebody is in space follows from the clock all share (Space.place_in_space)
+var place := ""  ## the planet this player is at
 var ready := false  ## a guest: welcomed
 var _guests := {}  ## host: id -> {has: edits it has, sent: edits sent, wait: s since, room: asks it may make now}
 var _pose_n := 0
@@ -72,7 +74,7 @@ func edit(centre: Vector3, radius: float, mode: int, value: int) -> bool:
 ## Where this player is, some times a second.
 func pose(position: Vector3, heading: float, pitch: float, walking: bool) -> void:
 	_pose_n += 1
-	var m := [POSE, id, _pose_n, position, heading, pitch, walking]
+	var m := [POSE, id, _pose_n, position, heading, pitch, walking, place]
 	if role == HOST:
 		for g: int in _guests:
 			_tell(g, m, false)
@@ -164,7 +166,7 @@ func _judge(from: int, m: Array) -> String:
 	var c: Vector3 = m[1]
 	if not c.is_finite() or not is_finite(m[2]) or m[2] <= 0.0 or m[2] > MOST_RADIUS or m[3] < 0 or m[3] > 2 or m[4] < 0 or m[4] > 0xFFFFFF or (m[3] > 0 and (m[4] >> 16) == 0):
 		return "no such edit"
-	if not poses.has(from) or c.distance_to(poses[from].position) > MOST_REACH:
+	if not poses.has(from) or poses[from].place != place or c.distance_to(poses[from].position) > MOST_REACH:
 		return "out of reach"
 	if _guests[from].room < 1.0:
 		return "too many at once"
@@ -232,11 +234,11 @@ func _compare() -> void:
 
 func _note_pose(m: Array) -> void:
 	if not poses.has(m[1]) or poses[m[1]].n < m[2]:
-		poses[m[1]] = {"n": m[2], "position": m[3], "heading": m[4], "pitch": m[5], "walking": m[6]}
+		poses[m[1]] = {"n": m[2], "position": m[3], "heading": m[4], "pitch": m[5], "walking": m[6], "place": m[7]}
 
 
 func _is_pose(m: Array) -> bool:
-	return _is(m, [TYPE_INT, TYPE_INT, TYPE_INT, TYPE_VECTOR3, TYPE_FLOAT, TYPE_FLOAT, TYPE_BOOL]) and (m[3] as Vector3).is_finite() and is_finite(m[4]) and is_finite(m[5])
+	return _is(m, [TYPE_INT, TYPE_INT, TYPE_INT, TYPE_VECTOR3, TYPE_FLOAT, TYPE_FLOAT, TYPE_BOOL, TYPE_STRING]) and (m[3] as Vector3).is_finite() and is_finite(m[4]) and is_finite(m[5])
 
 
 func _is(m: Array, types: Array) -> bool:

@@ -10,7 +10,7 @@ const AMBIENT := 0.3  ## of its colour a side away from the sun shows: the scene
 ## How bright it is at `p` (0..1): is the sun over it, is the sky.
 static func light_at(scene: PlanetScene, p: Vector3) -> float:
 	var up := p.normalized()
-	var sun := PlanetScene.SUN_DIR.normalized()
+	var sun := PlanetScene.sun_now
 	var day := clampf(up.dot(sun) * 6.0 + 0.5, 0.0, 1.0)
 	var l := LEAST
 	if scene.world.raycast(p, (up + sun * 0.3).normalized(), 20.0).is_empty():

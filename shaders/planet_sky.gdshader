@@ -14,6 +14,17 @@ uniform float atm_h = 140.0;
 
 uniform vec3 beta = vec3(1.1e-4, 2.6e-4, 6.2e-4);
 
+uniform vec4 space_at[16];
+uniform vec4 space_turn[16];
+uniform vec4 space_air[16];
+uniform vec4 space_more[16];
+uniform vec4 space_sun = vec4(0.0);
+uniform vec4 space_misc = vec4(0.0, 1.0, 0.0015, 0.0);
+uniform vec4 space_stars = vec4(0.0, 0.0, 0.0, 1.0);
+uniform samplerCubeArray space_colour : filter_linear_mipmap;
+uniform samplerCubeArray space_shape : filter_linear_mipmap;
+#include "res://shaders/space_bodies.gdshaderinc"
+
 vec2 sphere(vec3 o, vec3 d, float r) {
 	float b = dot(o, d);
 	float c = dot(o, o) - r * r;
@@ -66,15 +77,25 @@ void sky() {
 			}
 		}
 	}
-	vec3 col = ins * sun_color;
+	vec3 col = ins * sun_color * space_misc.y;
 	if (!blocked) {
-		float mu = dot(d, sun);
-		col += tr * sun_color * smoothstep(0.99955, 0.99975, mu) * 30.0;
-		col += tr * sun_color * pow(max(mu, 0.0), 800.0) * 2.0;
-		vec3 cell = floor(d * 420.0);
+		float shows = 1.0;
+		if (space_sun.w > 0.0) {
+			if (!AT_CUBEMAP_PASS) {
+				float met;
+				vec4 balls = space_look(o, d, vec3(1.0, 0.96, 0.9), met);
+				shows = balls.a;
+				col += tr * (balls.rgb + space_sunlight(o, d, sun_color, balls.a));
+			}
+		} else {
+			float mu = dot(d, sun);
+			col += tr * sun_color * smoothstep(0.99955, 0.99975, mu) * 30.0;
+			col += tr * sun_color * pow(max(mu, 0.0), 800.0) * 2.0;
+		}
+		vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
 		float s = hash(cell);
 		float star = step(0.9975, s) * (0.4 + 0.6 * hash(cell + 7.0));
-		float night = clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0);
+		float night = clamp(1.0 - dot(ins * space_misc.y, vec3(6.0)), 0.0, 1.0) * shows;
 		col += vec3(star) * tr * night * 1.5;
 	}
 	COLOR = col;

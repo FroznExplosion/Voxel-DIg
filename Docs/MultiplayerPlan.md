@@ -34,6 +34,8 @@ never sent, only edits: 88 bytes for a dig, with its message.
    things are the host's, opened by one at a time.
 7. Long lists: a latecomer to a planet of 100,000 edits should get the save file first, then the rest.
 
+8. **Players on different planets** (Space.md): a pose says which planet it is on; the clock must be shared (the host's, in WELCOME and CHECK), and the host needs a world for each planet somebody is on (the core can hold several).
+
 ## Decided (the user, 2026-12-31)
 
 - **Up to 4 players, one of them the host.** A server that runs without a player comes later: nothing the host does may need its picture.

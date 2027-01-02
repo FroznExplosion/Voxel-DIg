@@ -20,6 +20,9 @@ void VoxelPlanet::_bind_methods() {
 	ClassDB::bind_static_method("VoxelPlanet", D_METHOD("get_body"), &VoxelPlanet::get_body);
 	ClassDB::bind_method(D_METHOD("create", "seed", "map_size"), &VoxelPlanet::create);
 	ClassDB::bind_method(D_METHOD("get_seed"), &VoxelPlanet::get_seed);
+	ClassDB::bind_method(D_METHOD("make_current"), &VoxelPlanet::make_current);
+	ClassDB::bind_method(D_METHOD("bake_ball", "edge"), &VoxelPlanet::bake_ball);
+	ClassDB::bind_method(D_METHOD("highest"), &VoxelPlanet::highest);
 	ClassDB::bind_method(D_METHOD("get_map_size"), &VoxelPlanet::get_map_size);
 	ClassDB::bind_method(D_METHOD("get_radius"), &VoxelPlanet::get_radius);
 	ClassDB::bind_method(D_METHOD("get_voxel_size"), &VoxelPlanet::get_voxel_size);
@@ -94,7 +97,10 @@ float VoxelPlanet::create(int seed, int map_size) {
 	const int threads = std::max(1, int(std::thread::hardware_concurrency()));
 	std::atomic<int> next{ 0 };
 	std::atomic<int32_t> hi{ INT32_MIN };
+	const vox::PlanetState planet = vox::planet_state();
+	planet_ = planet;
 	auto work = [&]() {
+		vox::set_planet_state(planet);
 		int32_t local_hi = INT32_MIN;
 		for (int row = next++; row < 6 * S; row = next++) {
 			const int f = row / S, j = row % S;
@@ -151,6 +157,115 @@ float VoxelPlanet::create(int seed, int map_size) {
 	chunk_version_.assign((map_.size() + CHUNK_UINTS - 1) / CHUNK_UINTS, version_);
 	bake_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	return float(bake_ms_);
+}
+
+void VoxelPlanet::make_current() const {
+	vox::set_planet_state(planet_);
+}
+
+// A direction on a cube map's face, as Vulkan lays them out.
+static void cube_way(int f, double u, double v, double d[3]) {
+	const double w[6][3] = { { 1, -v, -u }, { -1, -v, u }, { u, 1, v }, { u, -1, -v }, { u, -v, 1 }, { -u, -v, -1 } };
+	const double len = std::sqrt(1.0 + u * u + v * v);
+	for (int k = 0; k < 3; ++k) {
+		d[k] = w[f][k] / len;
+	}
+}
+
+Array VoxelPlanet::bake_ball(int edge) const {
+	const vox::PlanetUse use(planet_);
+	const vox::PlanetState planet = planet_;
+	const int E = std::clamp(edge, 16, 1024);
+	std::vector<PackedByteArray> colour(6), shape(6);
+	for (int f = 0; f < 6; ++f) {
+		colour[f].resize(int64_t(E) * E * 4);
+		shape[f].resize(int64_t(E) * E * 4);
+	}
+	std::vector<uint8_t *> cp(6), sp(6);
+	for (int f = 0; f < 6; ++f) {
+		cp[f] = colour[f].ptrw();
+		sp[f] = shape[f].ptrw();
+	}
+	int level = 0;
+	while ((2 * vox::PLANET_FACE_HALF / E) > (1 << (level + 1))) {
+		level++;
+	}
+	std::atomic<int> next{ 0 };
+	auto work = [&]() {
+		vox::set_planet_state(planet);
+		auto radius = [&](const double d[3], int32_t p[3], int32_t &h) {
+			vox::planet_noise_point(d, p);
+			h = gen_.planet_height(p, level);
+			return vox::planet_radius_at(double(planet.body.sea ? std::max(h, vox::PLANET_SEA_Y) : h));
+		};
+		const double eps = 1.6 / E;
+		for (int row = next++; row < 6 * E; row = next++) {
+			const int f = row / E, j = row % E;
+			for (int i = 0; i < E; ++i) {
+				double d[3], a[3], b[3];
+				cube_way(f, (i + 0.5) / E * 2.0 - 1.0, (j + 0.5) / E * 2.0 - 1.0, d);
+				int32_t p[3], q[3], h, x;
+				const double r = radius(d, p, h);
+				// Its slope, from two places beside it.
+				const int least = std::fabs(d[1]) < 0.9 ? 1 : 0;
+				double t1[3] = { least == 1 ? -d[2] : 0.0, least == 1 ? 0.0 : d[2], least == 1 ? d[0] : -d[1] };
+				const double l1 = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+				double t2[3];
+				for (double &c : t1) {
+					c /= l1;
+				}
+				t2[0] = d[1] * t1[2] - d[2] * t1[1];
+				t2[1] = d[2] * t1[0] - d[0] * t1[2];
+				t2[2] = d[0] * t1[1] - d[1] * t1[0];
+				double la = 0.0, lb = 0.0;
+				for (int k = 0; k < 3; ++k) {
+					a[k] = d[k] + t1[k] * eps;
+					b[k] = d[k] + t2[k] * eps;
+					la += a[k] * a[k];
+					lb += b[k] * b[k];
+				}
+				for (int k = 0; k < 3; ++k) {
+					a[k] /= std::sqrt(la);
+					b[k] /= std::sqrt(lb);
+				}
+				const double sa = (radius(a, q, x) - r) / (r * eps), sb = (radius(b, q, x) - r) / (r * eps);
+				double n[3], ln = 0.0;
+				for (int k = 0; k < 3; ++k) {
+					n[k] = d[k] - sa * t1[k] - sb * t2[k];
+					ln += n[k] * n[k];
+				}
+				ln = std::sqrt(ln);
+				vox::Value v = gen_.planet_top(p, h, std::hypot(sa, sb) > 0.85);
+				int rgb[3] = { int((v >> 11) & 31) * 255 / 31, int((v >> 5) & 63) * 255 / 63, int(v & 31) * 255 / 31 };
+				if (planet.body.sea && h < vox::PLANET_SEA_Y) {
+					rgb[0] = 22, rgb[1] = 62, rgb[2] = 92;
+				}
+				uint8_t *c = cp[f] + (size_t(j) * E + i) * 4, *s = sp[f] + (size_t(j) * E + i) * 4;
+				for (int k = 0; k < 3; ++k) {
+					c[k] = uint8_t(rgb[k]);
+					s[k] = uint8_t(std::clamp(int(std::lround((n[k] / ln * 0.5 + 0.5) * 255.0)), 0, 255));
+				}
+				c[3] = 255;
+				s[3] = uint8_t(std::clamp(int(std::lround((r / planet.radius_m - 0.7) * 255.0)), 0, 255));
+			}
+		}
+	};
+	std::vector<std::thread> pool;
+	for (int k = 1; k < std::max(1, int(std::thread::hardware_concurrency()) / 2); ++k) {
+		pool.emplace_back(work);
+	}
+	work();
+	for (std::thread &t : pool) {
+		t.join();
+	}
+	Array out;
+	for (int f = 0; f < 6; ++f) {
+		out.push_back(colour[f]);
+	}
+	for (int f = 0; f < 6; ++f) {
+		out.push_back(shape[f]);
+	}
+	return out;
 }
 
 void VoxelPlanet::set16(size_t k, int16_t v) {
@@ -254,7 +369,18 @@ bool VoxelPlanet::edit_texel(int f, int i, int j, const double d[3], const std::
 		}
 		runs = std::move(out);
 	}
-	const float top = runs.empty() ? -1.0e6f : runs.back().second;
+	// What stands on the ground, or was the ground. A bridge, or a ball in the air, is not in the map: it knows one height a texel,
+	// and would fill the air under it (a wall, seen from close by on a small rock).
+	constexpr float STEP = 10.0f;
+	int32_t was_p[3];
+	vox::planet_noise_point(d, was_p);
+	const float was = float(gen_.planet_height(was_p, 0));
+	float top = -1.0e6f;
+	for (const auto &run : runs) {
+		if (run.first <= std::max(was, top) + STEP) {
+			top = run.second;
+		}
+	}
 	const int16_t y = int16_t(std::clamp<long>(std::lround(top), -H_MAX, H_MAX));
 	if (y == get16(k)) {
 		return false;

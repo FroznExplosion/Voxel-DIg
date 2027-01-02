@@ -20,7 +20,7 @@ several sorts of place on it.
 - **New material:** ice (14).
 - **GPU pools** on planets are larger (rough ground over big caves filled them: bricks drawn magenta); at most 76% full at the places looked at.
 - **Checks:** `planet_body_probe` 58 (GPU against CPU on 14 of them, sea or dry, Home unchanged), `--planet-shots --part=body --body=KIND:RADIUS` 7 or 8, `--part=travel --save=FILE` 3.
-- **Not yet:** things carried from one to another; seeing one from another; flying between them; weather; plants.
+- **Not yet:** weather; plants. (Things are carried along, and one flies between them: Space.md.)
 
 ## A planet of the player's making (2027-01-01)
 

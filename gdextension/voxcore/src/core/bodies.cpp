@@ -560,6 +560,10 @@ bool BodySet::start_body(Entry &e, const JPH::Shape *shape) {
 	bcs.mAngularVelocity = JPH::Vec3(e.spin[0], e.spin[1], e.spin[2]);
 	bcs.mFriction = 0.8f;
 	bcs.mRestitution = 0.05f;
+	if (space_) {
+		bcs.mLinearDamping = bcs.mAngularDamping = 0.f;
+		bcs.mAllowSleeping = false;
+	}
 	const JPH::BodyID id = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);
 	if (id.IsInvalid()) {
 		return false;
@@ -650,6 +654,26 @@ void BodySet::take_all(std::vector<Carried> &out) {
 	waiting_shapes_.clear();
 	stats_.bodies = stats_.live = stats_.awake = 0;
 	publish();
+}
+
+bool BodySet::take_any(uint32_t id, Carried &out) {
+	for (size_t i = 0; i < entries_.size(); ++i) {
+		if (entries_[i].id == id) {
+			out = carried(entries_[i]);
+			remove(entries_[i]);
+			waiting_shapes_.erase(id);
+			entries_.erase(entries_.begin() + std::ptrdiff_t(i));
+			publish();
+			return true;
+		}
+	}
+	return false;
+}
+
+void BodySet::copy_named(std::vector<std::pair<uint32_t, Carried>> &out) const {
+	for (const Entry &e : entries_) {
+		out.emplace_back(e.id, carried(e));
+	}
 }
 
 bool BodySet::take_one(uint32_t id, Carried &out, double com[3]) {
@@ -1154,7 +1178,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 		}
 		const double lo[3] = { e.lo[0] - FOCUS_MARGIN, e.lo[1] - FOCUS_MARGIN, e.lo[2] - FOCUS_MARGIN };
 		const double hi[3] = { e.hi[0] + FOCUS_MARGIN, e.hi[1] + FOCUS_MARGIN, e.hi[2] + FOCUS_MARGIN };
-		if ((!all_shown && e.ready++ < SHOWN_WAIT) || !tc.fresh(lo, hi)) {
+		if ((!all_shown && e.ready++ < SHOWN_WAIT) || (!space_ && !tc.fresh(lo, hi))) {
 			continue;
 		}
 		if (start_body(e, it->second->shape.GetPtr())) {
@@ -1360,7 +1384,7 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	const size_t settled_drops = drop.size();
 	// Over the cap: the oldest go.
 	for (size_t i = 0; i < entries_.size(); ++i) {
-		if (entries_[i].state == Entry::LIVE && entries_[i].pose.pos[1] < entries_[i].spawn_y - DROP_BELOW) {
+		if (!space_ && entries_[i].state == Entry::LIVE && entries_[i].pose.pos[1] < entries_[i].spawn_y - DROP_BELOW) {
 			if (std::find(drop.begin(), drop.end(), i) == drop.end()) {
 				drop.push_back(i);
 			}

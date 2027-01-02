@@ -82,6 +82,7 @@ func _ready() -> void:
 	tabs.add_child(_settings_page())
 	tabs.add_child(_keys_page())
 	if scene.has_method(&"travel"):
+		tabs.add_child(_system_page())
 		tabs.add_child(_planets_page())
 		tabs.add_child(_maker_page())
 
@@ -208,6 +209,113 @@ func _keys_page() -> Control:
 	return scroll
 
 
+var _system_rows: VBoxContainer
+
+
+## The sun's planets, moons and rocks (Space): what is where, a button to be there at once; the time; the next eclipse; other systems.
+func _system_page() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Solar system"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 8)
+	scroll.add_child(list)
+	var head := Label.new()
+	head.text = "Fly up, and on to any of these: they are in the sky. Or go there at once."
+	head.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+	list.add_child(head)
+	_system_rows = VBoxContainer.new()
+	list.add_child(_system_rows)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var l := Label.new()
+	l.text = "Time"
+	l.custom_minimum_size.x = 90
+	row.add_child(l)
+	var speed := OptionButton.new()
+	speed.name = "Time_rate"
+	for t: String in Space.RATE_NAMES:
+		speed.add_item(t)
+	speed.selected = Space.rate
+	speed.item_selected.connect(func(i: int) -> void: Space.rate = i)
+	row.add_child(speed)
+	var eclipse := Button.new()
+	eclipse.name = "See_eclipse"
+	eclipse.text = "See the next eclipse from this planet"
+	eclipse.pressed.connect(func() -> void:
+		var what: String = scene.see_eclipse()
+		if what == "":
+			close()
+		else:
+			eclipse.text = what)
+	row.add_child(eclipse)
+	var rocks := Button.new()
+	rocks.name = "See_rocks"
+	rocks.text = "Go to its floating rocks"
+	rocks.pressed.connect(func() -> void:
+		var what: String = scene.see_rocks()
+		if what == "":
+			close()
+		else:
+			rocks.text = what)
+	row.add_child(rocks)
+	list.add_child(row)
+	var other := HBoxContainer.new()
+	other.add_theme_constant_override("separation", 8)
+	var o := Label.new()
+	o.text = "System"
+	o.custom_minimum_size.x = 90
+	other.add_child(o)
+	var number := SpinBox.new()
+	number.name = "System_number"
+	number.min_value = 1
+	number.max_value = 999999
+	number.value = Space.number
+	other.add_child(number)
+	var go := Button.new()
+	go.name = "System_go"
+	go.text = "Go to the system of this number (1: the first one)"
+	go.pressed.connect(func() -> void:
+		var s := SolarSystem.make(int(number.value))
+		Space.number = int(number.value)
+		var b: Dictionary = s.bodies[2 if s.number == 1 else 0]
+		if scene.travel(PlanetBodies.index_of(b.kind), b.radius, b.recipe):
+			go.text = "On the way...")
+	other.add_child(go)
+	list.add_child(other)
+	return scroll
+
+
+func _system_list() -> void:
+	for c in _system_rows.get_children():
+		c.queue_free()
+	var sp: Space = scene.space
+	for i in sp.system.bodies.size():
+		var b: Dictionary = sp.system.bodies[i]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		var l := Label.new()
+		l.text = ("    " if int(b.parent) >= 0 else "") + String(b.name)
+		l.custom_minimum_size.x = 130
+		row.add_child(l)
+		var what := Label.new()
+		what.text = "%s, %s%s" % [PlanetBodies.KINDS[PlanetBodies.index_of(b.kind)].name if b.recipe.is_empty() else "a mix", PlanetBodies.size_name(b.radius, PlanetBodies.index_of(b.kind)),
+				"" if i == sp.here else ", %.1f km away" % (sp.seen_at(i).length() / 1000.0)]
+		what.custom_minimum_size.x = 300
+		what.add_theme_color_override("font_color", Color(0.75, 0.75, 0.75))
+		row.add_child(what)
+		var go := Button.new()
+		go.name = "Body_%d" % i
+		go.text = "You are here" if i == sp.here else "Go"
+		go.disabled = i == sp.here
+		go.pressed.connect(func() -> void:
+			if scene.travel(PlanetBodies.index_of(b.kind), b.radius, b.recipe):
+				go.text = "On the way...")
+		row.add_child(go)
+		_system_rows.add_child(row)
+
+
 ## Where one can go: every kind of planet, a button a size (PlanetBodies).
 func _planets_page() -> Control:
 	var scroll := ScrollContainer.new()
@@ -218,7 +326,7 @@ func _planets_page() -> Control:
 	list.add_theme_constant_override("separation", 12)
 	scroll.add_child(list)
 	var head := Label.new()
-	head.text = "You are on: %s. Each keeps its own save, and its own things." % PlanetBodies.title()
+	head.text = "You are on: %s. Each keeps its own save; what you carry comes with you." % PlanetBodies.title()
 	head.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
 	list.add_child(head)
 	for k in PlanetBodies.KINDS.size():
@@ -332,7 +440,8 @@ func _maker_page() -> Control:
 
 
 func open_planets() -> void:
-	_tabs.current_tab = _tabs.get_node("Planets").get_index()
+	_system_list()
+	_tabs.current_tab = _tabs.get_node("Solar system" if scene.space.on else "Planets").get_index()
 	open()
 
 
@@ -375,7 +484,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _name_mode() -> void:
-	_mode.text = "This planet: creative (change to survival)" if scene.items.inv.creative else "This planet: survival (change to creative)"
+	_mode.text = "Creative (change to survival)" if scene.items.inv.creative else "Survival (change to creative)"
 
 
 func open() -> void:

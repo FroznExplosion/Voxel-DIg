@@ -3,6 +3,12 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2027-01-01: A solar system to fly through; eclipses; floating rocks
+
+[Space.md](Space.md). Before it: lamps' light thrown back no longer fades near a wall (`seen_near`); the sun in the air of caves is worked out in a grid of boxes (air pass 1.7 -> 0.3 ms in the hut, no grain, nothing trails) and never comes
+through a whole roof (`seen_roof`); no spikes hang from a roof that is not there; small planets keep their voxels to the horizon (rings to 820 m, grids to 71 degrees), cave mouths to 820 m; what is built in the air is no wall in the far map.
+Known: `cross` fails when other heavy runs go on beside it; the far map does not show bridges; an eclipse's edge is not seen running over far ground.
+
 ## 2027-01-01: Make a planet; rocks down to 10 m; what was seen on small planets put right
 
 [PlanetBodies.md](PlanetBodies.md): any mix of ground, colours, landmark, caves, air, sea and ore. F1: frames, processor, memory and the card's memory top right (`StatsCorner`, `VoxCore.memory`).
