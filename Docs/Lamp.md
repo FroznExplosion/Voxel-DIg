@@ -52,6 +52,13 @@ Seen by the user: a fog in caves, blots of light on their walls, grain and smear
 - It does not know the shade one 5 cm step throws on the next: on open ground light thrown back is some 0.03 of the ambient light too bright.
 - **Cost of light thrown back** in a cave: 0.7 ms without, 2.0 with (1.4 before this); with a flashlight 2.3. Setting `bounce_light` turns it off. Picture test: `--planet-shots --part=cave_light` (`--bounce-view`: that light alone).
 
+## Light kept by place (2027-01-02)
+
+What the sky pass's rays find in the dark (open sky, light thrown back) is gathered in cells of the world (`shaders/light_cells.glslinc`): 0.3 m wide near by, wider with the distance, one for each way a face looks, 131072 of them in a table by hash (8 MB).
+Before, each texel had its own few rays: where one in fifty out of a cave finds the sky that stood as grain, other grain at every step, and a dig anywhere stirred it. Now a picture taken while walking is 3% off the same one standing (16% before in the worst run),
+and a dig out of sight changes nothing. A texel whose cells know its light traces a quarter of the rays: in a cave with light thrown back 1.07 ms (1.87), with a flashlight 1.3 (2.4), without 0.40 (0.51). A swung light: half a frame's memory.
+The part of thrown-back light that comes "from all round" (ROUND) is gone under the open sky: the ground behind a flashlight shone. Tests: `--planet-shots --part=cave_grain|lamp_back`, 2 each. All of it is compute shaders: no ray tracing hardware is used.
+
 ## Pitch black
 
 - **Setting `cave_dark`:** Pitch black, what sees no sky keeps none of its light (**the default**, the user's choice of 2026-12-24), or Dim, 15%. It needs `ambient_shade` at Corners and

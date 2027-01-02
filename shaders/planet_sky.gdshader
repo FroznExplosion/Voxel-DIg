@@ -25,6 +25,7 @@ uniform samplerCubeArray space_colour : filter_linear_mipmap;
 uniform samplerCubeArray space_shape : filter_linear_mipmap;
 uniform vec4 space_shade = vec4(0.0);
 uniform vec4 space_eye = vec4(1.0);
+uniform vec4 space_glow[17];
 #include "res://shaders/space_shade.gdshaderinc"
 #include "res://shaders/space_bodies.gdshaderinc"
 

@@ -13,6 +13,7 @@ const NEAR_M := 430.0
 const BACK_M := 480.0  ## from here on the mesh comes back
 const GONE_M := 560.0
 const FADE_S := 0.6
+const HIGH := [0.12, 60.0, 0.35, 180.0]  ## from the ground none is seen: they come between these heights (a share of the planet's radius, and metres)
 const SIZES := [1.2, 8.0]  ## radius, metres: most are small
 const SIDE := 5  ## squares along a face of a far rock
 
@@ -227,7 +228,7 @@ func _put(one: Dictionary) -> void:
 	_img.set_pixel(one.index, 1, Color(q.x, q.y, q.z, q.w))
 
 
-func _show_far(delta: float, _p: Vector3) -> void:
+func _show_far(delta: float, p: Vector3) -> void:
 	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
@@ -259,7 +260,12 @@ func _show_far(delta: float, _p: Vector3) -> void:
 		return
 	var scene := space.scene
 	_far.global_transform = Transform3D(space.turn().inverse(), Vector3.ZERO)
+	var r := scene.planet.get_radius()
+	_mat.set_shader_parameter("all_show", smoothstep(HIGH[0] * r + HIGH[1], HIGH[2] * r + HIGH[3], p.length() - r))
 	_mat.set_shader_parameter("sun_dir", PlanetScene.sun_now)
+	var sun := space.seen_at(-1)
+	_mat.set_shader_parameter("space_shade", space.shade_here)
+	_mat.set_shader_parameter("space_sun", Vector4(sun.x, sun.y, sun.z, SolarSystem.SUN_RADIUS))
 	_mat.set_shader_parameter("planet_radius", scene.planet.get_radius())
 	var l := scene.light_now
 	_mat.set_shader_parameter("sun_color", Vector3(l[0].r, l[0].g, l[0].b))

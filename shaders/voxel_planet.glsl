@@ -45,6 +45,7 @@ layout(set = 0, binding = 10, std140) uniform SpaceBodies {  // as voxel_air.gls
 	vec4 space_stars;
 	vec4 space_shade;
 	vec4 space_eye;
+	vec4 space_glow[17];
 };
 #include "space_shade.gdshaderinc"
 layout(set = 0, binding = 11) uniform samplerCubeArray space_colour;
@@ -372,7 +373,7 @@ void main() {
 		const float seen = space_shadow(p);
 		lit *= lit > 0.0 ? cloud_shadow(p, sun, pc.air) * seen : 1.0;
 		// (The sky's light comes as it is at the camera.)
-		ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * (0.15 + 0.85 * day) * (space_shade.w > 0.0 ? space_soft(seen) / max(space_eye.y, 0.01) : 1.0);
+		ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * (0.15 + 0.85 * day) * (space_shade.w > 0.0 ? space_soft(seen) / max(space_eye.y, 0.01) : 1.0) * (1.0 + space_moonlight(space_glow[16], p, n, sun));
 		color = albedo * (pc.sun_color.rgb * lit + ambient);
 	}
 	bool drawn = t_solid < 1e29;

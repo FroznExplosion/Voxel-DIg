@@ -4,8 +4,9 @@
 // middle of the planet the player is at, along its own axes.
 // (Before it space_shade.gdshaderinc.) The includer has (Space.frame): vec4 space_at[] (middle, radius), space_turn[] (a quaternion: from here to its own axes),
 // space_air[] (its air's colour, how much of it), space_more[] (the highest ground over the radius, its layer, the air's height over
-// the radius, -), space_sun (the sun's middle, radius; 0: none of this), space_misc (how many, the sun's light here, a pixel's
-// angle, the radius of the planet here), space_stars (a quaternion: from here to where the stars are); samplerCubeArray space_colour, space_shape.
+// the radius, how near the player is to it, 0 to 1), space_sun (the sun's middle, radius; 0: none of this), space_misc (how many, the sun's light here, a pixel's
+// angle, the radius of the planet here), space_stars (a quaternion: from here to where the stars are), space_glow[] (what the planet or
+// moon beside it throws on it of the sun's light: direction times strength; the last: on the planet here); samplerCubeArray space_colour, space_shape.
 #define SPACE_MOST 16
 
 vec3 space_rotate(vec4 q, vec3 v) {
@@ -25,14 +26,19 @@ float space_sun_seen(vec3 p, int me) {
 			continue;
 		}
 		vec4 b = i < 0 ? vec4(0.0, 0.0, 0.0, space_misc.w) : space_at[i];
+		// These planets are so big beside their moons' ways that every full moon stood in its planet's shadow, and there was none to see: from afar
+		// that shadow is a third as wide, and passes over the moon in a minute or two. Near the moon it is what it is.
+		bool planets = b.w > space_at[me].w;
+		float edge = planets ? 0.4 : SHADE_EDGE;
+		b.w *= planets ? mix(0.35, 1.0, space_more[me].w) : 1.0;
 		vec3 to = b.xyz - p;
 		float along = dot(to, s);
 		if (along <= 0.0 || along >= far) {
 			continue;
 		}
 		float off = length(to - s * along);
-		if (off < b.w + along * wide) {
-			seen *= space_past(off, b.w, along * wide);
+		if (off < b.w * (1.0 + edge) + along * wide) {
+			seen *= space_past(off, b.w, along * wide, edge);
 		}
 	}
 	return seen;
@@ -84,8 +90,13 @@ vec4 space_look(vec3 o, vec3 d, vec3 sunlight, out float met) {
 				vec3 s = normalize(space_sun.xyz - at);
 				float day = smoothstep(-0.08, 0.06, dot(up, s));
 				float seen = day > 0.0 ? space_sun_seen(at, i) : 0.0;
-				vec3 c = albedo * sunlight * (air > 0.0 ? 1.0 : 1.5) *  // (as PlanetScene.set_sun)
-						 (vec3(max(dot(normal, s), 0.0) * seen * day) + vec3(0.30, 0.34, 0.42) * (air > 0.0 ? 1.0 : 0.25) * (0.15 + 0.85 * day * seen));  // (its night as light as it is there)
+				float near = space_more[i].w;
+				if (air <= 0.0) {  // (PlanetScene.set_sun has 1.5; from afar a moon is the brightest thing of the night, and its dark plains are grey)
+					albedo = mix(mix(albedo, vec3(0.30, 0.30, 0.31), 0.3) * 2.3, albedo, near);
+				}
+				vec3 c = albedo * sunlight * (air > 0.0 ? 1.0 : 1.5) *
+						 (max(dot(normal, s), 0.0) * day * (vec3(seen) + (1.0 - seen) * (1.0 - near) * vec3(0.16, 0.05, 0.02))  // (in its planet's shadow: copper) + vec3(0.30, 0.34, 0.42) * (air > 0.0 ? 1.0 : 0.25) * (0.15 + 0.85 * day * seen)  // (its night as light as it is there)
+						 + vec3(0.85, 0.95, 1.1) * max(dot(normal, space_glow[i].xyz), 0.0));
 				// Its air before its ground: more of it towards the edge.
 				float haze = air * (0.26 + 0.70 * pow(1.0 - max(-dot(d, up), 0.0), 3.0));
 				c = mix(c, space_air[i].rgb * sunlight * (0.5 * day * seen), haze);

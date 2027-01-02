@@ -3,6 +3,10 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2027-01-02: Cave light without grain, and cheaper; moonlight; still on rocks
+
+[Lamp.md](Lamp.md) "Light kept by place"; [Space.md](Space.md) "Light from moons and planets".
+
 ## 2027-01-02: Light in caves; an eclipse's shadow; real orbits; rocks to walk on
 
 [Lamp.md](Lamp.md) "The sun in caves": no fog, no blots, shafts without grain, no lamp light through walls. [Space.md](Space.md): 5 to 30 km between planets, days of 33 to 47 minutes (89 on Cinder), years and moons by Kepler; an eclipse's round shadow runs over

@@ -10,6 +10,12 @@ uniform vec3 sun_color = vec3(1.0);
 uniform vec3 sky_color = vec3(0.38, 0.46, 0.6);
 uniform vec3 ground_color = vec3(0.22, 0.2, 0.18);
 uniform float planet_radius = 2000.0;
+uniform float all_show = 1.0;  // none from the ground: they made the sky busy
+
+uniform vec4 space_shade = vec4(0.0);  // (an eclipse: as on the voxels)
+uniform vec4 space_sun = vec4(0.0);
+uniform vec4 space_eye = vec4(1.0);
+#include "res://shaders/space_shade.gdshaderinc"
 
 varying flat float show;
 varying vec3 normal_w;
@@ -23,12 +29,12 @@ void vertex() {
 	int i = int(UV.x + 0.5);
 	vec4 mid = texelFetch(rocks, ivec2(i, 0), 0);
 	vec4 q = texelFetch(rocks, ivec2(i, 1), 0);
-	VERTEX = mid.xyz + turn(q, VERTEX);
-	normal_w = mat3(MODEL_MATRIX) * turn(q, NORMAL);
-	place = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float far = length((MODEL_MATRIX * vec4(mid.xyz, 1.0)).xyz - CAMERA_POSITION_WORLD);
 	float px = UV.y / far * abs(PROJECTION_MATRIX[1][1]) * 0.5 * VIEWPORT_SIZE.y;  // its radius on the screen
-	show = mid.w * smoothstep(0.5, 1.4, px);
+	VERTEX = mid.xyz + turn(q, VERTEX) * max(1.0, 0.7 / px);  // (or the far ones would flicker between two points of the picture)
+	normal_w = mat3(MODEL_MATRIX) * turn(q, NORMAL);
+	place = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	show = mid.w * all_show * smoothstep(0.22, 0.75, px);
 	if (show <= 0.0) {
 		VERTEX = vec3(0.0);  // (all its corners in one point: nothing is drawn)
 	}
@@ -46,5 +52,6 @@ void fragment() {
 	vec3 w = normalize(normal_w);
 	vec3 up = night ? -sun_dir : sun_dir;
 	vec3 ambient = mix(ground_color, sky_color, dot(w, up) * 0.5 + 0.5) * (night ? 0.15 : 1.0);
-	ALBEDO = c * (ambient + (night ? vec3(0.0) : sun_color * max(dot(w, sun_dir), 0.0)));
+	float seen = space_shadow(place);
+	ALBEDO = c * (ambient * space_soft(seen) + seen * (night ? vec3(0.0) : sun_color * max(dot(w, sun_dir), 0.0)));
 }

@@ -91,8 +91,13 @@ layout(set = 0, binding = 9, std140) uniform SpaceBodies {
 	vec4 space_stars;
 	vec4 space_shade;
 	vec4 space_eye;
+	vec4 space_glow[17];
 };
 #include "space_shade.gdshaderinc"
+#define CELLS_BINDING 10
+#include "light_cells.glslinc"
+vec3 g_place;  // the pixel's, from the planet's middle
+uint g_way;  // which way its face looks, as the cells name it; 255: a loose piece's
 #endif
 
 #define SLOTS_PER_RING 4096u
@@ -184,7 +189,19 @@ float sky_share(ivec2 px, float id, float wide) {
 		g_thrown /= weights;
 		return sum / weights;
 	}
-	// None of the four: a face a pixel or two wide. Any near it, and the nearest in height most.
+	// None of the four: a face a pixel or two wide.
+#ifdef PLANET
+	// In a cave the cells know its light; by whichever face was near on the screen it flickered.
+	if (g_way < 8u) {
+		float sure;
+		const vec4 c = cell_light(g_place, g_way, distance(g_place, scene_mat3x4(scene.data.inv_view_matrix)[3].xyz), sure);
+		if (sure >= 1.0 && c.w < 0.4) {
+			g_thrown = (pc.flags & FLAG_BOUNCE) != 0u ? c.rgb : vec3(0.0);
+			return c.w;
+		}
+	}
+#endif
+	// Any near it, and the nearest in height most.
 	sum = 0.0;
 	weights = 0.0;
 	g_thrown = vec3(0.0);
@@ -192,7 +209,8 @@ float sky_share(ivec2 px, float id, float wide) {
 		for (int i = -2; i <= 3; i++) {
 			const ivec2 q = clamp(base + ivec2(i, j), ivec2(0), last);
 			const vec2 t = imageLoad(in_sky, q).rg;
-			const float w = t.g < 0.0 ? 0.0 : same_surface(id, t.g, wide) + 1e-4;
+			// (Before any other, one that looks the same way: in a cave those near by have the same light, and thin edges flickered by the others'.)
+			const float w = t.g < 0.0 ? 0.0 : same_surface(id, t.g, wide) + (int(t.g) >> 8 == int(id) >> 8 ? 0.02 / (1.0 + float(i * i + j * j)) : 1e-5);
 			g_thrown += w * thrown_at(q);
 			sum += w * t.r;
 			weights += w;
@@ -216,15 +234,26 @@ void main() {
 	vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);  // metres from the camera
 	float share = pc.sun_dir.w;
 	float corner = 1.0;
+	float moon = 0.0;  // what a moon or a planet in the night sky adds
 	float air = 1.0;  // the fog's light: it is the sky's too
 	const bool sky = (pc.flags & FLAG_SKY) != 0u;
 	const float wide = voxel_wide(length(rel));
 	const float corners = pc.sun_color.w * smoothstep(CORNER_NONE_PX, CORNER_FULL_PX, wide);
+#ifdef PLANET
+	if (pc.sun_dir.w >= 1.0 && space_glow[16].xyz != vec3(0.0)) {
+		moon = space_moonlight(space_glow[16], scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel, normalize(imageLoad(in_normal, px).xyz * 2.0 - 1.0), normalize(pc.sun_dir.xyz));
+	}
+#endif
 	if (sky || corners > 0.0) {
 #ifdef PLANET
 		pl_chart(pc.chart, g_N, g_U, g_V);
 #endif
 		const vec4 normal = imageLoad(in_normal, px);
+#ifdef PLANET
+		const uint code = uint(round(normal.a * 255.0));
+		g_place = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel;
+		g_way = code == 255u ? 255u : (code >> 3u) & 7u;
+#endif
 		const Surface s = surface_at(rel, normalize(normal.xyz * 2.0 - 1.0), uint(round(normal.a * 255.0)));
 		if (s.found && corners > 0.0) {
 			corner = 1.0 - corners * corner_dark(s.piece, s.L, s.cell, s.at, s.axis);
@@ -233,6 +262,7 @@ void main() {
 		if (sky) {
 			const float open = sky_share(px, surface_id(s), wide);
 			g_thrown *= corner;
+			moon *= corner * smoothstep(0.0, 0.5, open);
 			share *= mix(pc.sky.x, 1.0, min(open * dark_eyes(open, pc.sky.y), 1.0));
 			air = (pc.flags & FLAG_FOGGED) == 0u ? 1.0 : air_light(open_around(px, open), pc.sky.y, pc.sky.x);
 		}
@@ -250,7 +280,7 @@ void main() {
 #ifdef PLANET
 	seen = space_shadow(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel);  // (an eclipse)
 #endif
-	if (share >= 1.0 && !add_sun && g_thrown == vec3(0.0) && seen >= 1.0) {
+	if (share >= 1.0 && !add_sun && g_thrown == vec3(0.0) && moon == 0.0 && seen >= 1.0) {
 		return;  // nothing is hidden
 	}
 	vec4 color = imageLoad(out_color, px);
@@ -258,7 +288,7 @@ void main() {
 	if ((pc.flags & FLAG_FOGGED) != 0u && (scene.data.flags & 16u) != 0u) {  // SCENE_DATA_FLAGS_USE_FOG
 		fog = fog_part(rel);
 	}
-	color.rgb -= (1.0 - share - g_thrown) * max(color.rgb - fog, vec3(0.0)) + (1.0 - air) * fog;
+	color.rgb -= (1.0 - share - g_thrown - moon * vec3(0.9, 1.0, 1.1)) * max(color.rgb - fog, vec3(0.0)) + (1.0 - air) * fog;
 #ifdef PLANET
 	color.rgb *= space_soft(seen);
 #endif
