@@ -3,6 +3,11 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2027-01-02: Light in caves; an eclipse's shadow; real orbits; rocks to walk on
+
+[Lamp.md](Lamp.md) "The sun in caves": no fog, no blots, shafts without grain, no lamp light through walls. [Space.md](Space.md): 5 to 30 km between planets, days of 33 to 47 minutes (89 on Cinder), years and moons by Kepler; an eclipse's round shadow runs over
+the ground; looking up one flies straight out; out of fly mode one falls or floats; floating rocks pull by their size, are walked and built on, and are seen from kilometres off. New: `rocks_probe` 10, `--planet-shots --space --part=space_walk` 8, `space_belt` 2, `space_up` 1, `rock_cut` 1.
+
 ## 2027-01-01: A solar system to fly through; eclipses; floating rocks
 
 [Space.md](Space.md). Before it: lamps' light thrown back no longer fades near a wall (`seen_near`); the sun in the air of caves is worked out in a grid of boxes (air pass 1.7 -> 0.3 ms in the hut, no grain, nothing trails) and never comes

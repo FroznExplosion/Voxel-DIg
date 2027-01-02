@@ -243,6 +243,7 @@ func _ready() -> void:
 	if Space.eclipse_next and space.on:
 		Space.eclipse_next = false
 		see_eclipse()
+		Space.time -= 25.0  # (the ground is still being made)
 		_build_rings(camera.global_position)
 	_last_cam = camera.global_position  # no jump: the rings are around it already
 
@@ -956,10 +957,13 @@ func see_eclipse(go := false) -> String:
 		Space.eclipse_next = true
 		return "On the way..." if travel(PlanetBodies.index_of(b.kind), b.radius, b.recipe) else "This planet could not be saved, so you stay."
 	var d: Vector3 = e.way
-	# From when the first bit of the sun is gone.
+	# From when the first bit of the sun is gone, or, where that goes on for long, from a minute and a half before it is nearly all gone.
 	var spot := d * maxf(planet.surface_radius(d), planet.get_radius())
 	var t: float = e.time
-	while t > float(e.time) - 600.0 and space.sun_seen(spot, t) < 0.995:
+	while t > float(e.time) - 3000.0 and space.sun_seen(spot, t) < 0.08:
+		t -= 3.0
+	var dark := t
+	while t > dark - 90.0 and space.sun_seen(spot, t) < 0.995:
 		t -= 3.0
 	Space.time = t - 5.0 * maxf(Space.RATES[Space.rate], 0.5)
 	if is_walking():

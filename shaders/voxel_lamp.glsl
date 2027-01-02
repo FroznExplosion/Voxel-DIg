@@ -298,7 +298,7 @@ void main() {
 			continue;
 		}
 		float w = strong * slope * light_bright(it);
-		if (shadows && FILL == 0.0 && w <= 0.0004) {
+		if (shadows && FILL == 0.0 && w <= 0.002) {
 			continue;  // (too little to see, and no ray is asked for it)
 		}
 		if (!shadows || (w <= 0.002 && FILL > 0.0)) {

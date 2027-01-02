@@ -160,8 +160,8 @@ func _run() -> void:
 		await _body()
 	if part.begins_with("seen_") or part.begins_with("space"):
 		await call("_" + part)
-	if part == "rock_cut":
-		await _rock_cut()
+	if part in ["rock_cut", "cave_light", "eclipse_go"]:
+		await call("_" + part)
 	if part == "travel":
 		if await _travel():
 			return  # the scene starts again
@@ -738,7 +738,8 @@ func _caves() -> void:
 		cam.look_from(land * (ground + 40.0), land * ground + land.cross(Vector3.RIGHT))
 		await _settled()
 		scene.set_walking(true)
-		await get_tree().create_timer(1.0).timeout
+		await _wait(func() -> bool: return scene.walker.grounded, 8000)  # (since 2027-01-02 one falls from where one is)
+		await get_tree().create_timer(0.3).timeout
 		var off := scene.walker.feet.length() - ground
 		var state := "grounded %s, waiting %s" % [scene.walker.grounded, scene.walker.waiting]
 		scene.set_walking(false)
@@ -4107,16 +4108,17 @@ func _space_walk() -> void:
 	check("a jump, and down again", high and sw.grounded, "")
 	# Built on, and a torch.
 	await _frames(30)
-	var fwd := ahead
+	var fwd := (-cam.global_basis.z).slide(sw.up).normalized()  # (the view turned with the rock)
 	cam.global_basis = Basis.looking_at((fwd * 1.6 - sw.up * 1.5).normalized(), sw.up)
 	scene.items.inv.set_slot(scene.items.inv.main_addr(), ItemStack.make(&"dirt", 64))
 	scene.items.inv.active_slot = 0
 	scene.tool.size_index = 1
 	var vox: int = (now.call() as Dictionary).voxels
+	var aimed: Dictionary = scene.tool._aim(60.0)
 	var built := scene.tool.use(false)
 	await _wait(func() -> bool: return int(belt.rocks.get_stats().digging) == 0, 5000)
 	await _frames(20)
-	check("built on it", built and int((now.call() as Dictionary).voxels) > vox + 200, "%d voxels more" % (int((now.call() as Dictionary).voxels) - vox))
+	check("built on it", built and int((now.call() as Dictionary).voxels) > vox + 200, "%d voxels more; %s, aimed at %s" % [int((now.call() as Dictionary).voxels) - vox, built, aimed.get("rock", aimed)])
 	scene.items.inv.set_slot(scene.items.inv.main_addr(), ItemStack.make(&"torch", 4))
 	var hit: Dictionary = scene.tool._aim(8.0)
 	var put: bool = scene.items.put_down(scene.items.inv.main_addr(), hit)
@@ -4261,3 +4263,44 @@ func _space_up() -> void:
 		print("[planet]    looking %.0f degrees up: %.0f m flown, the way turned %.1f degrees, now %.0f m up; at most %.2f degrees in a frame" % [deg, cam.global_position.distance_to(from), turned, cam.altitude, most])
 		cam.scripted = true
 	check("level, the view keeps to the ground; over the horizon the way out is straight", got[0] > got[1] and got[1] > got[2] and got[0] > 0.5 and got[2] < 0.5 and got[3] < 0.5, str(got))
+
+
+## From a planet without a moon the menu's button goes to where an eclipse comes soonest (`--space --body=desert:800`; the scene starts anew there).
+func _eclipse_go() -> void:
+	await _frames(30)
+	if scene.space.system.bodies[scene.space.here].name == "Dune":
+		print("[planet]    ", scene.see_eclipse())
+		print("[planet]    ", scene.see_eclipse(true))
+		await _frames(600)
+		return
+	scene.camera.scripted = true
+	var e := scene.space.next_eclipse()
+	print("[planet]    now %.0f, the next one %s" % [Space.time, e])
+	for k in 12:
+		print("[planet]       %.0f s on: %.2f of the sun" % [k * 20.0 - 40.0, scene.space.sun_seen(scene.camera.global_position, Space.time + k * 20.0 - 40.0)])
+	await _wait_settled()
+	var a := scene.space.sun_seen_here
+	await get_tree().create_timer(12.0).timeout
+	await _shot_here("eclipse_go")
+	check("the player is where an eclipse begins", a > 0.5 and scene.space.sun_seen_here < a and scene.space.sun_seen_here < 0.97, "on %s, %.2f of the sun, then %.2f" % [scene.space.system.bodies[scene.space.here].name, a, scene.space.sun_seen_here])
+
+
+## Rocks dug before (`--space --save=FILE`) are still there, and can be gone to.
+func _space_kept() -> void:
+	var belt: RockBelt = scene.space.belt
+	await _wait(func() -> bool: return belt._far != null, 30000)
+	var kept := belt.rocks.get_kept()
+	scene.camera.scripted = true
+	var found := 0
+	var keys := {}
+	for k: Dictionary in kept:
+		keys[k.key] = k.at
+	for key: int in keys:
+		var p: Vector3 = scene.space.turn().inverse() * (keys[key] as Vector3)
+		scene.camera.look_from(p * 1.02, p)
+		scene.camera.space = true
+		await _wait(func() -> bool: return belt.rocks.has(key), 4000)
+		await _frames(30)
+		found += 1 if belt.rocks.get_rocks().any(func(r: Dictionary) -> bool: return r.key == key) else 0
+	await _shot_here("space_kept")
+	check("every rock dug before is there", found == keys.size(), "%d of %d rocks (%d pieces)" % [found, keys.size(), kept.size()])

@@ -48,6 +48,8 @@ func begin() -> void:
 	_list()
 	var was := {}
 	for k: Dictionary in rocks.get_kept():
+		if not all.has(k.key) and int(k.key) / 1600000 == space.here:
+			_add_one(int(k.key) / 16 % 100000, int(k.key) % 16)  # (dug when the belt was wider: it is where it was left)
 		if all.has(k.key) and (not was.has(k.key) or k.voxels > was[k.key]):
 			was[k.key] = k.voxels
 			all[k.key].at = k.at
@@ -60,22 +62,29 @@ func begin() -> void:
 ## Every rock of the belt, as it is made.
 func _list() -> void:
 	all.clear()
-	var ax := _axes()
-	var cells := int(TAU * out / CELL_M)
-	for cell in cells:
+	for cell in _cells():
 		for j in IN_CELL:
-			var key := (space.here * 100000 + cell) * 16 + j
-			var rng := RandomNumberGenerator.new()
-			rng.seed = hash([Space.number, key])
-			if rng.randf() < 0.25:
-				continue
-			var a := (cell + rng.randf()) / cells * TAU
-			var r := out + rng.randf_range(-WIDE_M, WIDE_M)
-			var at := ax[0] * cos(a) * r + ax[1] * sin(a) * r + ax[2] * rng.randf_range(-THICK_M, THICK_M)
-			var size_ := lerpf(SIZES[0], SIZES[1], pow(rng.randf(), 1.7))
-			var spin := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * 0.14 / sqrt(size_)
-			var drift := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * 0.08
-			all[key] = {"index": all.size(), "seed": rng.randi() & 0x7FFFFFFF, "size": size_, "at": at, "turned": Basis(), "spin": spin, "drift": drift, "show": 1.0}
+			_add_one(cell, j)
+
+
+func _cells() -> int:
+	return int(TAU * out / CELL_M)
+
+
+func _add_one(cell: int, j: int) -> void:
+	var key := (space.here * 100000 + cell) * 16 + j
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Space.number, key])
+	if rng.randf() < 0.25:
+		return
+	var ax := _axes()
+	var a := (cell + rng.randf()) / _cells() * TAU
+	var r := out + rng.randf_range(-WIDE_M, WIDE_M)
+	var at := ax[0] * cos(a) * r + ax[1] * sin(a) * r + ax[2] * rng.randf_range(-THICK_M, THICK_M)
+	var size_ := lerpf(SIZES[0], SIZES[1], pow(rng.randf(), 1.7))
+	var spin := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * 0.14 / sqrt(size_)
+	var drift := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * 0.08
+	all[key] = {"index": all.size(), "seed": rng.randi() & 0x7FFFFFFF, "size": size_, "at": at, "turned": Basis(), "spin": spin, "drift": drift, "show": 1.0}
 
 
 func let_go() -> void:
@@ -176,9 +185,6 @@ func _around(p: Vector3) -> void:
 			_fading[key] = true
 		_put(one)
 	rocks.keep_near(q, GONE_M)
-	var high := q.dot(_axes()[2])
-	if absf(high) > NEAR_M + THICK_M * 2.0 or absf(q.length() - out) > NEAR_M + WIDE_M * 2.0 + absf(high):
-		return
 	for key: int in all:
 		var one: Dictionary = all[key]
 		if one.at.distance_to(q) < NEAR_M and not _here.has(key) and not rocks.has(key):

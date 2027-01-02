@@ -58,7 +58,7 @@ static func _year(orbit: float) -> float:
 
 ## ... and a moon round a planet.
 static func _month(radius: float, orbit: float) -> float:
-	return 14.0 * 60.0 * pow(orbit / radius, 1.5)
+	return 10.0 * 60.0 * pow(orbit / radius, 1.5)
 
 
 ## From one noon to the next, s: 32 minutes on Home.

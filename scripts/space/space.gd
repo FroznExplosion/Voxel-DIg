@@ -62,7 +62,7 @@ static func read(players_own: bool) -> void:
 	var c := ConfigFile.new()
 	if c.load(FILE) == OK:
 		number = maxi(1, int(c.get_value("universe", "number", 1)))
-		time = maxf(0.0, float(c.get_value("universe", "time", 0.0)))
+		time = float(c.get_value("universe", "time", 0.0))
 		rate = clampi(int(c.get_value("universe", "rate", 2)), 0, RATES.size() - 1)
 	else:
 		_new = true
