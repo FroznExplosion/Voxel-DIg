@@ -202,4 +202,4 @@ func _apply() -> void:
 	var fwd := (_heading * cos(_pitch) + up * sin(_pitch)).normalized()
 	var right := fwd.cross(up).normalized()
 	var cam_up := right.cross(fwd)
-	global_transform.basis = Basis(right, cam_up, -fwd).rotated(fwd, -_roll) if _roll != 0.0 else Basis(right, cam_up, -fwd)
+	global_transform.basis = Basis(right, cam_up, -fwd).rotated(fwd, _roll) if _roll != 0.0 else Basis(right, cam_up, -fwd)

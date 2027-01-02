@@ -3752,3 +3752,62 @@ func _space_menu() -> void:
 	await get_tree().create_timer(2.0).timeout
 	var turned := rad_to_deg(was.angle_to(PlanetScene.sun_now))
 	check("the sun goes round with the clock", turned > 1.0 and turned < 6.0, "%.2f degrees in 2 s at 4 times" % turned)
+
+
+## Flown by the keys and the mouse (`--space`): up into space, the view turned about, and down again: it never jumps, it is faster the
+## further out, and it is level over the ground.
+func _space_fly() -> void:
+	var cam := scene.camera
+	var press := func(code: Key, on: bool) -> void:
+		var e := InputEventKey.new()
+		e.keycode = code
+		e.physical_keycode = code
+		e.pressed = on
+		Input.parse_input_event(e)
+	var d := PlanetScene.sun_now
+	var r := scene.planet.get_radius()
+	cam.look_from(d * (maxf(scene.planet.surface_radius(d), r) + 10.0), d * r * 3.0 + d.cross(Vector3.UP) * 900.0)
+	await _wait_settled()
+	cam.scripted = false
+	var got := {"most": 0.0, "fastest": 0.0, "was": cam.global_basis}  # (a lambda has copies of plain values)
+	var modes := []
+	var seen := func() -> void:
+		got.most = maxf(got.most, rad_to_deg(Quaternion((got.was.inverse() * cam.global_basis).orthonormalized()).get_angle()))
+		got.was = cam.global_basis
+		got.fastest = maxf(got.fastest, cam.speed)
+		if modes.is_empty() or modes.back() != cam.space:
+			modes.append(cam.space)
+	press.call(KEY_W, true)
+	var t := Time.get_ticks_msec()
+	while cam.global_position.length() < r * 5.0 and Time.get_ticks_msec() - t < 40000:
+		await get_tree().process_frame
+		seen.call()
+	press.call(KEY_W, false)
+	var up_s := (Time.get_ticks_msec() - t) / 1000.0
+	var out := cam.global_position.length() / r
+	# About, by the mouse, over and sideways, until the planet is before it.
+	cam._captured = true
+	for k in 400:
+		var to := cam.global_basis.inverse() * (-cam.global_position).normalized()
+		if to.z < -0.995:
+			break
+		var e := InputEventMouseMotion.new()
+		e.relative = Vector2(signf(to.x if absf(to.x) > 0.02 else 1.0) * 8.0, -signf(to.y) * 5.0)
+		cam._unhandled_input(e)
+		await get_tree().process_frame
+		seen.call()
+	cam._captured = false
+	press.call(KEY_W, true)
+	t = Time.get_ticks_msec()
+	while cam.altitude > 120.0 and Time.get_ticks_msec() - t < 40000:
+		await get_tree().process_frame
+		seen.call()
+	press.call(KEY_W, false)
+	for k in 240:
+		await get_tree().process_frame
+		seen.call()
+	var tilt := rad_to_deg(asin(clampf(cam.global_basis.x.dot(cam.global_position.normalized()), -1.0, 1.0)))
+	check("up into space by the keys, and faster the further out", out >= 4.9 and got.fastest > 900.0, "%.1f radii out in %.1f s, at most %.0f m/s" % [out, up_s, got.fastest])
+	check("the view never jumps", got.most < 6.0 and got.most > 0.5, "at most %.2f degrees from one frame to the next" % got.most)
+	check("down again it is level", modes == [false, true, false] and absf(tilt) < 1.0 and cam.altitude < 200.0, "%s, %.2f degrees of tilt, %.0f m up" % [modes, tilt, cam.altitude])
+	cam.scripted = true

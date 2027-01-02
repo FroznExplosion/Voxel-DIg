@@ -32,4 +32,4 @@ number makes one: 3 to 5 planets, 60% of them of a mix of their own, moons, rock
 
 ## Tests
 
-`--space` switches the system on in a test. `--planet-shots --part=space` 4, `space_flight [--to=N]` 6 to 8, `space_rocks` 8, `space_menu` 2; `solar_system_probe` 7, `two_planets_probe` 8. Without `--space` the sun stands still as it did.
+`--space` switches the system on in a test. `--planet-shots --part=space` 4, `space_flight [--to=N]` 6 to 8, `space_rocks` 8, `space_menu` 2, `space_fly` 3; `solar_system_probe` 7, `two_planets_probe` 8. Without `--space` the sun stands still as it did.
