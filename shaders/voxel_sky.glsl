@@ -66,6 +66,12 @@ layout(set = 0, binding = 13, std140) uniform DayLight {  // VoxelRenderer::run_
 #define RING_VALUES
 #endif
 
+#ifdef PLANET
+#define CELLS_BINDING 17
+#include "light_cells.glslinc"
+#define CELL_FRAMES 100.0  // in a cell's mean of light thrown back
+#endif
+
 struct Object {  // as voxel_objects.glsl
 	vec4 rot[3];
 	vec4 prev_rot[3];
@@ -95,7 +101,7 @@ layout(push_constant, std430) uniform Params {
 	uint frame;
 	uint objects;   // loose pieces in objects[]
 	uint before;    // 1: sky_before is last frame's
-	uint soft;      // 0: TRACE, 1: SOFT
+	uint soft;      // 0: TRACE, 1: SOFT, 2 (between them): CELLS
 	uint rays;      // the most rays in the long average
 	uint pad;
 	vec4 changed;   // the middle of what was dug or built just now, level-0 voxels from cam; w: how far round it, 0: nothing
@@ -154,12 +160,14 @@ vec3 map_spot(Light it, int slot, ivec2 q, out float dist) {
 }
 
 // Of what a place throws back, so much comes by other walls, from everywhere: a face turned away from it is not black.
+// (From all round: right at the spot no more than a metre off. Or the ground just behind a flashlight shone.)
 #define ROUND 0.07
+#define ROUND_M2 0.8
 
 // What the places the lamps light send to the face at `rel`, normal n, as light that falls there. Each of SPOTS places, spread
 // evenly over a lamp's light, is a small light itself; one of them, the likelier the more it gives, is asked whether it is in
 // sight, and what colour it has. `at`: 0 to 1, by chance.
-vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
+vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at, float round_) {
 	const uint count = min(light.lamps.x, LAMPS_ASKED);
 	float upto[LAMPS_ASKED];
 	float all_w = 0.0;
@@ -217,7 +225,7 @@ vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
 		const float flat_way = beam ? dot(d, it.way.xyz) : abs(d.x) + abs(d.y) + abs(d.z);
 		const float angle = 4.0 * (beam ? it.core.z * it.core.z : 1.0) * flat_way * flat_way * flat_way;
 		// (The lamp's whole light, however near: light_strength stops growing near the lamp, where the spot it lights grows small.)
-		const float gives = strong * (dist * dist + it.colour.w * it.colour.w) * angle * (max(here, 0.0) * there + ROUND) / (3.14159265 * (r2 + 0.1)) / share;
+		const float gives = strong * (dist * dist + it.colour.w * it.colour.w) * angle * (max(here, 0.0) * there / (r2 + 0.1) + round_ / (r2 + ROUND_M2)) / 3.14159265 / share;
 		const float w = gives * light_bright(it);
 		if (w <= 0.0) {
 			continue;
@@ -259,7 +267,7 @@ float sun_near() {
 
 // What the sun's spots in caves (the map's list) send to the face at `rel`, as lamps_thrown.
 #define SUN_SPOTS 10
-vec3 sun_thrown(vec3 rel, vec3 n, vec3 at) {
+vec3 sun_thrown(vec3 rel, vec3 n, vec3 at, float round_) {
 	if (sun_mid.w <= 0.0 || sun_count == 0u) {
 		return vec3(0.0);
 	}
@@ -286,7 +294,7 @@ vec3 sun_thrown(vec3 rel, vec3 n, vec3 at) {
 		// The ground's slope there.
 		const float dx = unpackHalf2x16(sun_texels[q.y * SUN_EDGE + min(q.x + 2, SUN_EDGE - 1)].x).x - d.x, dy = unpackHalf2x16(sun_texels[min(q.y + 2, SUN_EDGE - 1) * SUN_EDGE + q.x].x).x - d.x;
 		const vec3 slope = abs(dx) + abs(dy) < 6.0 ? normalize(sun_way.xyz + (sun_side.xyz * dx + sun_up.xyz * dy) / (2.0 * SUN_TEXEL)) : sun_way.xyz;
-		const float w = (max(here, 0.0) * max(-dot(slope, to), 0.0) + ROUND) / r2;
+		const float w = max(here, 0.0) * max(-dot(slope, to), 0.0) / r2 + round_ / (r2 + ROUND_M2);
 		sum += w;
 		const float take = w / sum;
 		if (pick < take) {
@@ -473,14 +481,33 @@ void trace(ivec2 h) {
 		old.b = min(old.b, DUG_RAYS);
 	}
 	const ivec2 tile = h >> 3;
+	float known = old.r;  // the sky this place sees
+	bool swung = false;  // a light in the hand is on the move: what it lights throws back must keep up
+	bool by_cells = false;  // (its light comes from the cells, which many texels feed: a ray of its own now and then is enough)
+#ifdef PLANET
+	const vec3 place = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel;
+	const bool in_cells = face.piece < 0 && face.found && (old.r < 0.6 || old.b < 12.0);
+	if (in_cells) {
+		float sure;
+		const vec4 c = cell_light(place, (code >> 3u) & 7u, length(rel), sure);
+		known = mix(known, c.w, min(sure, 1.0));
+		by_cells = sure >= 8.0 && c.w < 0.28;
+	}
+#endif
 #ifdef BOUNCE
 	imageStore(bounce_now, h, vec4(thrown, length(rel)));  // unless a ray adds to it, below
 #endif
 #ifdef BOUNCE
+	swung = light.lamps.y > 0u && light.lamps.y < 5u;
 	const bool every = light.lamps.y > 0u && light.lamps.y < 10u;  // the light is changing: a ray every frame
 #else
 	const bool every = false;
 #endif
+	if (by_cells && !swung && ((uint(tile.x + 2 * tile.y) + pc.frame) & (every ? 1u : 3u)) != 0u) {
+		// (One that had no ray yet has the cells' answer: without any it counted as open sky, and thin faces shone in the dark.)
+		imageStore(sky_now, h, old.b >= 1.0 ? vec4(old.rgb, id) : vec4(known, known, 1.0, id));
+		return;
+	}
 	if (!every && old.b >= SURE_RAYS && ((uint(tile.x + tile.y) ^ pc.frame) & 1u) != 0u) {
 		imageStore(sky_now, h, vec4(old.rgb, id));
 		return;
@@ -488,7 +515,7 @@ void trace(ivec2 h) {
 
 	// Blue noise over the screen, each texel's own going on by the R2 sequence, as the soft sun's.
 	// (By its own turns: every other point of the sequence is not even over the dome.)
-	const float k = float((!every && old.b >= SURE_RAYS ? pc.frame >> 1u : pc.frame) & 1023u);
+	const float k = float((!every && old.b >= SURE_RAYS ? (by_cells ? pc.frame >> 2u : pc.frame >> 1u) : pc.frame) & 1023u);
 	const float a = 6.28318531 * fract(blue_noise(h + ivec2(29, 37)) + k * 0.5698402910);
 	const float r2 = fract(blue_noise(h) + k * 0.7548776662);
 	const vec3 side = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
@@ -509,12 +536,22 @@ void trace(ivec2 h) {
 	// (In the dark what little comes is met by few rays: averaged over twice as many.)
 	const float light_rays = light.lamps.y > 0u ? min(rays, float(light.lamps.y)) : rays >= float(pc.rays) && old.r < 0.1 ? 2.0 * rays : rays;
 	const vec3 by = fract(vec3(blue_noise(h + ivec2(11, 53)), blue_noise(h + ivec2(47, 5)), blue_noise(h + ivec2(23, 31))) + k * vec3(0.8191725134, 0.6710436067, 0.5497004779));
-	vec3 back = open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way, by.xy) * dark_eyes(old.r, light.ground_color.w);
+	vec3 back = open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way, by.xy) * dark_eyes(known, light.ground_color.w);
+	const float round_ = ROUND * (1.0 - smoothstep(0.05, 0.6, known));  // (under the open sky it goes off and does not come back)
 	if (light.lamps.x > 0u) {
-		back += as_share(lamps_thrown(rel, n, by), rel, n);
+		back += as_share(lamps_thrown(rel, n, by, round_), rel, n);
 	}
-	back += as_share(sun_thrown(rel, n, by.yzx), rel, n) * dark_eyes(old.r, light.ground_color.w);
+	back += as_share(sun_thrown(rel, n, by.yzx, round_), rel, n) * dark_eyes(known, light.ground_color.w);
 	imageStore(bounce_now, h, vec4(mix(thrown, back, 1.0 / light_rays), length(rel)));
+#endif
+#ifdef PLANET
+	if (in_cells) {
+#ifdef BOUNCE
+		cell_add(place, (code >> 3u) & 7u, length(rel), open, back, by.x);
+#else
+		cell_add(place, (code >> 3u) & 7u, length(rel), open, vec3(0.0), fract(r2 * 7.31));
+#endif
+	}
 #endif
 	imageStore(sky_now, h, vec4(mix(old.r, open, 1.0 / rays), mix(old.g, open, 1.0 / min(rays, QUICK_RAYS)), rays, id));
 }
@@ -562,13 +599,41 @@ void soften(ivec2 h) {
 		}
 	}
 #ifdef BOUNCE
-	imageStore(bounce_soft, h, vec4(thrown_w > 0.0 ? thrown / thrown_w : vec3(0.0), 0.0));
+	thrown = thrown_w > 0.0 ? thrown / thrown_w : vec3(0.0);
 #endif
-	imageStore(sky_soft, h, weights > 0.0 ? vec4(sum / weights, here.a, 0.0, 0.0) : vec4(1.0, SURFACE_NONE, 0.0, 0.0));
+	float open = weights > 0.0 ? sum / weights : 1.0;
+#ifdef PLANET
+	// In the dark by the cells (light_cells.glslinc): what one texel's rays found is all chance there.
+	if (weights > 0.0 && open < 0.75 && here.a < 1536.0) {
+		const vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);
+		const uint looks = uint(here.a) >> 8u;  // (the face the texel was traced for: the pixel at px may show another)
+		float sure;
+		const vec4 c = cell_light(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel, (looks >> 1u) | ((looks & 1u) << 2u), length(rel), sure);
+		sure = min(sure, 1.0) * (1.0 - smoothstep(0.3, 0.5, c.w));
+		open = mix(open, c.w, sure);
+#ifdef BOUNCE
+		thrown = mix(thrown, c.rgb, sure);
+#endif
+	}
+#endif
+#ifdef BOUNCE
+	imageStore(bounce_soft, h, vec4(thrown, 0.0));
+#endif
+	imageStore(sky_soft, h, weights > 0.0 ? vec4(open, here.a, 0.0, 0.0) : vec4(1.0, SURFACE_NONE, 0.0, 0.0));
 }
 
 void main() {
 	const ivec2 h = ivec2(gl_GlobalInvocationID.xy);
+#ifdef PLANET
+	if (pc.soft == 2u) {  // 512 x 256 of them
+		float frames = CELL_FRAMES;
+#ifdef BOUNCE
+		frames = light.lamps.y > 0u ? (light.lamps.y < 5u ? 0.5 : light.lamps.y < 10u ? 3.0 : min(float(light.lamps.y) * 3.0, frames)) : frames;
+#endif
+		cell_settle(uint(h.y) * 512u + uint(h.x), pc.frame, frames);
+		return;
+	}
+#endif
 	if (any(greaterThanEqual(h, half_size()))) {
 		return;
 	}

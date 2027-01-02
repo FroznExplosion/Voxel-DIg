@@ -82,6 +82,7 @@ layout(set = 0, binding = 19, std140) uniform SpaceBodies {
 	vec4 space_stars;
 	vec4 space_shade;
 	vec4 space_eye;
+	vec4 space_glow[17];
 };
 #include "space_shade.gdshaderinc"
 layout(set = 0, binding = 20) uniform samplerCubeArray space_colour;

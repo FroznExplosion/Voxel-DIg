@@ -83,6 +83,7 @@ layout(set = 0, binding = 8, std140) uniform SpaceBodies {
 	vec4 space_stars;
 	vec4 space_shade;
 	vec4 space_eye;
+	vec4 space_glow[17];
 };
 #include "space_shade.gdshaderinc"
 #endif

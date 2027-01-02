@@ -160,7 +160,7 @@ func _run() -> void:
 		await _body()
 	if part.begins_with("seen_") or part.begins_with("space"):
 		await call("_" + part)
-	if part in ["rock_cut", "cave_light", "eclipse_go"]:
+	if part in ["rock_cut", "cave_light", "cave_grain", "lamp_back", "eclipse_go"]:
 		await call("_" + part)
 	if part == "travel":
 		if await _travel():
@@ -2803,7 +2803,9 @@ func _light_maps() -> void:
 		late.append([100.0 * ghost / (pair[0].get_width() * pair[0].get_height()), 100.0 * _changed_share(pair[0], pair[1], 0.05)])
 	var held := _grab()
 	await _frames(7)
-	var grain := 100.0 * _changed_share(held, _grab(), 0.04)
+	var held2 := _grab()
+	var grain := 100.0 * _changed_share(held, held2, 0.04)
+	_sheet("maps_held", [held, held2], 2, 900)
 	scene.items.inv.set_slot(hand, null)
 	scene.items.held.force_visible = false
 	check("a flashlight swung round drags no light behind it", late[1][0] < late[0][0] + 6.0 and late[1][1] < late[0][1] + 10.0 and grain < 1.0,
@@ -3258,6 +3260,7 @@ func _seen_grain() -> void:
 			for k in 60:
 				at.call(-2.0 + 0.025 * k)
 				await _frames(1)
+			await _frames(3)  # (or it is the view before: every edge of a voxel a few points off)
 			var moving := _grab()
 			if on:
 				await _shot_here("seen_grain_%s" % id)
@@ -3516,7 +3519,10 @@ func _space() -> void:
 	var spot := d.rotated(d.cross(Vector3.UP).normalized(), 1.0)
 	sp.first_morning(spot * r)
 	var high := rad_to_deg(asin(spot.dot(sp.seen_at(-1).normalized())))
-	check("the first time it is day where the player is", high > 15.0, "the sun %.0f degrees up" % high)
+	var highest := 0.0  # (that day: near a pole it never comes up far)
+	for k in 200:
+		highest = maxf(highest, rad_to_deg(asin(spot.dot(sp.seen_at(-1, Space.time + k * float(sp.system.bodies[sp.here].day) / 200.0).normalized()))))
+	check("the first time it is day where the player is", high > minf(15.0, highest * 0.8), "the sun %.0f degrees up, %.0f at the most that day" % [high, highest])
 	# The eclipse: the ground goes dark and light again as the clock runs.
 	var why := scene.see_eclipse()
 	check("an eclipse is found", why == "", why)
@@ -4193,6 +4199,7 @@ func _space_belt() -> void:
 	await _frames(30)
 	var mesh := _grab()
 	_sheet("space_belt_same", [voxels, mesh], 2, 900)
+	print("[planet]    the sun's light at that rock: %.2f; the ball before the sun %s; the rock %s, the sun %s" % [scene.space.light_left(big.position, scene.space.shader_of(big.position)), scene.space.shader_of(big.position), big.position, PlanetScene.sun_now])
 	var a := _mean_tone(voxels, Rect2i(voxels.get_width() / 2 - 60, voxels.get_height() / 2 - 60, 120, 120)).get_luminance()
 	var b := _mean_tone(mesh, Rect2i(voxels.get_width() / 2 - 60, voxels.get_height() / 2 - 60, 120, 120)).get_luminance()
 	check("a rock afar looks as its voxels do", one.size > 2.0 and absf(a - b) < 0.06 and _changed_share(voxels, mesh, 0.25) < 0.05, "%.3f and %.3f bright; %.1f%% of the picture differs much" % [a, b, 100.0 * _changed_share(voxels, mesh, 0.25)])
@@ -4304,3 +4311,272 @@ func _space_kept() -> void:
 		found += 1 if belt.rocks.get_rocks().any(func(r: Dictionary) -> bool: return r.key == key) else 0
 	await _shot_here("space_kept")
 	check("every rock dug before is there", found == keys.size(), "%d of %d rocks (%d pieces)" % [found, keys.size(), kept.size()])
+
+
+## The light in a cave by day, where the save left the player (`--part=cave_grain --save=FILE --body=...`): a picture taken as one walks is the
+## picture one sees standing there, and a dig some metres off changes nothing but what it lets in.
+func _cave_grain() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	scene.items.held.force_visible = false
+	_air(0.0, 0.0)
+	var e: Variant = VoxelPlanetEdits.unpack(scene.edits.pack(0, 1 << 20))
+	print("[planet]    edits: %d, %s" % [scene.edits.get_count(), str(e).left(300)])
+	var m := _mouth(scene.areas.filter(func(a: Array) -> bool: return a[2] == "face 4 (0, 2)")[0][0])
+	if m.is_empty():
+		check("a cave's mouth", false, "")
+		return
+	var d: Vector3 = (m[0] as Vector3).normalized()
+	scene.set_sun((m[1] * 0.6 + d).normalized(), 1.0)
+	var inward: Vector3 = -(m[1] - d * d.dot(m[1])).normalized()
+	cam.look_from(m[0] + d * 0.5, m[0] + d * 0.3 + inward * 10.0)
+	var p := cam.global_position
+	var b := cam.global_basis
+	await _wait_settled()
+	for on: bool in [false, true]:
+		_bounce(on)
+		var name := "on" if on else "off"
+		cam.look_from(p, p - b.z)
+		await _frames(240)
+		var ref := _grab()
+		print("[planet]    bounce %s: sky and bounce %.3f ms, ambient %.3f" % [name, await _median_of("sky_gpu_ms", 40), await _median_of("ambient_gpu_ms", 20)])
+		for k in 30:
+			var q := p + b.x * (1.5 * (1.0 - (k + 1) / 30.0))
+			cam.look_from(q, q - b.z)
+			await _frames(1)
+		await _frames(1)
+		var came := _grab()
+		await _frames(240)
+		var again := _grab()
+		_sheet("cave_grain_%s" % name, [ref, came], 2, 900)
+		for im: Image in [ref, came]:
+			var light := im.duplicate() as Image
+			light.adjust_bcs(4.0, 1.0, 1.0)
+			_sheet("cave_grain_light_%s_%s" % [name, "stood" if im == ref else "came"], [light], 1, 1100)
+		# A dig in the rock behind the player, that lets no light in.
+		var hole := p + b.z * 5.0 - d * 5.0
+		scene.edit_sphere(hole, 0.5, 0, 0)
+		var dug := 0.0
+		for k in 6:
+			await _frames(4)
+			dug = maxf(dug, _soft_off(again, _grab()))
+		check("bounce %s: a cave's light keeps still as one walks, and as one digs out of sight" % name, _soft_off(ref, came) < 7.0 and dug < 5.0, "%.2f%% off walking, %.2f%% digging" % [_soft_off(ref, came), dug])
+		print("[planet]    bounce %s: walking in %.2f%% off, standing twice %.2f%%; grain standing %.2f%%, walking %.2f%%" % [name, _soft_off(ref, came), _soft_off(ref, again), _grain(ref), _grain(came)])
+	_bounce(false)
+
+
+## How far apart two pictures are, as a share of their light, by 6 x 6 points: what the eye sees as blots that come and go.
+func _soft_off(a: Image, b: Image) -> float:
+	var x := a.duplicate() as Image
+	var y := b.duplicate() as Image
+	for im: Image in [x, y]:
+		im.resize(im.get_width() / 6, im.get_height() / 6, Image.INTERPOLATE_TRILINEAR)
+	var sum := 0.0
+	var all := 0.0
+	var other := 0.0
+	for turn in 2:  # (all of it a little lighter is the eye, used to the dark by where it is: not counted)
+		var by := all / maxf(other, 1e-6) if turn == 1 else 0.0
+		all = 0.0
+		for j in x.get_height():
+			for i in x.get_width():
+				var l := x.get_pixel(i, j).srgb_to_linear().get_luminance()
+				if l > 0.1 or l < 0.003:
+					continue  # the day outside; and what is so black that a picture has only a few steps for it
+				var m := y.get_pixel(i, j).srgb_to_linear().get_luminance()
+				sum += absf(l - m * by) if turn == 1 else 0.0
+				other += m if turn == 0 else 0.0
+				all += l
+	return 100.0 * sum / maxf(all, 1e-6)
+
+
+## Blots in one picture: how far its points are from those around them (24 points wide), as a share of their light.
+func _grain(a: Image) -> float:
+	var x := a.duplicate() as Image
+	x.resize(x.get_width() / 6, x.get_height() / 6, Image.INTERPOLATE_TRILINEAR)
+	var sum := 0.0
+	var all := 0.0
+	for j in range(2, x.get_height() - 2):
+		for i in range(2, x.get_width() - 2):
+			var l := x.get_pixel(i, j).srgb_to_linear().get_luminance()
+			if l > 0.06:
+				continue
+			var m := 0.0
+			for o: Vector2i in [Vector2i(-2, 0), Vector2i(2, 0), Vector2i(0, -2), Vector2i(0, 2)]:
+				m += 0.25 * x.get_pixel(i + o.x, j + o.y).srgb_to_linear().get_luminance()
+			sum += absf(l - m)
+			all += l
+	return 100.0 * sum / maxf(all, 1e-6)
+
+
+## Standing still on a turning rock (`--space`): the player keeps to one place on it, and the view keeps still; and the far shape of a rock one is at is gone.
+func _space_stand() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var belt: RockBelt = scene.space.belt
+	scene.see_rocks()
+	await _wait(func() -> bool: return int(belt.rocks.get_stats().rocks) >= 6 and int(belt.rocks.get_stats().making) == 0, 30000)
+	await _frames(120)
+	var left := 0
+	for r: Dictionary in belt.rocks.get_rocks():
+		if belt.all.has(r.key) and r.position.distance_to(cam.global_position) < RockBelt.NEAR_M * 0.95 and belt.all[r.key].show > 0.0:
+			left += 1
+			print("[planet]    far shape still shown: %s drawn %s show %.2f want %s, %.0f m, radius %.1f" % [r.key, r.drawn, belt.all[r.key].show, belt.all[r.key].get("want"), r.position.distance_to(cam.global_position), r.radius])
+	check("rocks near by are voxels alone", left == 0, "%d of %d still have their far shape; %s" % [left, belt.rocks.get_rocks().size(), str(scene.renderer.get_stats().get("objects_unseen"))])
+	var big := belt.rocks.get_rocks().filter(func(r: Dictionary) -> bool: return r.radius > 3.5)
+	big.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.radius > b.radius)
+	var sw := scene.space.walker
+	var worst := 0.0
+	var worst_turn := 0.0
+	var spots := 0
+	for r1: Dictionary in big.slice(0, 3):
+		for way: Vector3 in [Vector3(1, 0.2, 0.1), Vector3(-0.3, 1, 0.5), Vector3(0.2, -0.4, -1)]:
+			var now := func() -> Dictionary:
+				for r: Dictionary in belt.rocks.get_rocks():
+					if r.key == r1.key:
+						return r
+				return {}
+			var r0: Dictionary = now.call()
+			if r0.is_empty():
+				continue  # (left behind)
+			var side := way.normalized()
+			scene.set_walking(false)
+			cam.look_from(r0.position + side * (r0.radius + 2.5), r0.position + side * 3.0 + side.cross(Vector3.UP) * 4.0)
+			cam.space = true
+			await _frames(3)
+			sw.start()
+			if not await _wait(func() -> bool: return sw.grounded, 9000):
+				continue
+			await get_tree().create_timer(1.5).timeout
+			spots += 1
+			var at := []
+			var look := []
+			var off := 0
+			var steps := PackedFloat32Array()
+			for k in 180:
+				await get_tree().process_frame
+				var r: Dictionary = now.call()
+				var back := Transform3D(r.turn, r.corner).affine_inverse()
+				at.append(back * cam.global_position)
+				look.append(back.basis * -cam.global_basis.z)
+				off += 0 if sw.grounded else 1
+				if k > 0:
+					steps.append(at[k].distance_to(at[k - 1]))
+					worst_turn = maxf(worst_turn, rad_to_deg(look[k].angle_to(look[k - 1])))
+			steps.sort()
+			worst = maxf(worst, steps[-2])
+			print("[planet]    on %.1f m at %s: a frame moves one %.2f mm in the middle, %.2f mm at most; %.1f mm from first to last; in the air %d of 180" % [r0.radius, way, steps[steps.size() / 2] * 1000.0, steps[-1] * 1000.0, at[0].distance_to(at[-1]) * 1000.0, off])
+	check("one stands still on a rock", spots >= 3 and worst < 0.001 and worst_turn < 0.05, "%d places; at most %.2f mm and %.3f degrees from one frame to the next" % [spots, worst * 1000.0, worst_turn])
+	sw.stop()
+
+
+## Night with a moon (`--space`): the ground under a full moon is lighter than under a new one; a full moon is over the night side; rocks are not seen from the ground.
+func _space_night() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var sp := scene.space
+	Space.rate = 0
+	await _wait(func() -> bool: return sp.balls_ready(), 60000)
+	var moon := -1
+	for i in sp.system.bodies.size():
+		if int(sp.system.bodies[i].parent) == sp.here and (moon < 0 or sp.system.bodies[i].radius > sp.system.bodies[moon].radius):
+			moon = i
+	var t0 := Space.time
+	var month: float = sp.system.bodies[moon].period
+	var tones := []
+	var full := 0.0
+	var new_ := 0.0
+	for k in 400:  # the moon against the sun, and beside it
+		var t := t0 + month * 1.3 * k / 400.0
+		var a := sp.seen_at(moon, t).angle_to(sp.seen_at(-1, t))
+		full = t if full == 0.0 or a > sp.seen_at(moon, full).angle_to(sp.seen_at(-1, full)) else full
+		new_ = t if new_ == 0.0 or a < sp.seen_at(moon, new_).angle_to(sp.seen_at(-1, new_)) else new_
+	print("[planet]    %s: %.0f degrees from the sun at full, %.0f at new; a month %.0f min, a day %.0f min" % [sp.system.bodies[moon].name, rad_to_deg(sp.seen_at(moon, full).angle_to(sp.seen_at(-1, full))), rad_to_deg(sp.seen_at(moon, new_).angle_to(sp.seen_at(-1, new_))), month / 60.0, sp.system.bodies[sp.here].day / 60.0])
+	Space.time = full
+	var d := -sp.seen_at(-1, full).normalized()
+	for k in 200:  # land in the middle of the night
+		var q := (d + Vector3(sin(k * 1.7), cos(k * 2.3), sin(k * 0.9)) * 0.0025 * k).normalized()
+		if scene.planet.surface_radius(q) > scene.planet.get_radius() + 4.0:
+			d = q
+			break
+	# The same ground at its midnights: the one with the most of a moon's light, and the one with the least.
+	var g := d
+	var at := g * scene.planet.surface_radius(g)
+	var most := [-INF, 0.0]
+	var least := [INF, 0.0]
+	for k in 4000:
+		var t := full + k * 10.0
+		if sp.seen_at(-1, t).angle_to(-g) < 0.35:
+			Space.time = t
+			var l := maxf(sp._shine(sp.here, at).dot(g), 0.0)
+			most = [l, t] if l > most[0] else most
+			least = [l, t] if l < least[0] else least
+	for t: float in [most[1], least[1]]:
+		Space.time = t
+		cam.look_from(g * (scene.planet.surface_radius(g) + 8.0), g * scene.planet.surface_radius(g) + g.cross(Vector3(0.3, 1.0, 0.1)).normalized() * 25.0)
+		await _wait_settled()
+		await _frames(60)
+		await _shot_here("space_night_%s" % ("full" if t == most[1] else "new"))
+		var img := _grab()
+		tones.append(_mean_tone(img, Rect2i(0, img.get_height() * 3 / 4, img.get_width(), img.get_height() / 4)).srgb_to_linear().get_luminance())
+	check("a full moon lights the ground", tones[0] > tones[1] * 1.15, "%.4f under it, %.4f without" % [tones[0], tones[1]])
+	Space.time = full
+	var g2 := sp.seen_at(moon).normalized()
+	cam.look_from(g2 * (maxf(scene.planet.surface_radius(g2), scene.planet.get_radius()) + 3.0), g2 * 100000.0 + Vector3.ONE)
+	await _wait_settled()
+	cam.fov = 30.0
+	await _frames(60)
+	await _shot_here("space_full_moon")
+	var off := month * 0.07  # (out of the planet's shadow)
+	Space.time = full + off
+	cam.look_from(g2 * (maxf(scene.planet.surface_radius(g2), scene.planet.get_radius()) + 3.0), sp.seen_at(moon))
+	await _frames(60)
+	await _shot_here("space_bright_moon")
+	var lit := _grab()
+	var bright := _mean_tone(lit, Rect2i(lit.get_width() / 2 - 25, lit.get_height() / 2 - 25, 50, 50)).srgb_to_linear().get_luminance()
+	check("a moon near full is bright in the night sky", bright > 0.25, "%.3f" % bright)
+	cam.fov = 75.0
+	if sp.belt._far != null:
+		check("from the ground no rocks are seen", float(sp.belt._mat.get_shader_parameter("all_show")) == 0.0, str(sp.belt._mat.get_shader_parameter("all_show")))
+
+
+## A flashlight lying on the ground at night lights what is before it and nothing behind it; what it lights throws light back, faintly (`--part=lamp_back`).
+func _lamp_back() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	scene.items.held.force_visible = false
+	var n := _night_place()
+	var d: Vector3 = n[0]
+	var east: Vector3 = n[2]
+	cam.look_from(d * (n[1] + 3.5) + d.cross(east) * 3.0, d * n[1] + east * 0.5)
+	await _wait_settled()
+	var rock := VoxelRings.make_value(Color(0.55, 0.52, 0.5), 3)
+	for k in range(-6, 9):  # an even floor
+		scene.edit_sphere(d * (n[1] + 2.2) + east * k * 0.6, 1.6, 0, 0)
+	for k in range(-10, 14):
+		for j in range(-5, 6):
+			scene.edit_sphere(d * (n[1] + 0.2) + east * k * 0.35 + d.cross(east) * j * 0.35, 0.5, 1, rock)
+	await get_tree().create_timer(1.0).timeout
+	var floor_ := func(x: float) -> Vector3:
+		var q: Vector3 = (d * n[1] + east * x).normalized()
+		return scene.world.raycast(q * (n[1] + 2.5), -q, 6.0).position
+	var got := {}
+	for on: bool in [false, true]:
+		_bounce(on)
+		for lit: bool in [false, true]:
+			scene.items.placed.clear()
+			if lit:
+				scene.items.placed.place(&"flashlight", floor_.call(0.0), -east, [], true)  # (its front is towards who put it down)
+			await _frames(90)
+			var img := _grab()
+			if lit:
+				await _shot_here("lamp_back_%s" % ("on" if on else "off"))
+			var row := []
+			for x: float in [-2.0, -1.2, -0.6, 1.0, 2.0]:
+				row.append(_tone_at(img, floor_.call(x)).srgb_to_linear().get_luminance())
+			got["%s %s" % [on, lit]] = row
+	for on: bool in [false, true]:
+		var gives := range(5).map(func(k: int) -> float: return got["%s true" % on][k] - got["%s false" % on][k])
+		print("[planet]    bounce %s: 2, 1.2, 0.6 m behind it: %.4f %.4f %.4f; 1 and 2 m before it: %.4f %.4f" % [on, gives[0], gives[1], gives[2], gives[3], gives[4]])
+		check("bounce %s: a flashlight lights nothing behind it to speak of" % on, gives[1] < 0.02 * maxf(gives[3], gives[4]) and gives[2] < 0.03 * maxf(gives[3], gives[4]), "%.1f%% of what is before it" % (100.0 * gives[2] / maxf(gives[3], gives[4])))
+	scene.items.placed.clear()
+	_bounce(false)

@@ -1,0 +1,153 @@
+// Light in the dark kept by place (Docs/Lamp.md): what the sky pass's rays (voxel_sky.glsl) find in caves is gathered in cells of the world, one for each
+// way a face can look, and every ray of every texel that looks at a cell goes into it. So a cave's light does not swim as one moves, nothing
+// starts again where one looks away and back, and a dig changes what it lets light into and no more. (By the texel each had its own few
+// rays: one in fifty out of a cave meets the sky, and that stood as blots, other ones at every step.)
+// A cell is CELL_M wide near by and twice as wide at every doubling of the distance; each ray goes into two sizes, and a texel takes its light from
+// both by its distance, and from the eight cells around it, so no edge shows.
+// The includer defines CELLS_BINDING (set 0). A table by hash: a cell is in one of CELL_TRIES places.
+#define CELL_COUNT 131072u  // VoxelRenderer LIGHT_CELLS
+#define CELL_TRIES 8u
+#define CELL_M 0.3
+#define CELL_ANGLE 0.06     // as wide as this much of the distance
+#define CELL_GONE 1200u     // frames unseen
+#define CELL_MOST_RAYS 4096u  // in one frame: the sums hold no more
+#define CELL_UNIT 1024.0
+#define CELL_BRIGHT 250.0
+
+struct LightCell {
+	uint key;   // 0: free
+	uint seen;  // the last frame with rays for it
+	uint rays;  // this frame's, and their sums
+	uint open;
+	uint r, g, b;
+	float count;  // rays in the mean
+	vec4 mean;  // light thrown back; w: open sky
+	float rate;  // rays a frame, evened out: by one frame's the mean was cut short whenever few came, and flickered
+	float pad0, pad1, pad2;
+};
+layout(set = 0, binding = CELLS_BINDING, std430) restrict buffer LightCells { LightCell cells[]; };
+
+uint cell_mix(uint h) {
+	h ^= h >> 16u;
+	h *= 0x85EBCA6Bu;
+	h ^= h >> 13u;
+	h *= 0xC2B2AE35u;
+	return h ^ (h >> 16u);
+}
+
+// c: its place in cells of that size; way: 0 to 7. x: where the table is looked at from, y: its key.
+uvec2 cell_name(ivec3 c, uint way, int size_) {
+	const uvec3 u = uvec3(c);
+	const uint w = way | (uint(size_) << 3u);
+	return uvec2(cell_mix(u.x * 73856093u ^ u.y * 19349663u ^ u.z * 83492791u ^ w * 2654435761u),
+			cell_mix(u.x * 2246822519u + cell_mix(u.y * 3266489917u + cell_mix(u.z * 668265263u + w * 374761393u))) | 1u);
+}
+
+// -1: it is not there.
+int cell_find(uvec2 name) {
+	for (uint k = 0u; k < CELL_TRIES; k++) {
+		const uint i = (name.x + k) & (CELL_COUNT - 1u);
+		if (cells[i].key == name.y) {
+			return int(i);
+		}
+	}
+	return -1;
+}
+
+int cell_make(uvec2 name) {
+	const int there = cell_find(name);
+	if (there >= 0) {
+		return there;
+	}
+	for (uint k = 0u; k < CELL_TRIES; k++) {
+		const uint i = (name.x + k) & (CELL_COUNT - 1u);
+		const uint was = atomicCompSwap(cells[i].key, 0u, name.y);
+		if (was == 0u || was == name.y) {
+			return int(i);
+		}
+	}
+	return -1;
+}
+
+float cell_size(float dist) {  // 0: CELL_M, 1: twice that ...
+	return max(log2(dist * CELL_ANGLE / CELL_M), 0.0);
+}
+
+// A ray's answer, `p` from the planet's middle.
+void cell_add(vec3 p, uint way, float dist, float open, vec3 thrown, float by) {
+	const int first = int(cell_size(dist));
+	for (int s = first; s <= first + 1; s++) {
+		const int i = cell_make(cell_name(ivec3(floor(p / (CELL_M * float(1 << s)))), way, s));
+		if (i < 0) {
+			continue;
+		}
+		if (atomicAdd(cells[i].rays, 1u) >= CELL_MOST_RAYS) {
+			continue;  // (cell_settle knows)
+		}
+		const uvec4 v = uvec4(clamp(vec4(thrown, open), 0.0, CELL_BRIGHT) * CELL_UNIT + by);
+		atomicAdd(cells[i].r, v.r);
+		atomicAdd(cells[i].g, v.g);
+		atomicAdd(cells[i].b, v.b);
+		atomicAdd(cells[i].open, v.w);
+	}
+}
+
+// The frame's rays into the mean of cell i. `frames`: how many frames' rays of light thrown back it holds; of open sky SKY_FRAMES, for in the dark one ray in a
+// hundred finds it, but fewer at once when more or less of it is found than chance has it: a hole was dug, or filled.
+#define SKY_FRAMES 320.0
+void cell_settle(uint i, uint frame, float frames) {
+	if (cells[i].key == 0u) {
+		return;
+	}
+	const uint n = min(cells[i].rays, CELL_MOST_RAYS);
+	if (n > 0u) {
+		const float new_rate = float(n) / float(clamp(frame - cells[i].seen, 1u, 8u));
+		const float a_frame = cells[i].count > 0.0 ? mix(cells[i].rate, new_rate, 0.06) : new_rate;
+		cells[i].rate = a_frame;
+		cells[i].seen = frame;
+		float count = min(cells[i].count, a_frame * SKY_FRAMES);
+		const vec4 found = vec4(cells[i].r, cells[i].g, cells[i].b, cells[i].open) / (CELL_UNIT * float(n));
+		const float p = clamp(cells[i].mean.w, 0.0, 1.0), chance = 6.0 / float(n) + 4.5 * sqrt(p * (1.0 - p) / float(n));
+		if (abs(found.w - p) > chance) {
+			count = min(count, 12.0 * float(n));
+		}
+		const float thrown = min(count, max(a_frame * frames, frames < 10.0 ? frames : 24.0 * sqrt(frames)));
+		cells[i].mean = mix(cells[i].mean, found, vec4(vec3(float(n) / (thrown + float(n))), float(n) / (count + float(n))));
+		cells[i].count = count + float(n);
+		cells[i].rays = 0u;
+		cells[i].r = cells[i].g = cells[i].b = cells[i].open = 0u;
+	} else if (frame - cells[i].seen > CELL_GONE) {
+		cells[i].count = 0.0;
+		cells[i].mean = vec4(0.0);
+		cells[i].key = 0u;
+	}
+}
+
+// The light at p by the cells around it: thrown back, open sky. `sure`: 0: nothing is known there, 1: more than a texel knows by itself, 8: plenty.
+vec4 cell_light(vec3 p, uint way, float dist, out float sure) {
+	const float size_ = cell_size(dist);
+	vec4 sum = vec4(0.0);
+	float all_w = 0.0;
+	for (int s = int(size_); s <= int(size_) + 1; s++) {
+		const float part = s == int(size_) ? 1.0 - fract(size_) : max(fract(size_), 0.05);
+		const vec3 at = p / (CELL_M * float(1 << s)) - 0.5;
+		const ivec3 base = ivec3(floor(at));
+		const vec3 f = at - vec3(base);
+		for (int k = 0; k < 8; k++) {
+			const ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+			const vec3 w3 = mix(1.0 - f, f, vec3(o));
+			const float w = w3.x * w3.y * w3.z * part;
+			if (w < 0.004) {
+				continue;
+			}
+			const int i = cell_find(cell_name(base + o, way, s));
+			if (i >= 0) {
+				const float c = w * min(cells[i].count, 200.0);
+				sum += c * cells[i].mean;
+				all_w += c;
+			}
+		}
+	}
+	sure = all_w / 8.0;
+	return all_w > 0.0 ? sum / all_w : vec4(0.0);
+}

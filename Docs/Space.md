@@ -47,6 +47,15 @@ Sources: NASA NSSDC planetary fact sheets (days, years, distances); Wikipedia "T
 - While a dug rock's collision shape is made anew it goes on turning (`BodySet::drift`): held still it lost a third of its turning while dug into, and went on with a jerk.
 - **Not yet:** the walker saved on a rock (one comes back over the planet), water on them, rocks over 22 m.
 
+## Light from moons and planets (2027-01-02)
+
+- **At night** the other bodies throw the sun's light on the ground (`Space._shine`, `space_moonlight`): by size, distance and phase, pressed up so that a full moon makes the ground four times as light as none. No shadows of its own; not seen in caves. The same on the
+  night side of moons, from their planet.
+- **Full moons** stood in their planet's shadow every month (Home is half as wide as Pale's way). From afar that shadow is a third as wide now, and copper red in it: a lunar eclipse. Near the moon it is whole. Moons are brighter from afar.
+- **An eclipse's shadow** has an edge 1.9 of the moon's radii wide (SHADE_EDGE): on planets this small one sees past it from its middle, and there it was full day.
+- **Rocks** are not seen from the ground (RockBelt.HIGH), and from further off in space. Their far shape goes once the voxels are drawn (they were never told so), and is dark in an eclipse too. Standing on one the player no longer slides and hops (up to 20 cm a frame, now under 1 mm).
+- Tests: `--part=space_night` 3, `space_stand` 2.
+
 ## Tests
 
 `--space` switches the system on in a test. `--planet-shots --part=space` 5, `space_flight [--to=N]` 6 to 8, `space_rocks` 8, `space_menu` 2, `space_fly` 3; `space_walk` 8, `space_belt` 2, `space_up` 1, `rock_cut` 1; `rocks_probe` 10, `solar_system_probe` 11, `two_planets_probe` 8. Without `--space` the sun stands still as it did.

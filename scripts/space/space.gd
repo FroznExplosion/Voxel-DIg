@@ -19,6 +19,8 @@ const NEARER := 0.6  ## so much nearer another body's ground must be before the 
 const WITHIN := 5.0  ## and no further off than so many of its radii (and WITHIN_M): flown past, a pebble stays a ball
 const WITHIN_M := 500.0
 const CLOUDS_S := 3.0  ## the clouds of the planet come to fill in (a ball has none)
+const SHADE_EDGE := 1.9  ## space_shade.gdshaderinc
+const SHINE := 0.22  ## of the sun's light: the most a moon or planet throws on another's night
 const MARGIN_M := 250.0  ## over the ground of a body that is not ready the camera stops
 
 static var number := 1
@@ -33,7 +35,9 @@ var scene: PlanetScene
 var on := false
 var system: SolarSystem
 var here := -1  ## the body the player is at
-var sun_seen_here := 1.0
+var sun_seen_here := 1.0  ## of its disc
+var shade_here := Vector4.ZERO  ## shader_of
+var light_here := 1.0  ## of its light: an eclipse's shadow has a wide edge (light_left)
 var arrivals := 0
 var held_back := 0  ## frames the camera was stopped before a body not ready yet
 var ready_ms := 0.0  ## what making the last one ready took
@@ -251,6 +255,47 @@ func sun_seen(p: Vector3, t := time) -> float:
 	return seen
 
 
+## The share of the sun's light at p that `shade` (shader_of) leaves: space_shade.gdshaderinc space_shadow.
+func light_left(p: Vector3, shade: Vector4) -> float:
+	if shade.w <= 0.0:
+		return 1.0
+	var to_sun := seen_at(-1) - p
+	var far := to_sun.length()
+	var s := to_sun / far
+	var to := Vector3(shade.x, shade.y, shade.z) - p
+	var along := to.dot(s)
+	if along <= 0.0 or along >= far:
+		return 1.0
+	var sun_r := along * SolarSystem.SUN_RADIUS / far
+	return maxf(smoothstep(shade.w - sun_r, shade.w + sun_r + SHADE_EDGE * shade.w, (to - s * along).length()), 1.0 - minf(shade.w * shade.w / (sun_r * sun_r), 1.0))
+
+
+## The sun's light that the other bodies throw on the place p of body `i` (-1: on none), direction times strength: more by far than it would be, or nights
+## with a moon were as dark as those without. The direction is the strongest one's.
+func _shine(i: int, p: Vector3) -> Vector3:
+	var sun := seen_at(-1)
+	var best := Vector3.ZERO
+	var most := 0.0
+	var all := 0.0
+	for j in system.bodies.size():
+		if j == i:
+			continue
+		var m := Vector3.ZERO if j == here else seen_at(j)
+		var to := m - p
+		var d := to.length()
+		var b := system.bodies[j]
+		var r: float = b.radius
+		if d < r or d > r * 60.0:
+			continue
+		var full := 0.5 + 0.5 * (sun - m).normalized().dot(-to / d)  # its phase
+		var x := r * r / (d * d) * (0.25 if b.kind in [&"moon", &"asteroid", &"ash"] else 0.4) * full * full
+		all += x
+		if x > most:
+			most = x
+			best = to / d
+	return best * SHINE * all / (all + 0.006)
+
+
 func next_eclipse() -> Dictionary:
 	return system.next_eclipse(here, time)
 
@@ -323,12 +368,15 @@ func _light() -> void:
 	var sun := seen_at(-1)
 	sun_seen_here = sun_seen(p)
 	var shade := shader_of(p)
-	scene.set_sun(sun.normalized(), sun_seen_here)
+	shade_here = shade
+	light_here = light_left(p, shade)
+	scene.set_sun(sun.normalized(), light_here)
 	var inv := turn().inverse()
 	var at := PackedVector4Array()
 	var turned := PackedVector4Array()
 	var air := PackedVector4Array()
 	var more := PackedVector4Array()
+	var glow := PackedVector4Array()
 	var clear := INF
 	for i in n:
 		if i == here:
@@ -341,9 +389,11 @@ func _light() -> void:
 		var has: bool = k >= 1 and k <= 4 or b.kind == &"home"
 		var c: Color = [Color(0.35, 0.58, 1.0), Color(0.35, 0.58, 1.0), Color(0.5, 0.68, 1.0), Color(0.95, 0.72, 0.46), Color(0.75, 0.55, 0.42)][clampi(k, 0, 4)]
 		at.append(Vector4(m.x, m.y, m.z, b.radius))
+		var g := _shine(i, m)
+		glow.append(Vector4(g.x, g.y, g.z, 0.0))
 		turned.append(Vector4(q.x, q.y, q.z, q.w))
 		air.append(Vector4(c.r, c.g, c.b, 1.0 if has else 0.0))
-		more.append(Vector4(_tops[i], i, 0.07 * pow(2000.0 / float(b.radius), 0.4) if has else 0.0, 0.0))
+		more.append(Vector4(_tops[i], i, 0.07 * pow(2000.0 / float(b.radius), 0.4) if has else 0.0, 1.0 - smoothstep(3.9, 5.5, m.distance_to(p) / float(b.radius))))
 	scene.camera.clear = minf(clear, sun.distance_to(p) - SolarSystem.SUN_RADIUS * 1.5)
 	var count := at.size()
 	at.resize(16)
@@ -373,7 +423,14 @@ func _light() -> void:
 	all.append(Vector4(q.x, q.y, q.z, q.w))
 	m2.set_shader_parameter("space_stars", Vector4(q.x, q.y, q.z, q.w))
 	all.append(shade)
-	all.append(Vector4(sun_seen_here, 0.07 + 0.93 * sun_seen_here, 0.0, 0.0))  # (space_shade.gdshaderinc space_soft)
+	all.append(Vector4(light_here, 0.07 + 0.93 * light_here, 0.0, 0.0))  # (space_shade.gdshaderinc space_soft)
+	glow.resize(17)
+	var mine := _shine(here, p)
+	var night: float = 0.15 * 0.5 * (scene.light_now[1].get_luminance() + scene.light_now[2].get_luminance())
+	mine *= (1.0 if scene.body.air else 1.5) / maxf(night, 0.001)  # over the night's own light here
+	glow[16] = Vector4(mine.x, mine.y, mine.z, 0.0)
+	all.append_array(glow)
+	m2.set_shader_parameter("space_glow", glow)
 	m2.set_shader_parameter("space_shade", shade)
 	for v in scene.renderers:
 		v.set_space(all, _colour, _shape)

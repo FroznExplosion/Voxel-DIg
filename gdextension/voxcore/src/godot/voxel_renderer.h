@@ -328,6 +328,7 @@ private:
 	bool light_held_ = false;      // one is in the hand
 	uint64_t light_swung_ = 0;     // the frame that one moved last
 	MarchVariant light_map_, glass_light_map_, sun_map_, glass_sun_map_;
+	RID light_cells_buf_;  // shaders/light_cells.glslinc
 	RID sun_map_buf_;  // shaders/sun_map.glslinc
 	bool sun_map_ok_ = false;
 	double sun_map_gpu_ms_ = 0.0;  // under stats_mutex_
