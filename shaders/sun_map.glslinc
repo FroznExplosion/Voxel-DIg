@@ -1,0 +1,52 @@
+// Where the sun's light ends round the camera (voxel_sun_map.glsl makes it; Docs/Lamp.md): a ray a texel, side by side along the sun's own
+// way, over SUN_WIDE metres; each texel holds how far its light comes and the glass it went through. And a list of the texels whose light falls under the
+// ground: spots in caves. Read by the air pass (shafts) and the sky pass (light thrown back): no rays and no chance there, so no grain.
+// The includer defines SUN_MAP_BINDING (set 0), and SUN_MAP_ACCESS to write it.
+#define SUN_EDGE 256         // VoxelRenderer SUN_EDGE: texels across
+#define SUN_WIDE 96.0        // ... metres
+#define SUN_DEEP 96.0        // the rays start so far towards the sun from the middle, and go twice as far
+#define SUN_LIST 16384
+#define SUN_TEXEL (SUN_WIDE / float(SUN_EDGE))
+#ifndef SUN_MAP_ACCESS
+#define SUN_MAP_ACCESS readonly
+#endif
+layout(set = 0, binding = SUN_MAP_BINDING, std430) restrict SUN_MAP_ACCESS buffer SunMap {
+	vec4 sun_mid;   // its middle, metres from the planet's; w: 0: there is no map
+	vec4 sun_side;
+	vec4 sun_up;
+	vec4 sun_way;   // towards the sun
+	uint sun_count;  // spots found (the first SUN_LIST of them are in the list)
+	uint sun_pad0, sun_pad1, sun_pad2;
+	uvec2 sun_texels[SUN_EDGE * SUN_EDGE];  // two half floats (how far, where glass begins); the root of its tint, and 1 in the last byte: in the list
+	uint sun_list[SUN_LIST];
+};
+
+vec3 sun_start(ivec2 q) {  // where a texel's ray starts
+	const vec2 at = ((vec2(q) + 0.5) / float(SUN_EDGE) - 0.5) * SUN_WIDE;
+	return sun_mid.xyz + sun_side.xyz * at.x + sun_up.xyz * at.y + sun_way.xyz * SUN_DEEP;
+}
+
+// The place on the map of p (from the planet's middle): texels; z: metres along the ray. False: not on it.
+bool sun_place(vec3 p, out vec3 at) {
+	const vec3 q = p - sun_mid.xyz;
+	at = vec3((vec2(dot(q, sun_side.xyz), dot(q, sun_up.xyz)) / SUN_WIDE + 0.5) * float(SUN_EDGE), SUN_DEEP - dot(q, sun_way.xyz));
+	return sun_mid.w > 0.0 && all(greaterThan(at.xy, vec2(1.0))) && all(lessThan(at.xy, vec2(float(SUN_EDGE - 1)))) && at.z > 0.0 && at.z < 2.0 * SUN_DEEP;
+}
+
+// What comes of the sun to a place on the map: 0 to 1 a colour. `slack`: metres it may be behind what the light meets.
+vec3 sun_comes(vec3 at, float slack) {
+	const vec2 m = at.xy - 0.5;
+	const ivec2 base = ivec2(floor(m));
+	const vec2 f = m - vec2(base);
+	vec3 sum = vec3(0.0);
+	for (int k = 0; k < 4; k++) {
+		const ivec2 q = base + ivec2(k & 1, k >> 1);
+		const uvec2 t = sun_texels[q.y * SUN_EDGE + q.x];
+		const vec2 d = unpackHalf2x16(t.x);
+		if (at.z < d.x + slack) {
+			const vec3 tint = unpackUnorm4x8(t.y).rgb;
+			sum += ((k & 1) == 0 ? 1.0 - f.x : f.x) * ((k >> 1) == 0 ? 1.0 - f.y : f.y) * (d.y < at.z ? tint * tint : vec3(1.0));
+		}
+	}
+	return sum;
+}

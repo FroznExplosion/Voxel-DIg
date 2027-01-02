@@ -9,7 +9,7 @@ Asked for on 2026-12-24, so that caves can be pitch black (Handoff-Lighting.md l
   ambient light, still whole there, so the marches store nothing for it. ADD, after the sun pass, before the water. Strength 2.2 at the flame (the sun is 1.1),
   half of it at 1.6 m, nothing past 16 m: ring 0 is all round that far.
 - **Its shadows:** a ray from each pixel it reaches, through the sun's own walks (`light_ray.glslinc`; `RAY_END` stops it at the flame). Loose pieces cast and
-  receive. No noise, nothing to average. No bounced light: 5% of it goes round corners (`FILL`), so that its shadows are not holes.
+  receive. No noise, nothing to average. Where nothing is thrown back (the flat world, `bounce_light` off) 5% of it goes round corners (`FILL`), so that its shadows are not holes; on the planet none does: a flashlight was seen through whole walls by it.
 - **Water:** foam, falls and deep water take the lamp's light from the ground behind them (`lamp_image`'s alpha).
 - **Setting `lamp`:** Off, Light, Light and shadows. The last is the default where the graphics card can run ray-traced lighting, else Light.
 - **Tests:** `--shadow --part=lamp-check | lamp-steady | lamp-time | lamp-dark | lamp-shots` (`tools/shots/lamp_tests.gd`), both scenes.
@@ -39,12 +39,25 @@ Asked for by the user: cheaper lights, near ones as they were, cheap fallbacks f
 - **Cost** (RTX 3070 Ti, the same view before and after): with 3 / 24 / 240 torches close together 1.6 / 4.6 / 6.0 ms before (22 of them lit at most) and 1.2 / 1.0 / 1.2 ms now, all of them lit. Bounce about 0.15 ms.
 - **Tests:** `--planet-shots --part=lights` 5, `--part=maps` 5, `--part=crowd` 4.
 
+## The sun in caves (2027-01-02)
+
+Seen by the user: a fog in caves, blots of light on their walls, grain and smears in the sun's shafts. All three were shortcuts:
+
+- **The sun's map** (`voxel_sun_map.glsl`, `sun_map.glslinc`): 256 x 256 rays side by side along the sun's way over 96 m round the camera, every other frame, 0.3 ms: how far its light comes, and a list of the spots that lie under the ground. Each ray
+  starts anew where the next finer ring begins, or thin roofs are not there.
+- **Shafts** look on it, at the same places every frame: no chance, so no grain, and nothing averaged, so no smear; they begin softly under a roof's edge. Air pass 0.5 -> 0.2 ms.
+- **Light thrown back by the sun's spots in caves** is looked for from the spots' side (`sun_thrown`), as the lamps'. Met by chance, one ray in a hundred, they stood as blots on the walls.
+- **The sky's light goes on** from the ground a bounce ray meets, by one ray more; and eyes get used to the dark (`dark_eyes.glslinc`): in a cave the little of the day that comes in counts up to four times. Lamps' light does not.
+- **The haze** of the planet is lit only where the way to a pixel is over the ground (`atmosphere_dug`): laid over all of it wherever some sky was in sight, it was the fog.
+- It does not know the shade one 5 cm step throws on the next: on open ground light thrown back is some 0.03 of the ambient light too bright.
+- **Cost of light thrown back** in a cave: 0.7 ms without, 2.0 with (1.4 before this); with a flashlight 2.3. Setting `bounce_light` turns it off. Picture test: `--planet-shots --part=cave_light` (`--bounce-view`: that light alone).
+
 ## Pitch black
 
 - **Setting `cave_dark`:** Pitch black, what sees no sky keeps none of its light (**the default**, the user's choice of 2026-12-24), or Dim, 15%. It needs `ambient_shade` at Corners and
   sky: where that is off by default (graphics built into the processor) caves are as light as open shade.
 - **What shone by itself in a cave** and no longer does (`sky_here.glslinc`): water (the sky and sun in it), the flat world's fog, the planet's haze, by the sky the
-  most open ground around the pixel sees (`open_around`, 0.03 ms in a cave, nothing outdoors): all of that light from a quarter of the half dome on, so open
+  most open ground around the pixel sees (`open_around`, 0.03 ms in a cave, nothing outdoors; the haze no more: above): all of that light from a quarter of the half dome on, so open
   water is as it was. By the pixel's own ground alone, notches in the sea's floor put black grain all over the open sea. Haze is also lit when the camera sees the sky.
 - **The camera's own sky** is `EyeLight` (`scripts/light/eye_light.gd`): 32 fixed rays on the CPU, one a frame, 20 m long: a roof higher than that counts as sky. The
   bucket in the hand, a Godot mesh, is lit by it and by the lantern.

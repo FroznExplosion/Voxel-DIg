@@ -84,7 +84,7 @@ func carry(by: Basis) -> void:
 
 func _far() -> bool:
 	var r := planet.get_radius() if planet != null else 2000.0
-	return global_position.length() - r > (0.9 if space else 1.2) * r + (60.0 if space else 100.0)
+	return global_position.length() - r > (0.42 if space else 0.55) * r + (100.0 if space else 160.0)
 
 
 ## From space's view to one that is level, but for a roll that goes back.
@@ -182,8 +182,41 @@ func _process(delta: float) -> void:
 	speed = v if move != Vector3.ZERO else 0.0
 	if move != Vector3.ZERO:
 		# No collision: flying passes through the ground and the sea (V walks).
-		global_position += move.normalized() * v * delta
+		_go(move.normalized() * v * delta)
 	_apply()
+
+
+## Flown by `by`. The view goes round the planet with the ground as long as it looks at the ground. From the horizon that is seen (from high up it is far
+## under what is level) it does so less and less, and OFF_ALL over what is level not at all: a flight there is a straight line, out into space.
+const OFF_NONE := 1.0  ## degrees over the horizon that is seen
+const OFF_ALL := 8.0  ## ... over what is level
+
+
+func holds_to_ground() -> float:
+	var r := planet.get_radius()
+	var dip := rad_to_deg(acos(clampf(r / maxf(global_position.length(), r), 0.0, 1.0)))
+	return 1.0 - smoothstep(OFF_NONE - dip, OFF_ALL, rad_to_deg(_pitch))
+
+
+func _go(by: Vector3) -> void:
+	if space:
+		global_position += by
+		return
+	var was := global_position.normalized()
+	var fwd := (_heading * cos(_pitch) + was * sin(_pitch)).normalized()
+	var free := 1.0 - holds_to_ground()
+	global_position += by
+	var up := global_position.normalized()
+	# (A frame's turn is a few ten-thousandths: by the sine, which floats hold, not the cosine.)
+	var over := was.cross(up)
+	var to := fwd
+	if over.length_squared() > 1e-16:
+		to = (fwd.rotated(over.normalized(), asin(minf(over.length(), 1.0)) * (1.0 - free))).normalized()
+	var flat := to - up * to.dot(up)
+	if flat.length() > 0.02:
+		_heading = flat.normalized()
+		if free > 0.0:
+			_pitch = clampf(asin(clampf(to.dot(up), -1.0, 1.0)), -1.55, 1.55)
 
 
 ## The basis from the heading and pitch, with up away from the planet's centre. The heading is kept in

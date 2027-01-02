@@ -244,7 +244,7 @@ func _system_page() -> Control:
 	eclipse.name = "See_eclipse"
 	eclipse.text = "See the next eclipse from this planet"
 	eclipse.pressed.connect(func() -> void:
-		var what: String = scene.see_eclipse()
+		var what: String = scene.see_eclipse(eclipse.text.begins_with("No moon"))
 		if what == "":
 			close()
 		else:

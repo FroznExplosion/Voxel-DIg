@@ -229,10 +229,25 @@ func open_thing(key: String) -> void:
 		screen.open_station(item)
 
 
+func _put_on_rock(a: Dictionary, s: ItemStack, rock: Dictionary) -> bool:
+	if float(rock.distance) > 8.0:
+		say("Look at the ground nearby to put it down")
+		return false
+	if placed.place_on_rock(s.id, rock, scene.camera.global_position - (rock.position as Vector3), s.contents) == "":
+		say("No room for it there")
+		return false
+	if Inventory.is_backpack(s) or not inv.creative:
+		inv.take_n(a, 1)
+	scene.saver.changed()
+	return true
+
+
 ## The thing in slot `a` put down where the camera looks. Returns whether it was.
 func put_down(a: Dictionary, hit: Dictionary) -> bool:
 	var cam := scene.camera
 	var s := inv.get_slot(a)
+	if hit.has("rock"):
+		return _put_on_rock(a, s, hit.rock)
 	var at := Vector3.ZERO
 	if not hit.is_empty() and cam.global_position.distance_to(hit.position) < 8.0:
 		# The ground under the open voxel before what is looked at: a slope is looked at from the side.

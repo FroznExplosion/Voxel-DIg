@@ -788,6 +788,23 @@ std::unique_ptr<BodySet::Shape> BodySet::make_shape(uint32_t id, const BodyGrid 
 	return s;
 }
 
+// In space a body whose shape is still being made goes on as it went, about its middle. (Held still, a rock dug into all the time, new after each dig,
+// lost a third of its turning, and went on with a jerk when the digging ended.)
+void BodySet::drift(Entry &e, float dt) {
+	const JPH::Quat q(e.pose.rot[0], e.pose.rot[1], e.pose.rot[2], e.pose.rot[3]);
+	double m[3];
+	e.grid->middle(m);
+	const JPH::Vec3 mid = JPH::Vec3(float(m[0]), float(m[1]), float(m[2])) * VOXEL_SIZE_M, w(e.spin[0], e.spin[1], e.spin[2]);
+	const float a = w.Length() * dt;
+	const JPH::Quat to = a > 1e-9f ? (JPH::Quat::sRotation(w.Normalized(), a) * q).Normalized() : q;
+	const JPH::Vec3 was = q * mid, now = to * mid;
+	for (int k = 0; k < 3; ++k) {
+		e.pose.pos[k] += double(was[k]) - double(now[k]) + double(e.vel[k]) * double(dt);
+		e.pose.rot[k] = to.GetXYZW()[k];
+	}
+	e.pose.rot[3] = to.GetW();
+}
+
 void BodySet::add_entry(Entry &&e) {
 	e.id = g_next_id++;
 	e.order = next_order_++;
@@ -1255,6 +1272,9 @@ void BodySet::update(const TerrainCollision &tc, float dt, const WriteBack &writ
 	for (Entry &e : entries_) {
 		e.prev = e.pose;
 		if (e.state != Entry::LIVE) {
+			if (space_ && (e.state == Entry::BUILDING || e.state == Entry::WAITING)) {
+				drift(e, std::clamp(dt, 0.0f, 1.0f / 30.0f));
+			}
 			continue;
 		}
 		const JPH::BodyID id(e.body);

@@ -2,7 +2,7 @@
 // own generators give (VoxelPlanet.bake_ball), as cube maps. Shared by the sky (planet_sky.gdshader) and by the pass for clouds and
 // glass, which draws the same sky behind them (voxel_air.glsl): written so that both languages take it. Places are metres from the
 // middle of the planet the player is at, along its own axes.
-// The includer has (Space.frame): vec4 space_at[] (middle, radius), space_turn[] (a quaternion: from here to its own axes),
+// (Before it space_shade.gdshaderinc.) The includer has (Space.frame): vec4 space_at[] (middle, radius), space_turn[] (a quaternion: from here to its own axes),
 // space_air[] (its air's colour, how much of it), space_more[] (the highest ground over the radius, its layer, the air's height over
 // the radius, -), space_sun (the sun's middle, radius; 0: none of this), space_misc (how many, the sun's light here, a pixel's
 // angle, the radius of the planet here), space_stars (a quaternion: from here to where the stars are); samplerCubeArray space_colour, space_shape.
@@ -10,11 +10,6 @@
 
 vec3 space_rotate(vec4 q, vec3 v) {
 	return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
-}
-
-// How much of the sun a ball leaves to be seen: `off` how far its middle is off the line to the sun, `sun_r` how wide the sun is there.
-float space_past(float off, float r, float sun_r) {
-	return max(smoothstep(r - sun_r, r + sun_r, off), 1.0 - min((r * r) / (sun_r * sun_r), 1.0));
 }
 
 // The same at the point p of ball `me`, past all the others and the planet here (Space.sun_seen: the same on the CPU).

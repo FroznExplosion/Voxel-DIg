@@ -342,6 +342,7 @@ private:
 	bool touches_walker(const Entry &e) const;
 
 	Carried carried(const Entry &e) const;
+	static void drift(Entry &e, float dt);
 	void add_entry(Entry &&e);  // its id, bounds and shape (on a worker)
 	void remove(Entry &e);
 	void publish();

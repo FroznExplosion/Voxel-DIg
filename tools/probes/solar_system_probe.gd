@@ -33,7 +33,7 @@ func _run() -> void:
 	check("the same number, the same system", same)
 	check("everything in them is a planet there can be", sizes)
 	check("as many as the sky can show", least >= 4 and most <= SolarSystem.MOST, "%d to %d bodies" % [least, most])
-	check("nothing meets anything else", close > 150.0, "at the least %.0f m apart (%s)" % [close, close_at])
+	check("nothing meets anything else", close > 100.0, "at the least %.0f m apart (%s)" % [close, close_at])
 	var s := SolarSystem.make(1)
 	var worst := 0.0
 	for k in 200:
@@ -42,13 +42,42 @@ func _run() -> void:
 			for j in s.bodies.size():
 				worst = maxf(worst, (s.between(i, j, t) - (s.at(j, t) - s.at(i, t))).length())
 	check("places add up", worst < 0.1, "%.3f m at most" % worst)
-	var near := PackedFloat32Array()
-	for p in [1, 2, 6, 9]:
-		var d := INF
-		for q in [0, 1, 2, 6, 9]:
-			if q != p:
-				d = minf(d, s.between(p, q, 0.0).length())
-		near.append(d / 1000.0)
-	check("each planet of the first system has another 20 to 50 km away", Array(near).all(func(d: float) -> bool: return d > 20.0 and d < 50.0), str(near))
+	# As the user asked on 2027-01-02: 5 to 30 km between planets, days of about half an hour, and real systems' rules.
+	var near := INF
+	var far := 0.0
+	var noons := {}
+	for p in s.bodies.size():
+		var b := s.bodies[p]
+		if b.parent >= 0 or b.radius < 400.0:
+			continue
+		noons[b.name] = 1.0 / (1.0 / b.day - 1.0 / b.period) / 60.0
+		for q in s.bodies.size():
+			if q != p and s.bodies[q].parent < 0 and s.bodies[q].radius >= 400.0:
+				near = minf(near, s.between(p, q, 0.0).length())
+				far = maxf(far, s.between(p, q, 0.0).length())
+	check("the planets start 5 to 30 km from one another", near > 4900.0 and far < 30000.0, "%.1f to %.1f km" % [near / 1000.0, far / 1000.0])
+	check("a day on Home is 30 to 35 minutes, longer near the sun", noons.Home > 30.0 and noons.Home < 35.0 and noons.Cinder > noons.Dune and noons.Dune > noons.Meadow and noons.Meadow < 45.0, str(noons))
+	var kepler := true
+	for p in s.bodies.size():
+		for q in s.bodies.size():
+			var a := s.bodies[p]
+			var b := s.bodies[q]
+			if a.parent == b.parent:
+				kepler = kepler and absf(pow(a.period / b.period, 2.0) / pow(a.orbit / b.orbit, 3.0) - 1.0) < 0.001
+	check("years and months by Kepler's third law", kepler)
+	var locked := 0.0
+	for p in s.bodies.size():
+		if s.bodies[p].parent >= 0:
+			var face := func(t: float) -> Vector3: return (s.turned(p, t).inverse() * s.between(p, s.bodies[p].parent, t)).normalized()
+			for k in 20:
+				locked = maxf(locked, rad_to_deg((face.call(0.0) as Vector3).angle_to(face.call(k * 977.0))))
+	check("moons turn one side to their planet", locked < 10.0, "%.1f degrees off at most" % locked)
+	var soon := {}
+	for p in s.bodies.size():
+		if s.bodies[p].parent < 0 and s.bodies[p].radius >= 400.0:
+			var t0 := Time.get_ticks_msec()
+			var e := s.next_eclipse(p, 0.0)
+			soon[s.bodies[p].name] = "none" if e.is_empty() else "%.0f min by %s (%d ms)" % [e.time / 60.0, s.bodies[e.by].name, Time.get_ticks_msec() - t0]
+	check("planets with a moon have an eclipse soon", soon.Home != "none" and soon.Meadow != "none" and soon.Frost != "none" and soon.Dune == "none", str(soon))
 	var i := s.seat(3, 200.0, {})
 	check("a place that is not of the system is given an orbit in it", i == s.bodies.size() - 1 and s.seat(3, 200.0, {}) == i and s.find(0, 2000.0, {}) == 2, "")

@@ -74,6 +74,19 @@ layout(push_constant, std430) uniform Params {
 	vec2 clouds;     // clouds.glslinc air.xy
 } pc;
 
+#ifdef PLANET
+// (voxel_air.glsl's block: what of it is needed here is the end.)
+layout(set = 0, binding = 8, std140) uniform SpaceBodies {
+	vec4 space_balls[64];
+	vec4 space_sun;
+	vec4 space_misc;
+	vec4 space_stars;
+	vec4 space_shade;
+	vec4 space_eye;
+};
+#include "space_shade.gdshaderinc"
+#endif
+
 #define SLOTS_PER_RING 4096u
 #define HEIGHTS_PER_RING 4369u
 #define WALK_SUN
@@ -131,6 +144,9 @@ void main() {
 			g_air_cam = cam;
 #endif
 			part *= cloud_shadow(cam + rel, sun, vec4(pc.clouds, 0.0, 0.0));
+#ifdef PLANET
+			part *= space_shadow(cam + rel);
+#endif
 		}
 		dark = ground_in_the_way(rel, n, uint(round(normal.a * 255.0)), sun) || piece_in_the_way(rel, n, sun);
 #ifdef GLASS

@@ -71,7 +71,7 @@ const MENU_KEYS := [
 	["Shift, Alt", "fast, slow"],
 	["Mouse wheel", "the slot in hand"],
 	["Ctrl, Shift + wheel", "dig size, flying speed"],
-	["V", "walk / fly"],
+	["V", "walk / fly; in space: float, and walk on the bigger rocks"],
 	["Left / right button", "dig, scan, break a chest / build, put down, open, scoop or pour"],
 	["1 to 9", "the slot in hand"],
 	["X, Shift+X", "the other hotbar, the other off-hand slot"],
@@ -162,6 +162,7 @@ var options: OptionsMenu
 var _hud: Label
 var space: Space  ## the solar system round it all
 var sky_mat: ShaderMaterial
+var light_now := [SUN_COLOR, SKY_COLOR, GROUND_COLOR]  ## the sun's, from above, from below
 static var sun_now := SUN_DIR.normalized()  ## towards the sun
 var stats: StatsCorner  ## frames a second, memory: top right
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
@@ -191,7 +192,7 @@ func _ready() -> void:
 	camera.near = 0.05
 	camera.far = 60000.0
 	# In orbit over the day side, the terminator in view.
-	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * planet.get_radius() * 3.5
+	var from := (sun_dir + Vector3(-0.9, 0.3, 0.2)).normalized() * planet.get_radius() * 2.1
 	camera.look_from(from, Vector3.ZERO)
 	_make_areas()
 	link.world = self
@@ -239,6 +240,11 @@ func _ready() -> void:
 	add_child(eye)
 	saver.give_player()
 	add_child(saver)  # after them: it leaves the tree before they do, and saves
+	if Space.eclipse_next and space.on:
+		Space.eclipse_next = false
+		see_eclipse()
+		Space.time -= 25.0  # (the ground is still being made)
+		_build_rings(camera.global_position)
 	_last_cam = camera.global_position  # no jump: the rings are around it already
 
 	add_child(options)
@@ -329,10 +335,11 @@ func _take_planet(p: VoxelPlanet, its: Array[VoxelRenderer]) -> void:
 func set_sun(dir: Vector3, seen: float) -> void:
 	sun_now = dir
 	var kind: Dictionary = PlanetBodies.sky_kind()
-	var soft := lerpf(0.06, 1.0, seen)  # (at the edge of a shadow the sky is still light)
-	var colour := SUN_COLOR * (1.0 if body.air else 1.5) * seen  # (no air before the sun)
+	# (An eclipse's shadow on the ground is the shaders' (space_shade.gdshaderinc): they have the whole sun's light.)
+	var colour := SUN_COLOR * (1.0 if body.air else 1.5)  # (no air before the sun)
+	light_now = [colour, Color(kind.get("sky", SKY_COLOR)), Color(kind.get("ground", GROUND_COLOR))]
 	for r in renderers:
-		r.set_lighting(dir, colour, Color(kind.get("sky", SKY_COLOR)) * soft, Color(kind.get("ground", GROUND_COLOR)) * soft)
+		r.set_lighting(dir, light_now[0], light_now[1], light_now[2])
 	sun.look_at_from_position(Vector3.ZERO, -dir, Vector3.UP if absf(dir.y) < 0.99 else Vector3.RIGHT)
 	sun.light_energy = 1.1 * seen
 	sky_mat.set_shader_parameter("sun_dir", dir)
@@ -458,7 +465,7 @@ func _take_dug() -> void:
 		from.append(box[2])
 	if not _import_from.is_empty():
 		from.append(_import_from[2])
-	var counting := false
+	var counting := space.belt != null and space.belt.is_busy()
 	for r in from:
 		items.add_filled(r.take_filled())
 		counting = counting or r.is_counting_digs()
@@ -777,21 +784,39 @@ func ground_under(p: Vector3) -> float:
 	return planet.surface_radius(d)
 
 
-## Walk (true) on the ground under the camera, or fly (false) from where the walker is.
+## Out of fly mode (true): fall to the ground under the camera and walk, or in space float (SpaceWalker); or fly (false) from there.
 func set_walking(on: bool) -> void:
 	if on:
-		var d := camera.global_position.normalized()
-		walker.place(d * (ground_under(camera.global_position) + 0.02))
-		camera.move_enabled = false
+		var p := camera.global_position
+		if space.on and (camera.space or p.length() - maxf(planet.surface_radius(p.normalized()), planet.get_radius()) > SpaceWalker.LAND_M):
+			space.walker.start()
+		else:
+			fall_from_here()
 	else:
 		walker.active = false
+		if space.walker != null and space.walker.active:
+			space.walker.stop()
 		camera.move_enabled = true
+
+
+func is_walking() -> bool:
+	return walker.active or (space.walker != null and space.walker.active)
+
+
+## On foot from where the camera is, with speed `v`: down to the ground by its own weight. In rock: on the ground there.
+func fall_from_here(v := Vector3.ZERO) -> void:
+	var p := camera.global_position
+	var d := p.normalized()
+	var ground := ground_under(p)
+	walker.place(d * maxf(p.length() - PlanetWalker.EYE, ground + 0.02))
+	walker.velocity = v
+	camera.move_enabled = false
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and not camera.scripted:
 		if event.keycode == KEY_V:
-			set_walking(not walker.active)
+			set_walking(not is_walking())
 		elif event.keycode == KEY_T:
 			go_to_seam(seam_index + (-1 if event.shift_pressed else 1))
 		elif event.keycode == KEY_P:
@@ -907,7 +932,7 @@ func go_to_seam(i: int) -> void:
 func see_rocks() -> String:
 	if space.belt == null or space.belt.out == 0.0:
 		return "There are none round this one."
-	if walker.active:
+	if is_walking():
 		set_walking(false)
 	var at := space.belt.nearest(camera.global_position)
 	var n: Vector3 = space.turn().inverse() * space.system.bodies[space.here].axis
@@ -917,15 +942,31 @@ func see_rocks() -> String:
 
 
 ## The clock put forward to just before the next eclipse, and the player where its shadow falls, looking at the sun. Returns why not.
-func see_eclipse() -> String:
+## `go`: when there is none here, to the planet where one comes soonest.
+func see_eclipse(go := false) -> String:
 	if not space.on:
 		return "The sun stands still in this run."
 	var e := space.next_eclipse()
 	if e.is_empty():
-		return "None in the next six hours."
-	Space.time = float(e.time) - 20.0 * maxf(Space.RATES[Space.rate], 0.5)
+		var other := space.eclipse_elsewhere()
+		if other.is_empty():
+			return "None here in the next ten hours."
+		if not go:
+			return "No moon passes before the sun here. Press again to go and see one from %s" % space.system.bodies[other.body].name
+		var b: Dictionary = space.system.bodies[other.body]
+		Space.eclipse_next = true
+		return "On the way..." if travel(PlanetBodies.index_of(b.kind), b.radius, b.recipe) else "This planet could not be saved, so you stay."
 	var d: Vector3 = e.way
-	if walker.active:
+	# From when the first bit of the sun is gone, or, where that goes on for long, from a minute and a half before it is nearly all gone.
+	var spot := d * maxf(planet.surface_radius(d), planet.get_radius())
+	var t: float = e.time
+	while t > float(e.time) - 3000.0 and space.sun_seen(spot, t) < 0.08:
+		t -= 3.0
+	var dark := t
+	while t > dark - 90.0 and space.sun_seen(spot, t) < 0.995:
+		t -= 3.0
+	Space.time = t - 5.0 * maxf(Space.RATES[Space.rate], 0.5)
+	if is_walking():
 		set_walking(false)
 	var eye := d * (maxf(planet.surface_radius(d), planet.get_radius()) + 2.5)
 	camera.look_from(eye, eye + (space.seen_at(-1, e.time) - eye).normalized() * 10.0)
@@ -998,7 +1039,7 @@ func _process(delta: float) -> void:
 	var st: Dictionary = renderer.get_stats()
 	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position
-	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else "flying %.0f m/s" % camera.speed
+	var mode := ("swimming" if walker.in_water > 0.6 else "walking%s" % (" (waiting for the ground)" if walker.waiting else "")) if walker.active else space.walker.text() if space.walker != null and space.walker.active else "flying %.0f m/s" % camera.speed
 	_hud.text = "%.0f m over the ground (%.0f m from the centre), %s, area %s, its centre %.0f m away%s%s, dig size %.2f m%s%s\n%.0f fps, march %.2f ms, planet pass %.2f ms GPU%s\nTab inventory, G scan, V walk/fly, L lantern, T next cube seam, M cube corner beacons, F8 save, Esc options%s" % [
 			camera.altitude, p.length(), mode, areas[area][2], _arc_m(p.normalized(), chart_centre), "" if world.is_settled() else ", building",
 			"" if pending == null else ", next area %s" % ("ready" if _pending_settled > 0 else "building out of sight"), tool.radius(),

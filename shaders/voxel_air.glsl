@@ -19,9 +19,10 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 // sun: past hills and through holes. And there is a little dust in the air under a roof (DUST), seen only where the sun gets
 // in: a shaft of light through a cave's mouth, a window, a pane of coloured glass (GLASS).
 //
-// BEAMS (2, 3): that dust's light, in a grid of BEAMS boxes over the view, the nearer the smaller. Each box asks the sun by one ray
-// every other frame, from another point in it each time, averaged where the box's middle was last frame (it is a place in the air,
-// so nothing trails behind as the view moves); then the light from the eye to each box is summed up, and APPLY reads it once.
+// BEAMS (2, 3): that dust's light, in a grid of BEAMS boxes over the view, the nearer the smaller; then the light from the eye to each
+// box is summed up, and APPLY reads it once. On the planet a box looks at some places in it on the sun's map (sun_map.glslinc): the same
+// every frame, so there is no grain and nothing to smear. The flat world has no such map: there each box asks the sun by one ray
+// every other frame, from another point in it each time, averaged where the box's middle was last frame.
 
 #include "scene_data.glslinc"
 #ifndef FLAT
@@ -79,7 +80,10 @@ layout(set = 0, binding = 19, std140) uniform SpaceBodies {
 	vec4 space_sun;
 	vec4 space_misc;
 	vec4 space_stars;
+	vec4 space_shade;
+	vec4 space_eye;
 };
+#include "space_shade.gdshaderinc"
 layout(set = 0, binding = 20) uniform samplerCubeArray space_colour;
 layout(set = 0, binding = 21) uniform samplerCubeArray space_shape;
 #include "space_bodies.gdshaderinc"
@@ -118,6 +122,10 @@ layout(set = 1, binding = 7, std430) restrict readonly buffer Rings { RingWindow
 #endif
 #include "light_ray.glslinc"
 #include "ring_cells.glslinc"
+#ifndef FLAT
+#define SUN_MAP_BINDING 22
+#include "sun_map.glslinc"
+#endif
 #define BEAMS ivec3(96, 60, 40)  // VoxelRenderer BEAMS_X, _Y, _Z
 // Light from the sun in the box, and how much of it is air. beams_sum: from the eye to the box's far side.
 layout(rgba16f, set = 0, binding = 16) uniform restrict image3D beams_now;
@@ -253,7 +261,7 @@ void lay(inout Air a, vec3 light, float thick, float t) {
 }
 
 #ifdef RAYS
-#define DUST 0.07        // per metre, of the sun's light
+#define DUST 0.055       // per metre, of the sun's light
 #define DUST_FAR 48.0    // metres it is looked for
 #define ROOF_VOXELS 40   // so far under the top of its column (0.8 m wide) a place counts as under a roof
 
@@ -306,6 +314,56 @@ vec3 way_of(vec2 uv) {
 	return normalize(mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (pm.xyz / pm.w - pn.xyz / pn.w));
 }
 
+#ifndef FLAT
+// How much the air there is under a roof, 0 to 1: by how deep it is under the tops of the columns round it, so that no shaft starts at a line.
+float covered(vec3 cam, vec3 rel) {
+	pl_chart(pc.chart, g_N, g_U, g_V);
+	g_cam = pc.cam.xyz;
+	g_frac = pc.cam_frac.xyz;
+	const float t = length(rel);
+	const ivec3 mid = pc.cam.xyz + ivec3(floor(grid_rel(pray_make(cam, rel / t), t)));
+	float sum = 0.0;
+	for (int k = 0; k < 5; k++) {
+		ivec3 cell = mid + (k == 0 ? ivec3(0) : ivec3(k == 1 ? 32 : k == 2 ? -32 : 0, 0, k == 3 ? 32 : k == 4 ? -32 : 0));
+		const int L = ring_of(cell);
+		if (L < pc.cam.w) {
+			const int top = column_height(L, 0, cell.xz);
+			sum += top < -0x3FFFFFF ? 0.0 : clamp((float(top - cell.y) * float(1 << L) - 20.0) / 50.0, 0.0, 1.0);
+		}
+	}
+	return sum / 5.0;
+}
+
+void beam_box(ivec3 b) {
+	const vec3 o = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz, sun = normalize(pc.sun_dir.xyz);
+	const vec3 mid = way_of((vec2(b.xy) + 0.5) / vec2(BEAMS.xy)) * beam_far(float(b.z) + 0.5);
+	const vec3 p = o + mid;
+	vec4 now = vec4(0.0, 0.0, 0.0, 1.0);
+	const float high = dot(air_up(p), sun);
+	if (high > -0.05 && sun_mid.w > 0.0) {
+		const int N = 6;
+		vec3 sum = vec3(0.0);
+		float air = 0.0;
+		for (int k = 0; k < N; k++) {
+			const vec3 by = fract(vec3(0.5) + float(k + 1) * vec3(0.8191725134, 0.6710436067, 0.5497004779));
+			const vec3 rel = way_of((vec2(b.xy) + by.xy) / vec2(BEAMS.xy)) * beam_far(float(b.z) + by.z);
+			vec3 at;
+			if (sun_place(o + rel, at)) {
+				const vec3 c = sun_comes(at, 0.0);
+				sum += c;
+				air += c.r + c.g + c.b > 0.0 || dark_air(o, rel) >= 0 ? 1.0 : 0.0;  // (not what of the box is in the rock)
+			}
+		}
+		const float roof = sum == vec3(0.0) ? 0.0 : covered(o, mid);
+		if (roof > 0.0) {
+			now.rgb = sum / max(air, 1.0) * roof * pc.sun_color.rgb * sun_transmit(p) * cloud_shadow(p, sun, pc.air) * smoothstep(-0.05, 0.15, high);
+		}
+	}
+	imageStore(beams_now, b, now);
+}
+#endif
+
+#ifdef FLAT
 void beam_box(ivec3 b) {
 	const vec3 o = scene_mat3x4(scene.data.inv_view_matrix)[3].xyz, sun = normalize(pc.sun_dir.xyz);
 	const vec3 mid = way_of((vec2(b.xy) + 0.5) / vec2(BEAMS.xy)) * beam_far(float(b.z) + 0.5);
@@ -347,6 +405,8 @@ void beam_box(ivec3 b) {
 	}
 	imageStore(beams_now, b, known ? mix(old, now, 0.14) : now);
 }
+
+#endif
 
 void beam_sum(ivec2 b) {
 	const float mu = dot(way_of((vec2(b) + 0.5) / vec2(BEAMS.xy)), normalize(pc.sun_dir.xyz));
@@ -555,7 +615,7 @@ vec3 sky_behind(vec3 o, vec3 d) {
 			}
 		}
 	}
-	vec3 col = ins * SKY_SUN * space_misc.y;
+	vec3 col = ins * SKY_SUN;
 	if (!blocked) {
 		float shows = 1.0;
 		if (space_sun.w > 0.0) {
@@ -567,7 +627,7 @@ vec3 sky_behind(vec3 o, vec3 d) {
 			col += tr * SKY_SUN * (smoothstep(0.99955, 0.99975, mu) * 30.0 + pow(max(mu, 0.0), 800.0) * 2.0);
 		}
 		const vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
-		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins * space_misc.y, vec3(6.0)), 0.0, 1.0) * 1.5 * shows;
+		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * 1.5 * shows;
 	}
 	return col;
 }

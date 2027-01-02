@@ -1,5 +1,5 @@
 // The planet's air, shared by the planet pass (voxel_planet.glsl) and the pass for clouds, fog and glass (voxel_air.glsl).
-// The includer has planet.glslinc, pc.sun_dir and pc.sun_color.
+// The includer has planet.glslinc, space_shade.gdshaderinc, pc.sun_dir and pc.sun_color.
 
 // The atmosphere (as planet_sky.gdshader): density exp(-h / H) over the sea's radius, to ATM_TOP.
 #ifndef ATM_TOP  // (another planet's: core/planet_body.cpp)
@@ -30,7 +30,7 @@ vec3 sun_transmit(vec3 p) {
 	float h = max(length(p) - PL_RADIUS_M, 0.0);
 	float depth = exp(-h / ATM_H) * ATM_H / max(mu + 0.15, 0.02);
 	float shadow = smoothstep(-0.12, 0.02, mu);
-	return exp(-ATM_BETA * depth) * shadow;
+	return exp(-ATM_BETA * depth) * (shadow * (0.03 + 0.97 * space_shadow(p)));
 }
 
 // The haze between o and o + d t: (in-scattered light, transmittance).

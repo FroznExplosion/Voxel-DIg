@@ -82,6 +82,19 @@ layout(push_constant, std430) uniform Params {
 #define FLAG_VIEW_BOUNCE 32u  // the debug view "Bounce light": it alone, as a share of the ambient light in the open
 #define FLAG_VIEW 4u     // the debug view "Ambient": the share itself, grey
 
+#ifdef PLANET
+// (voxel_air.glsl's block: what of it is needed here is the end.)
+layout(set = 0, binding = 9, std140) uniform SpaceBodies {
+	vec4 space_balls[64];
+	vec4 space_sun;
+	vec4 space_misc;
+	vec4 space_stars;
+	vec4 space_shade;
+	vec4 space_eye;
+};
+#include "space_shade.gdshaderinc"
+#endif
+
 #define SLOTS_PER_RING 4096u
 #define HEIGHTS_PER_RING 4369u
 #define WALK_SUN
@@ -220,7 +233,7 @@ void main() {
 		if (sky) {
 			const float open = sky_share(px, surface_id(s), wide);
 			g_thrown *= corner;
-			share *= mix(pc.sky.x, 1.0, open);
+			share *= mix(pc.sky.x, 1.0, min(open * dark_eyes(open, pc.sky.y), 1.0));
 			air = (pc.flags & FLAG_FOGGED) == 0u ? 1.0 : air_light(open_around(px, open), pc.sky.y, pc.sky.x);
 		}
 	}
@@ -233,7 +246,11 @@ void main() {
 		return;
 	}
 	bool add_sun = (pc.flags & FLAG_ADD_SUN) != 0u;
-	if (share >= 1.0 && !add_sun && g_thrown == vec3(0.0)) {
+	float seen = 1.0;
+#ifdef PLANET
+	seen = space_shadow(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel);  // (an eclipse)
+#endif
+	if (share >= 1.0 && !add_sun && g_thrown == vec3(0.0) && seen >= 1.0) {
 		return;  // nothing is hidden
 	}
 	vec4 color = imageLoad(out_color, px);
@@ -242,8 +259,11 @@ void main() {
 		fog = fog_part(rel);
 	}
 	color.rgb -= (1.0 - share - g_thrown) * max(color.rgb - fog, vec3(0.0)) + (1.0 - air) * fog;
+#ifdef PLANET
+	color.rgb *= space_soft(seen);
+#endif
 	if (add_sun) {
-		color.rgb += imageLoad(in_sun, px).rgb;
+		color.rgb += imageLoad(in_sun, px).rgb * seen;
 	}
 	imageStore(out_color, px, color);
 }

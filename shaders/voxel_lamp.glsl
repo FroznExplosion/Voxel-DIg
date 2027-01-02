@@ -10,8 +10,8 @@
 // - ADD, after the ambient and sun passes and before the water: that light on top. A cave with no light of its own
 //   shows what the lamp shows. Also the sun's part when neither of those passes ran to add it.
 //
-// A little of the light (FILL) goes round corners, so that its shadows are not holes. (On the planet it is thrown back by
-// what it falls on too: voxel_sky.glsl.)
+// Without light thrown back (FLAG_THROWN, voxel_sky.glsl) a little of it (FILL) goes round corners, so that its shadows are not holes. With it none
+// does: a flashlight was seen through whole walls by it.
 //
 // MANY LIGHTS. Each 8 x 8 pixels first find the lights that reach them. Of those a pixel's RAYS strongest (fewer in a crowd) get a ray each,
 // as one light does; then come MAPPED more by their shadow maps (SHADOW_MAPS, the planet: lights.glslinc), which are
@@ -87,6 +87,7 @@ layout(push_constant, std430) uniform Params {
 #define FLAG_ADD 1u      // the second dispatch
 #define FLAG_ADD_SUN 2u  // with it, the sun's part
 #define FLAG_SHADOWS 4u
+#define FLAG_THROWN 16u  // what the light falls on throws it back (voxel_sky.glsl BOUNCE)
 #define FLAG_FOGGED 8u   // the flat world, whose march puts Godot's fog over the colour
 
 #define SLOTS_PER_RING 4096u
@@ -107,7 +108,7 @@ float g_ray_end = 0.0;  // metres: where a ray stops, just short of the lamp
 #include "blue_noise.glslinc"
 #endif
 
-#define FILL 0.05
+#define FILL ((pc.flags & FLAG_THROWN) != 0u ? 0.0 : 0.05)
 #define RAYS 3
 #define MAPPED 5
 #define MAPS_FROM 25.0  // metres from the camera: between these two more and more pixels
@@ -297,7 +298,10 @@ void main() {
 			continue;
 		}
 		float w = strong * slope * light_bright(it);
-		if (!shadows || w <= 0.002) {
+		if (shadows && FILL == 0.0 && w <= 0.002) {
+			continue;  // (too little to see, and no ray is asked for it)
+		}
+		if (!shadows || (w <= 0.002 && FILL > 0.0)) {
 			falls += it.colour.rgb * (strong * slope * (1.0 - FILL));
 			continue;
 		}

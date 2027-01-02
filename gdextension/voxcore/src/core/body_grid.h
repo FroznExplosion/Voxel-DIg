@@ -36,6 +36,13 @@ struct BodyGrid {
 	enum Gpu : uint8_t { UNSENT = 0, NO_ROOM = 1, DRAWABLE = 2 };
 	mutable std::atomic<uint8_t> gpu{ UNSENT };
 
+	// Its middle of mass, in voxels from its corner; where that is not known the middle of its box.
+	void middle(double out[3]) const {
+		const bool known = mid[0] != 0.f || mid[1] != 0.f || mid[2] != 0.f;
+		for (int k = 0; k < 3; ++k) {
+			out[k] = known ? double(mid[k]) : dims[k] * 0.5;
+		}
+	}
 	int32_t bricks(int k) const { return (shift[k] + dims[k] + 15) >> 4; }
 	uint64_t gpu_uints() const { return dir.size() + (delta ? delta->gpu.size() : 0); }
 	EditDelta::Brick brick(int32_t bx, int32_t by, int32_t bz) const {
