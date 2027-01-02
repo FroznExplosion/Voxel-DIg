@@ -49,6 +49,7 @@ Seen by the user: a fog in caves, blots of light on their walls, grain and smear
 - **Light thrown back by the sun's spots in caves** is looked for from the spots' side (`sun_thrown`), as the lamps'. Met by chance, one ray in a hundred, they stood as blots on the walls.
 - **The sky's light goes on** from the ground a bounce ray meets, by one ray more; and eyes get used to the dark (`dark_eyes.glslinc`): in a cave the little of the day that comes in counts up to four times. Lamps' light does not.
 - **The haze** of the planet is lit only where the way to a pixel is over the ground (`atmosphere_dug`): laid over all of it wherever some sky was in sight, it was the fog.
+- It does not know the shade one 5 cm step throws on the next: on open ground light thrown back is some 0.03 of the ambient light too bright.
 - **Cost of light thrown back** in a cave: 0.7 ms without, 2.0 with (1.4 before this); with a flashlight 2.3. Setting `bounce_light` turns it off. Picture test: `--planet-shots --part=cave_light` (`--bounce-view`: that light alone).
 
 ## Pitch black

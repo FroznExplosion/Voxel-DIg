@@ -154,7 +154,7 @@ vec3 map_spot(Light it, int slot, ivec2 q, out float dist) {
 }
 
 // Of what a place throws back, so much comes by other walls, from everywhere: a face turned away from it is not black.
-#define ROUND 0.09
+#define ROUND 0.07
 
 // What the places the lamps light send to the face at `rel`, normal n, as light that falls there. Each of SPOTS places, spread
 // evenly over a lamp's light, is a small light itself; one of them, the likelier the more it gives, is asked whether it is in
