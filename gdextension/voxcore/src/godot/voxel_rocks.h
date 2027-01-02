@@ -32,7 +32,9 @@ public:
 	~VoxelRocks();
 	// A rock with a number of its own (`key`): as it was made from `seed`, or, if it was dug, as it was left. Made on a worker; it is
 	// there some frames later.
-	void add_rock(int64_t key, int seed, float radius, Vector3 at, Vector3 velocity, Vector3 spin);
+	void add_rock(int64_t key, int seed, float radius, Vector3 at, Vector3 velocity, Vector3 spin, const Basis &turned = Basis());
+	// Its surface from afar: [places (metres from its middle), normals, colours, triangles].
+	static Array far_shape(int seed, float radius, int n);
 	bool has(int64_t key) const;  // there, or being made
 	// Those further than `far` from p go; what is left of the dug ones is kept.
 	void keep_near(Vector3 p, float far);
@@ -43,6 +45,28 @@ public:
 	Dictionary raycast(Vector3 from, Vector3 dir, float reach) const;
 	// A ball taken out of what it meets (the planet's axes). False: nothing there, or the last one of that rock is still being made.
 	bool dig(Vector3 centre, float radius);
+	bool solid_at(godot::Vector3 p) const;  // PROBES
+	// A ball of `value` put to the rock nearest to `centre` (the planet's axes), as VoxelRings' fill. False: none is there, or it is being changed.
+	bool fill(Vector3 centre, float radius, int value);
+	Dictionary take_filled();  // {made: material -> voxels, took: {}} since the last call; {}: nothing
+
+	// To walk on them (all in the planet's axes). What they pull with at p, m/s2: the more the bigger; none under GRAVITY_FROM m of radius.
+	static constexpr float GRAVITY_FROM = 1.5f;
+	Vector3 gravity_at(Vector3 p) const;
+	static Vector3 pull_of(const vox::ObjectView &v, const Vector3 &q);
+	int64_t strongest_at(Vector3 p) const;  // which one pulls the most there; -1: none
+	bool is_gone(int64_t key) const;        // dug away, all of it
+	Array get_kept() const;                 // the changed ones that are not near: {key, voxels, at (its middle), turned}, in the rocks' frame
+	// A ball put out of their voxels: {push, id}; {}: it touches none.
+	Dictionary collide(Vector3 centre, float radius) const;
+	// How rock `id` moved in the last frame: what was at p is now at moved * p.
+	Transform3D moved(int64_t id) const;
+
+	// Things that stand on a rock (PlacedThings): a place on it by a number, which goes with it, through digs, breaks and saves.
+	bool hold(int64_t handle, int64_t id, const Transform3D &at);
+	Variant held_at(int64_t handle) const;  // a Transform3D; null: its rock is not near
+	bool is_held(int64_t handle) const;     // false: what it stood on is gone
+	void let_go(int64_t handle);
 	Dictionary take_dug();  // material -> voxels, since the last call
 	// Metres from p (the planet's axes) to the nearest rock's ball; INF: none.
 	float clear_of(Vector3 p) const;
@@ -65,7 +89,7 @@ private:
 	struct Dug {  // made on a worker
 		uint32_t id = 0;
 		std::vector<vox::RockPart> parts;
-		std::map<uint32_t, uint32_t> got;
+		std::map<uint32_t, uint32_t> got, filled;
 		double ms = 0.0;
 	};
 	struct Made {
@@ -84,7 +108,18 @@ private:
 	std::set<uint32_t> digging_;
 	std::map<uint32_t, int64_t> key_of_;  // body id -> key
 	std::set<int64_t> changed_;
-	std::map<int64_t, std::vector<vox::BodySet::Carried>> kept_;  // dug ones that are not near
+	struct Kept {
+		vox::BodySet::Carried body;
+		std::vector<std::pair<int64_t, Transform3D>> held;
+	};
+	std::map<int64_t, std::vector<Kept>> kept_;  // dug ones that are not near
+	struct Held {
+		uint32_t id = 0;
+		Transform3D own;  // in the grid's metres
+	};
+	std::map<int64_t, Held> held_;  // on those that are near
+	std::map<uint32_t, int64_t> made_got_;
+	void change(uint32_t id, const std::shared_ptr<const vox::BodyGrid> &g, const double at[3], double r, int value);
 	std::map<uint32_t, int64_t> got_;
 	mutable std::mutex seen_mutex_;
 	Basis turn_, was_;

@@ -43,7 +43,10 @@ layout(set = 0, binding = 10, std140) uniform SpaceBodies {  // as voxel_air.gls
 	vec4 space_sun;
 	vec4 space_misc;
 	vec4 space_stars;
+	vec4 space_shade;
+	vec4 space_eye;
 };
+#include "space_shade.gdshaderinc"
 layout(set = 0, binding = 11) uniform samplerCubeArray space_colour;
 layout(set = 0, binding = 12) uniform samplerCubeArray space_shape;
 #include "space_bodies.gdshaderinc"
@@ -366,8 +369,10 @@ void main() {
 		if (lit > 0.0 && length(cam) < pc.ground_color.w + 1500.0) {
 			lit *= sun_over_hills(p, d, sun);
 		}
-		lit *= lit > 0.0 ? cloud_shadow(p, sun, pc.air) : 1.0;
-		ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * (0.15 + 0.85 * day);
+		const float seen = space_shadow(p);
+		lit *= lit > 0.0 ? cloud_shadow(p, sun, pc.air) * seen : 1.0;
+		// (The sky's light comes as it is at the camera.)
+		ambient = mix(pc.ground_color.rgb, pc.sky_color.rgb, dot(n, d) * 0.5 + 0.5) * (0.15 + 0.85 * day) * (space_shade.w > 0.0 ? space_soft(seen) / max(space_eye.y, 0.01) : 1.0);
 		color = albedo * (pc.sun_color.rgb * lit + ambient);
 	}
 	bool drawn = t_solid < 1e29;
@@ -386,7 +391,7 @@ void main() {
 		float t_top = sphere(o, rd, length(o) + depth0).y;
 		bool exits = t_top < t_solid && dot(rd, normalize(o + rd * t_top)) > 0.0;
 		float t_w = min(t_solid, t_top);
-		vec3 sun_c = pc.sun_color.rgb * daylight * open, sky_c = pc.sky_color.rgb * (0.15 + 0.85 * daylight) * grey;
+		vec3 sun_c = pc.sun_color.rgb * daylight * open * space_shadow(o), sky_c = pc.sky_color.rgb * (0.15 + 0.85 * daylight) * grey;
 		float sun_up = max(dot(up, sun), 0.0);
 		vec3 light = sun_c * sun_up * 0.55 + sky_c * 0.75;
 		vec3 deep = vec3(0.022, 0.11, 0.13) * light * exp(-depth0 * vec3(0.30, 0.07, 0.05)) + vec3(0.002, 0.006, 0.008) * day;
@@ -488,7 +493,7 @@ void main() {
 			float t_spray;
 			float spray = pw_splash_spray(rd, drawn ? t_hit + length(o - cam) : 1e30, time, g_N, g_U, g_V, cam, t_spray);
 			vec3 up = normalize(cam);
-			vec3 white = 0.9 * (pc.sun_color.rgb * open * max(dot(sun, up), 0.0) * 0.8 + (pc.sky_color.rgb * 0.9 + vec3(0.04)) * grey);
+			vec3 white = 0.9 * (pc.sun_color.rgb * space_shadow(cam) * open * max(dot(sun, up), 0.0) * 0.8 + (pc.sky_color.rgb * 0.9 + vec3(0.04)) * grey);
 			if (drawn) {
 				color = mix(color, white, spray);
 			} else if (spray > float(hash3(ivec3(px, int(time * 60.0))) & 255u) / 255.0) {

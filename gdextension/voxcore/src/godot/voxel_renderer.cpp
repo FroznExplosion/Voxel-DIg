@@ -88,7 +88,7 @@ struct AirParams {
 	uint32_t objects, pad[3];
 };
 static_assert(sizeof(AirParams) == 160, "uniform block layout");
-constexpr uint32_t SPACE_BYTES = (16 * 4 + 3) * 16;  // voxel_air.glsl SpaceBodies
+constexpr uint32_t SPACE_BYTES = (16 * 4 + 5) * 16;  // voxel_air.glsl SpaceBodies
 constexpr uint32_t SUN_EDGE = 256, SUN_LIST = 16384, SUN_HEAD = 80;  // sun_map.glslinc
 constexpr double SUN_WIDE = 96.0;            // ... metres
 constexpr uint32_t BEAMS_X = 96, BEAMS_Y = 60, BEAMS_Z = 40;  // voxel_air.glsl BEAMS
@@ -1629,6 +1629,7 @@ void VoxelRenderer::_render_callback(int32_t p_type, RenderData *p_render_data) 
 	lamp_lit_ = false;
 	lights_seen_ = 0;
 	light_frame_++;
+	update_space();
 	sky_seen_ = false;
 	{
 		std::lock_guard<std::mutex> lock(settings_mutex_);
@@ -1968,6 +1969,27 @@ void VoxelRenderer::update_planet_map(const Ref<VoxelPlanet> &planet) {
 	}
 }
 
+// Where the other bodies are, for all the passes (Space.frame).
+void VoxelRenderer::update_space() {
+	eye_sun_ = eye_soft_ = 1.0f;
+	std::lock_guard<std::mutex> lock(settings_mutex_);
+	if (space_bodies_.size() * 16 == SPACE_BYTES) {
+		PackedByteArray b;
+		b.resize(SPACE_BYTES);
+		float *v = reinterpret_cast<float *>(b.ptrw());
+		for (int64_t k = 0; k < space_bodies_.size(); ++k) {
+			for (int c = 0; c < 4; ++c) {
+				v[k * 4 + c] = float(space_bodies_[k][c]);
+			}
+		}
+		rd_->buffer_update(space_buf_, 0, SPACE_BYTES, b);
+	}
+	if (space_bodies_.size() * 16 == SPACE_BYTES && space_bodies_[67].w > 0.0) {
+		eye_sun_ = float(space_bodies_[68].x);
+		eye_soft_ = float(space_bodies_[68].y);
+	}
+}
+
 bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_voxels, const float sun_dir[4], const float sun_color[4], const float sky_color[4], const float ground_color[4], const AirRays *rays) {
 	const float *chart = rays ? rays->chart : nullptr;
 	Ref<VoxelPlanet> planet;
@@ -1991,8 +2013,14 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	static_assert(sizeof(PlanetPush) == 128, "push constant layout");
 	std::memcpy(pp.sun_dir, sun_dir, 16);
 	std::memcpy(pp.sun_color, sun_color, 16);
-	std::memcpy(pp.sky_color, sky_color, 16);
-	std::memcpy(pp.ground_color, ground_color, 16);
+	// (From the water on the sky's light is as it is at the camera; before it the ambient pass sees to an eclipse's shadow.)
+	for (int k = 0; k < 3; ++k) {
+		pp.sky_color[k] = sky_color[k] * eye_soft_;
+		pp.ground_color[k] = ground_color[k] * eye_soft_;
+	}
+	float air_sky[4], air_ground[4];
+	std::memcpy(air_sky, pp.sky_color, 16);
+	std::memcpy(air_ground, pp.ground_color, 16);
 	pp.sun_dir[3] = VoxelWater::pass_time();
 	pp.sun_color[3] = keep_voxels ? 1.0f : 0.0f;
 	pp.sky_color[3] = float(planet->get_map_size());
@@ -2024,20 +2052,6 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 7, water_cols_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_sky_soft_));
 	u.push_back(make_sampled(9, cloud_sampler_, cloud_noise_));
-	{
-		std::lock_guard<std::mutex> lock(settings_mutex_);
-		if (space_bodies_.size() * 16 == SPACE_BYTES) {
-			PackedByteArray b;
-			b.resize(SPACE_BYTES);
-			float *v = reinterpret_cast<float *>(b.ptrw());
-			for (int64_t k = 0; k < space_bodies_.size(); ++k) {
-				for (int c = 0; c < 4; ++c) {
-					v[k * 4 + c] = float(space_bodies_[k][c]);
-				}
-			}
-			rd_->buffer_update(space_buf_, 0, SPACE_BYTES, b);
-		}
-	}
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 10, space_buf_));
 	RID balls[2];
 	space_balls(balls);
@@ -2052,7 +2066,7 @@ bool VoxelRenderer::run_planet(RenderSceneDataRD *sd, Vector2i size, bool keep_v
 	rd_->compute_list_dispatch(cl, uint32_t((size.x + 7) / 8), uint32_t((size.y + 7) / 8), 1);
 	rd_->compute_list_end();
 	rd_->capture_timestamp("VoxelPlanet end");
-	run_air(sd, size, sun_dir, sun_color, sky_color, ground_color, float(planet->get_max_height()), float(planet->get_map_size()), rays);
+	run_air(sd, size, sun_dir, sun_color, air_sky, air_ground, float(planet->get_max_height()), float(planet->get_map_size()), rays);
 	return true;
 }
 
@@ -2358,6 +2372,10 @@ bool VoxelRenderer::run_water(RenderSceneDataRD *sd, const PackedByteArray &ring
 	}
 	RingsPush head;
 	std::memcpy(&head, push.ptr(), sizeof(RingsPush));
+	for (int k = 0; k < 3 && chart; ++k) {
+		head.sun_color[k] *= eye_sun_;
+		head.sky_color[k] *= eye_soft_;
+	}
 	const auto byte = [](float v) { return uint32_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
 	head.flags = (lamp_lit_ ? WATER_LAMP : 0u) | (sky_seen_ ? WATER_SKY : 0u) | (byte(sky_floor_) << 8) | (byte(eye_open_) << 16);  // the march's own mean nothing here
 	std::memcpy(push.ptrw(), &head, sizeof(RingsPush));
@@ -2419,6 +2437,9 @@ void VoxelRenderer::run_shadow(RenderSceneDataRD *sd, const PackedByteArray &rin
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 5, objects_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
 	u.push_back(make_sampled(7, cloud_sampler_, cloud_noise_));
+	if (chart) {
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 8, space_buf_));
+	}
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	const int64_t cl = rd_->compute_list_begin();
@@ -2743,7 +2764,7 @@ bool VoxelRenderer::run_sky(RenderSceneDataRD *sd, const PackedByteArray &rings_
 		const float len = std::max(1e-6f, std::sqrt(rp.sun_dir[0] * rp.sun_dir[0] + rp.sun_dir[1] * rp.sun_dir[1] + rp.sun_dir[2] * rp.sun_dir[2]));
 		for (int k = 0; k < 4; ++k) {
 			v[k] = k < 3 ? rp.sun_dir[k] / len : 0.0f;
-			v[4 + k] = rp.sun_color[k];
+			v[4 + k] = rp.sun_color[k] * (k < 3 ? eye_sun_ : 1.0f);
 			v[8 + k] = rp.sky_color[k];
 			v[12 + k] = rp.ground_color[k];
 		}
@@ -2816,6 +2837,9 @@ void VoxelRenderer::run_ambient(RenderSceneDataRD *sd, const PackedByteArray &ri
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER, 6, pool_buf_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 7, img_sky_soft_));
 	u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_IMAGE, 8, img_bounce_soft_));
+	if (chart) {
+		u.push_back(make_uniform(RenderingDevice::UNIFORM_TYPE_UNIFORM_BUFFER, 9, space_buf_));
+	}
 	const RID set0 = UniformSetCacheRD::get_cache(shader, 0, u);
 	const RID set1 = UniformSetCacheRD::get_cache(shader, 1, world_uniforms);
 	const int64_t cl = rd_->compute_list_begin();

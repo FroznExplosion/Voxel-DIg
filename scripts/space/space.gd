@@ -13,10 +13,10 @@ extends Node
 
 const BALL_EDGE := 256
 const RATES := [0.0, 0.5, 1.0, 4.0]
-const RATE_NAMES := ["Stands still", "Slow", "Normal: a day is about 20 minutes", "Fast"]
+const RATE_NAMES := ["Stands still", "Slow", "Normal: a day is 30 to 45 minutes", "Fast"]
 const FILE := "user://universe.cfg"
 const NEARER := 0.6  ## so much nearer another body's ground must be before the player is at it
-const WITHIN := 12.0  ## and no further off than so many of its radii (and WITHIN_M): flown past, a pebble stays a ball
+const WITHIN := 5.0  ## and no further off than so many of its radii (and WITHIN_M): flown past, a pebble stays a ball
 const WITHIN_M := 500.0
 const CLOUDS_S := 3.0  ## the clouds of the planet come to fill in (a ball has none)
 const MARGIN_M := 250.0  ## over the ground of a body that is not ready the camera stops
@@ -26,6 +26,7 @@ static var time := 0.0
 static var rate := 2  ## of RATES
 static var _read := false
 static var _new := false  ## no clock was kept: it starts by day where the player is
+static var eclipse_next := false  ## the scene starts at the next eclipse (gone to another planet for it)
 static var balls := {}  ## PlanetBodies' code -> [six Images of colour, six of shape, highest over radius]: kept while the game runs
 
 var scene: PlanetScene
@@ -47,6 +48,7 @@ var _ball_order: Array = []
 var _ball_done: Array = []
 var _next := {}  ## the body being made ready: index, task, planet, renderers, since
 var belt: RockBelt
+var walker: SpaceWalker  ## afloat, or on a rock
 var _belt_label: Label
 var _clouds_left := 0.0
 var _labels: Array[Label] = []
@@ -114,6 +116,10 @@ func begin() -> void:
 	belt.name = "Belt"
 	belt.space = self
 	add_child(belt)
+	walker = SpaceWalker.new()
+	walker.name = "SpaceWalker"
+	walker.scene = scene
+	add_child(walker)
 
 
 func _exit_tree() -> void:
@@ -245,26 +251,19 @@ func sun_seen(p: Vector3, t := time) -> float:
 	return seen
 
 
-## The next time a body's shadow falls on the planet here: {time, by, way (where on it, its own axes)}; {}: none in `within` seconds.
-func next_eclipse(within := 6.0 * 3600.0) -> Dictionary:
+func next_eclipse() -> Dictionary:
+	return system.next_eclipse(here, time)
+
+
+## The body where an eclipse comes soonest, but this one: {body, time}; {}: none.
+func eclipse_elsewhere() -> Dictionary:
 	var best := {}
-	var r: float = system.bodies[here].radius
-	var t := time + 40.0
-	while t < time + within:
-		for i in system.bodies.size():
-			if i == here or float(system.bodies[i].radius) < 100.0:
-				continue
-			var m := seen_at(i, t)
-			var sun := seen_at(-1, t)
-			var s := (m - sun).normalized()
-			if m.dot(s) > 0.0 or m.length() * SolarSystem.SUN_RADIUS / sun.length() > float(system.bodies[i].radius) * 2.0:
-				continue  # behind the planet, or too small before the sun to tell
-			var off := m - s * m.dot(s)
-			if off.length() < r * 0.9 and (best.is_empty() or (best.by == i and off.length() < best.off)):
-				best = {"time": t, "by": i, "off": off.length(), "way": (off - s * sqrt(r * r - off.length_squared())).normalized()}
-		if not best.is_empty() and t > best.time + 60.0:
-			return best
-		t += 4.0
+	for i in system.bodies.size():
+		if i == here or system.bodies[i].radius < 400.0 or int(system.bodies[i].parent) >= 0:
+			continue
+		var e := system.next_eclipse(i, time)
+		if not e.is_empty() and (best.is_empty() or e.time < best.time):
+			best = {"body": i, "time": e.time}
 	return best
 
 
@@ -279,10 +278,10 @@ func frame(delta: float) -> void:
 	time += delta * RATES[rate]
 	var cam := scene.camera
 	var r: float = system.bodies[here].radius
-	if not scene.walker.active:
+	if not scene.walker.active and not (walker.active and walker.rock >= 0):  # (on a rock: that one carries the player)
 		# Out in space the view keeps still among the stars, not over the ground.
 		var high := cam.global_position.length() - r
-		var loose := smoothstep(0.6 * r + 150.0, 2.0 * r + 500.0, high)
+		var loose := smoothstep(0.3 * r + 100.0, 0.55 * r + 200.0, high)
 		if loose > 0.0 and RATES[rate] > 0.0:
 			var q := Quaternion((system.turned(here, time).inverse() * before).orthonormalized())
 			cam.carry(Basis(Quaternion.IDENTITY.slerp(q, loose)))
@@ -293,8 +292,29 @@ func frame(delta: float) -> void:
 			scene._on_setting(id, Settings.get_value(id))
 	_light()
 	belt.frame(delta)
+	walker.frame(delta)
 	if belt.rocks != null:
 		cam.clear = minf(cam.clear, maxf(belt.rocks.clear_of(cam.global_position), 0.0) + 2.0)
+
+
+## The body whose shadow falls on the planet here or near it: its middle and radius, for the shaders; radius 0: none.
+func shader_of(_p: Vector3) -> Vector4:
+	var sun := seen_at(-1)
+	var s := sun.normalized()
+	var best := Vector4.ZERO
+	var wide := 0.0
+	for i in system.bodies.size():
+		if i == here:
+			continue
+		var m := seen_at(i)
+		var along := m.dot(s)
+		var r: float = system.bodies[i].radius
+		if along <= 0.0 or along >= sun.length():
+			continue
+		if (m - s * along).length() < system.bodies[here].radius * 1.6 + r and r / along > wide:
+			wide = r / along
+			best = Vector4(m.x, m.y, m.z, r)
+	return best
 
 
 func _light() -> void:
@@ -302,6 +322,7 @@ func _light() -> void:
 	var n := system.bodies.size()
 	var sun := seen_at(-1)
 	sun_seen_here = sun_seen(p)
+	var shade := shader_of(p)
 	scene.set_sun(sun.normalized(), sun_seen_here)
 	var inv := turn().inverse()
 	var at := PackedVector4Array()
@@ -330,7 +351,7 @@ func _light() -> void:
 	air.resize(16)
 	more.resize(16)
 	var size_ := get_viewport().get_visible_rect().size
-	var misc := Vector4(count, lerpf(0.05, 1.0, sun_seen_here), deg_to_rad(scene.camera.fov) / maxf(size_.y * 0.67, 1.0), scene.planet.get_radius())
+	var misc := Vector4(count, 1.0, deg_to_rad(scene.camera.fov) / maxf(size_.y * 0.67, 1.0), scene.planet.get_radius())
 	var sun4 := Vector4(sun.x, sun.y, sun.z, SolarSystem.SUN_RADIUS)
 	var m2 := scene.sky_mat
 	m2.set_shader_parameter("space_at", at)
@@ -351,6 +372,9 @@ func _light() -> void:
 	var q := Quaternion(turn().orthonormalized())
 	all.append(Vector4(q.x, q.y, q.z, q.w))
 	m2.set_shader_parameter("space_stars", Vector4(q.x, q.y, q.z, q.w))
+	all.append(shade)
+	all.append(Vector4(sun_seen_here, 0.07 + 0.93 * sun_seen_here, 0.0, 0.0))  # (space_shade.gdshaderinc space_soft)
+	m2.set_shader_parameter("space_shade", shade)
 	for v in scene.renderers:
 		v.set_space(all, _colour, _shape)
 	_name_them()
@@ -517,6 +541,8 @@ func _arrive() -> void:
 	arrivals += 1
 	var n := _next
 	_next = {}
+	walker.velocity = to * walker.velocity
+	walker.up = to * walker.up
 	_clouds_left = CLOUDS_S
 	scene.arrive(system.bodies[i], n.planet, n.renderers, p, look)
 	arrive_ms = (Time.get_ticks_usec() - t0) / 1000.0

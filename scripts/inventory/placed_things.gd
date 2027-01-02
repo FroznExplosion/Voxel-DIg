@@ -35,8 +35,8 @@ static func slot_count(item: StringName) -> int:
 
 
 ## Put down at `pos` (the middle of its foot), its front toward `front`. Its key, or "" where there is no room.
-func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], force := false, wall := Vector3.ZERO) -> String:
-	var up := pos.normalized()
+func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], force := false, wall := Vector3.ZERO, rock := 0, on := Transform3D()) -> String:
+	var up := pos.normalized() if rock == 0 else on.basis.y
 	var z := front - up * front.dot(up)
 	z = z.normalized() if z.length() > 1e-3 else up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.UP).normalized()
 	var node := Node3D.new()
@@ -48,7 +48,7 @@ func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], fo
 	m.scale = Vector3.ONE * size
 	m.position = Vector3(0, -box.position.y * size, 0)
 	var half := box.size * size * 0.5
-	var t := {"item": item, "pos": pos, "front": z, "slots": slots, "node": node, "half": half, "vel": 0.0, "rest": false, "wall": wall, "off": false}
+	var t := {"item": item, "pos": pos, "front": z, "slots": slots, "node": node, "half": half, "vel": 0.0, "rest": rock != 0, "wall": wall, "off": false, "rock": rock, "on": on}
 	if not force and not _room(t):
 		node.free()
 		return ""
@@ -68,6 +68,52 @@ func place(item: StringName, pos: Vector3, front: Vector3, slots: Array = [], fo
 	return key
 
 
+## On a floating rock (VoxelRocks.raycast's answer): it goes with the rock from here on, and comes back with it.
+func place_on_rock(item: StringName, rock: Dictionary, front: Vector3, slots: Array = []) -> String:
+	var rocks := items.scene.space.belt.rocks
+	var up: Vector3 = rock.normal
+	var z := front - up * front.dot(up)
+	z = z.normalized() if z.length() > 1e-3 else up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.UP).normalized()
+	var on := Transform3D(Basis(up.cross(z), up, z), rock.position)
+	var handle := (randi() << 20) ^ Time.get_ticks_usec()
+	if not rocks.hold(handle, rock.id, on):
+		return ""
+	var key := place(item, on.origin, z, slots, false, Vector3.ZERO, handle, on)
+	if key == "":
+		rocks.let_go(handle)
+	return key
+
+
+## Those on rocks go as their rocks go; one whose ground is gone comes loose: back to who carries things here, or afloat no more.
+func _with_rocks() -> void:
+	var belt: RockBelt = items.scene.space.belt if items.scene.space != null else null
+	if belt == null or belt.rocks == null:
+		return
+	for key: String in things.keys():
+		var t: Dictionary = things[key]
+		if t.rock == 0:
+			continue
+		var on: Variant = belt.rocks.held_at(t.rock)
+		(t.node as Node3D).visible = on != null
+		if on != null:
+			t.on = on
+			t.pos = t.on.origin
+			_stand(t)
+		elif not belt.rocks.is_held(t.rock):
+			var all: Array = t.slots.filter(func(s: ItemStack) -> bool: return s != null)
+			if ItemCatalog.kind(t.item) == "backpack":
+				var bag := ItemStack.make(t.item)
+				bag.contents = t.slots
+				all = [bag]
+			elif not items.inv.creative:
+				all.append(ItemStack.make(t.item))
+			remove(key)
+			for s: ItemStack in all:
+				var left := items.inv.add_item(s)
+				if left != null:
+					items.drops.spawn(left, t.pos, Vector3.ZERO)
+
+
 static func _box_of(m: Node3D) -> AABB:
 	var out := AABB()
 	var first := true
@@ -80,6 +126,8 @@ static func _box_of(m: Node3D) -> AABB:
 
 
 func _frame(t: Dictionary) -> Transform3D:
+	if t.rock != 0:
+		return t.on
 	var up: Vector3 = t.pos.normalized()
 	if t.wall != Vector3.ZERO:
 		up = (up + t.wall * 0.55).normalized()  # a torch on a wall leans out from it
@@ -92,7 +140,7 @@ func _stand(t: Dictionary) -> void:
 
 
 func _middle(t: Dictionary) -> Vector3:
-	return t.pos + t.pos.normalized() * t.half.y
+	return t.pos + (t.pos.normalized() if t.rock == 0 else t.on.basis.y) * t.half.y
 
 
 func _aabb(t: Dictionary) -> AABB:
@@ -216,6 +264,8 @@ func break_thing(key: String) -> void:
 		all.append(ItemStack.make(t.item))
 	var f := _frame(t)
 	var at := _middle(t)
+	if t.rock != 0:
+		items.scene.space.belt.rocks.let_go(t.rock)
 	remove(key)
 	for i in all.size():
 		var way := f.basis * Vector3(1, 0, 0).rotated(Vector3.UP, i * 2.4)
@@ -230,6 +280,7 @@ func clear() -> void:
 
 
 func _process(delta: float) -> void:
+	_with_rocks()
 	_settle_in -= delta
 	if _settle_in <= 0.0:
 		_settle_in = SETTLE_EVERY
@@ -253,7 +304,7 @@ func _physics_process(delta: float) -> void:
 	_look = (_look + 1) % things.size()
 	var t: Dictionary = things[things.keys()[_look]]
 	if t.rest and cam.distance_to(t.pos) < LOOK_WITHIN:
-		t.rest = _stays(t)
+		t.rest = t.rock != 0 or _stays(t)
 		NodeShade.put(t.node, NodeShade.light_at(scene, _middle(t)))
 	for key: String in things:
 		t = things[key]
@@ -336,7 +387,7 @@ func to_save() -> Array:
 	var out := []
 	for key: String in things:
 		var t: Dictionary = things[key]
-		var e := {"item": String(t.item), "pos": t.pos, "front": t.front, "slots": Inventory._save_array(t.slots)}
+		var e := {"item": String(t.item), "pos": t.pos, "front": t.front, "slots": Inventory._save_array(t.slots), "rock": t.rock}
 		if is_light(t):
 			e["wall"] = t.wall
 			e["off"] = t.off
@@ -354,7 +405,9 @@ func restore(saved: Array) -> void:
 			continue
 		var slots := Inventory._empty(slot_count(item))
 		Inventory._load_array(slots, e.slots)
-		var key := place(item, e.pos, e.front, slots, true, e.get("wall", Vector3.ZERO))
+		var key := place(item, e.pos, e.front, slots, true, e.get("wall", Vector3.ZERO), int(e.get("rock", 0)))
+		if int(e.get("rock", 0)) != 0:
+			(things[key].node as Node3D).visible = false  # (until its rock is there)
 		if e.get("off", false):
 			_set_off(things[key], true)
 		if e.has("furnace") and things[key].has("furnace"):

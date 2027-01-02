@@ -23,6 +23,9 @@ uniform vec4 space_misc = vec4(0.0, 1.0, 0.0015, 0.0);
 uniform vec4 space_stars = vec4(0.0, 0.0, 0.0, 1.0);
 uniform samplerCubeArray space_colour : filter_linear_mipmap;
 uniform samplerCubeArray space_shape : filter_linear_mipmap;
+uniform vec4 space_shade = vec4(0.0);
+uniform vec4 space_eye = vec4(1.0);
+#include "res://shaders/space_shade.gdshaderinc"
 #include "res://shaders/space_bodies.gdshaderinc"
 
 vec2 sphere(vec3 o, vec3 d, float r) {
@@ -42,7 +45,7 @@ vec3 sun_transmit(vec3 p, vec3 sun) {
 	float h = max(length(p) - planet_radius, 0.0);
 	float depth = exp(-h / atm_h) * atm_h / max(mu + 0.15, 0.02);
 	float shadow = smoothstep(-0.12, 0.02, mu);
-	return exp(-beta * depth) * shadow;
+	return exp(-beta * depth) * (shadow * (0.03 + 0.97 * space_shadow(p)));
 }
 
 float hash(vec3 p) {
@@ -77,7 +80,7 @@ void sky() {
 			}
 		}
 	}
-	vec3 col = ins * sun_color * space_misc.y;
+	vec3 col = ins * sun_color;
 	if (!blocked) {
 		float shows = 1.0;
 		if (space_sun.w > 0.0) {
@@ -95,7 +98,7 @@ void sky() {
 		vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
 		float s = hash(cell);
 		float star = step(0.9975, s) * (0.4 + 0.6 * hash(cell + 7.0));
-		float night = clamp(1.0 - dot(ins * space_misc.y, vec3(6.0)), 0.0, 1.0) * shows;
+		float night = clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * shows;
 		col += vec3(star) * tr * night * 1.5;
 	}
 	COLOR = col;

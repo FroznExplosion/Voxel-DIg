@@ -80,7 +80,10 @@ layout(set = 0, binding = 19, std140) uniform SpaceBodies {
 	vec4 space_sun;
 	vec4 space_misc;
 	vec4 space_stars;
+	vec4 space_shade;
+	vec4 space_eye;
 };
+#include "space_shade.gdshaderinc"
 layout(set = 0, binding = 20) uniform samplerCubeArray space_colour;
 layout(set = 0, binding = 21) uniform samplerCubeArray space_shape;
 #include "space_bodies.gdshaderinc"
@@ -612,7 +615,7 @@ vec3 sky_behind(vec3 o, vec3 d) {
 			}
 		}
 	}
-	vec3 col = ins * SKY_SUN * space_misc.y;
+	vec3 col = ins * SKY_SUN;
 	if (!blocked) {
 		float shows = 1.0;
 		if (space_sun.w > 0.0) {
@@ -624,7 +627,7 @@ vec3 sky_behind(vec3 o, vec3 d) {
 			col += tr * SKY_SUN * (smoothstep(0.99955, 0.99975, mu) * 30.0 + pow(max(mu, 0.0), 800.0) * 2.0);
 		}
 		const vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
-		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins * space_misc.y, vec3(6.0)), 0.0, 1.0) * 1.5 * shows;
+		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * 1.5 * shows;
 	}
 	return col;
 }

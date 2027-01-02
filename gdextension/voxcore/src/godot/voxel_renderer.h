@@ -352,6 +352,8 @@ private:
 	Ref<Texture> space_colour_, space_shape_;
 	RID space_buf_, space_none_, space_sampler_;
 	void space_balls(RID out[2]);
+	void update_space();
+	float eye_sun_ = 1.0f, eye_soft_ = 1.0f;  // an eclipse: the share of the sun seen at the camera, what is left of the sky's light there
 	RID vol_beams_, vol_prev_beams_, vol_beams_sum_;  // the sun in the air of dark places (voxel_air.glsl BEAMS)
 	bool prev_beams_ok_ = false;
 	RID planet_bounce_shader_, planet_bounce_pipeline_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_;

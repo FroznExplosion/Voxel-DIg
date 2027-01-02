@@ -196,7 +196,13 @@ func _press_right() -> void:
 
 func _aim(reach: float) -> Dictionary:
 	var cam := scene.camera
-	return scene.world.raycast(cam.global_position, -cam.global_basis.z, reach)
+	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_basis.z, reach)
+	var belt: RockBelt = scene.space.belt
+	if belt != null and belt.rocks != null:
+		var rock: Dictionary = belt.rocks.raycast(cam.global_position, -cam.global_basis.z, minf(reach, 60.0))
+		if not rock.is_empty() and (hit.is_empty() or float(rock.distance) < cam.global_position.distance_to(hit.position)):
+			return {"position": rock.position, "rock": rock}
+	return hit
 
 
 func _ground_d() -> float:
@@ -250,10 +256,9 @@ func use(dig: bool) -> bool:
 		var rock: Dictionary = belt.rocks.raycast(cam.global_position, -cam.global_transform.basis.z, with[1])
 		if not rock.is_empty() and (hit.is_empty() or float(rock.distance) < cam.global_position.distance_to(hit.position)):
 			last_distance = rock.distance
-			if not dig:
-				scene.items.say("Nothing can be built on a floating rock yet")
-				return false
-			return belt.rocks.dig(rock.position, radius())
+			if dig:
+				return belt.rocks.dig(rock.position, radius())
+			return _build_on(rock)
 	if hit.is_empty():
 		return false
 	var at: Vector3 = hit.position
@@ -277,6 +282,27 @@ func use(dig: bool) -> bool:
 	var value := ItemCatalog.value_of(s.id)
 	items.pay(a, r)
 	scene.link.edit(at, r, 1, value)
+	return true
+
+
+## A ball of what is in the hand put to a floating rock.
+func _build_on(rock: Dictionary) -> bool:
+	var items := scene.items
+	var a := items.use_addr()
+	var s := items.inv.get_slot(a) if not a.is_empty() else null
+	if s == null or ItemCatalog.kind(s.id) != "block":
+		return false
+	var r := items.build_radius(s, minf(radius(), 4.0))
+	if r <= 0.0:
+		items.say("Not enough %s left" % str(ItemCatalog.get_def(s.id).name).to_lower())
+		return false
+	var at: Vector3 = rock.position + (rock.normal as Vector3) * 0.03
+	var sw := scene.space.walker
+	if sw.active and Geometry3D.get_closest_point_to_segment(at, scene.camera.global_position, scene.camera.global_position - sw.up * SpaceWalker.EYE).distance_to(at) < r + SpaceWalker.FOOT_R + 0.05:
+		return false
+	if not scene.space.belt.rocks.fill(at, r, ItemCatalog.value_of(s.id)):
+		return false
+	items.pay(a, r)
 	return true
 
 
