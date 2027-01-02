@@ -328,6 +328,11 @@ func use_bucket() -> void:
 		bucket_units = maxi(0, water.scoop(w.column, w.bottom, water.get_bucket_units()))
 		last_action = "scooped %.2f m³" % (bucket_units * water.get_unit_m3())
 		bucket_view.scoop()
+	elif (cam.space or _aim(REACH).has("rock") or scene.space.walker != null and scene.space.walker.active) and ground_d > 60.0:
+		var m3 := bucket_units * water.get_unit_m3()
+		if _freeze(clampf(pow(m3 / 4.19, 1.0 / 3.0), 0.1, 2.0)) > 0.0:
+			bucket_units = 0
+			bucket_view.pour()
 	elif ground_d > 60.0:
 		last_action = "aim at the ground nearby to pour"
 		bucket_view.shown()
@@ -346,6 +351,9 @@ func use_bucket() -> void:
 func use_ball() -> float:
 	var water := scene.water
 	var cam := scene.camera
+	var iced := _freeze(minf(radius(), 4.0))
+	if iced >= 0.0:
+		return iced
 	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_basis.z, 60.0)
 	if hit.is_empty():
 		last_action = "aim at the ground nearby to place water"
@@ -358,9 +366,33 @@ func use_ball() -> float:
 	return m3
 
 
+## Water let go out in space freezes: on the floating rock looked at, or a ball of ice afloat by itself. Returns the m3 of it; -1: this is no place for that.
+func _freeze(r: float) -> float:
+	var cam := scene.camera
+	var belt: RockBelt = scene.space.belt
+	var out := cam.space or scene.space.walker != null and scene.space.walker.active
+	var hit := _aim(60.0)
+	if not hit.has("rock") and not (out and hit.is_empty()):
+		return -1.0
+	if belt == null or belt.rocks == null:
+		last_action = "water freezes only among a planet's floating rocks"
+		return 0.0
+	var ice := ItemCatalog.value_of(&"ice")
+	var done := false
+	if hit.has("rock"):
+		done = belt.rocks.fill((hit.rock.position as Vector3) + (hit.rock.normal as Vector3) * 0.03, r, ice)
+	else:
+		done = belt.put_free(cam.global_position - cam.global_basis.z * (r + 2.5), r, ice)
+	last_action = "%.2f m³ of water froze" % (4.19 * r * r * r) if done else "wait until the rock is ready"
+	return 4.19 * r * r * r if done else 0.0
+
+
 ## N. Only while water_ready().
 func use_spring() -> void:
 	var cam := scene.camera
+	if _freeze(0.4) >= 0.0:
+		last_action = "a spring freezes at once out here"
+		return
 	var hit: Dictionary = scene.world.raycast(cam.global_position, -cam.global_basis.z, 60.0)
 	if hit.is_empty():
 		last_action = "aim at the ground nearby for a spring"

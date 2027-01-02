@@ -30,6 +30,7 @@ var wish := Vector3.ZERO  ## tests: a direction to walk or push in, while the ca
 var hop := false  ## tests: jump
 var touched := 0
 var _off := 0.0  ## s since the feet last were on something
+var _low_speed := 0.0
 var _low := 0.0  ## m the eye is over (under 0: below) where the feet have it: a step of the ground, taken softly
 
 
@@ -39,6 +40,7 @@ func start(v := Vector3.ZERO) -> void:
 	grounded = false
 	_off = 1.0
 	_low = 0.0
+	_low_speed = 0.0
 	up = scene.camera.global_basis.y
 	var belt := scene.space.belt
 	rock = belt.rocks.strongest_at(scene.camera.global_position) if belt != null and belt.rocks != null else -1
@@ -141,7 +143,7 @@ func frame(delta: float) -> void:
 					grounded = true
 					break
 		foot += up * rise
-		_low = clampf(_low - rise, -0.3, 0.3)
+		_low = clampf(_low - rise, -0.5, 0.5)
 		p = foot + up * (EYE - FOOT_R)
 		if grounded:
 			velocity -= up * velocity.dot(up)
@@ -176,9 +178,14 @@ func frame(delta: float) -> void:
 	if grounded:
 		_off = 0.0
 	# The eye follows the feet's steps softly.
-	_low *= exp(-12.0 * delta)
-	if absf(_low) < 1e-4:
+	# (A spring that does not swing: its speed is even too. Let go at once at each 5 cm step, the view nodded thirty times a second.)
+	var pull_back := _low_speed + 9.0 * _low
+	var left := exp(-9.0 * delta)
+	_low = (_low + pull_back * delta) * left
+	_low_speed = (_low_speed - 9.0 * pull_back * delta) * left
+	if absf(_low) < 1e-4 and absf(_low_speed) < 1e-3:
 		_low = 0.0
+		_low_speed = 0.0
 	p += up * _low
 	cam.global_position = p
 	cam.global_basis = look.orthonormalized()

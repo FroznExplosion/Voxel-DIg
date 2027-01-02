@@ -56,6 +56,22 @@ Sources: NASA NSSDC planetary fact sheets (days, years, distances); Wikipedia "T
 - **Rocks** are not seen from the ground (RockBelt.HIGH), and from further off in space. Their far shape goes once the voxels are drawn (they were never told so), and is dark in an eclipse too. Standing on one the player no longer slides and hops (up to 20 cm a frame, now under 1 mm).
 - Tests: `--part=space_night` 3, `space_stand` 2.
 
+## The sky's show (2027-01-02)
+
+`shaders/space_sky.gdshaderinc`, for the sky, the pass for clouds and the planet pass; `Space._show` hands over what it needs.
+
+- **The Milky Way:** a band of glow, dust lanes, a warm middle and some gas among the stars, which are denser in it; only in a dark sky.
+- **Rings:** Frost's, and about a third of the bigger planets in systems by number (`SolarSystem.ring_span`: from 1.32 radii to just past the belt; moons go round outside). Bands and a gap, the planet's shadow across them, lit through from behind; seen from the ground as an arch. Near by only the belt's rocks are left. No shadow of theirs on the ground.
+- **Auroras:** curtains in an oval round each pole (53 degrees and about 10 to each side) of planets with air, by night: faint always, a storm every seven minutes. From space too. Half the sky's points.
+- **Meteors:** one in 14 to 50 s over planets with air, a shower for two minutes every twenty.
+- **Ice:** water let go in space (F, a bucket, N) freezes, on the rock looked at or as a ball afloat (`RockBelt.put_free`, `VoxelRocks.add_ball`), kept in the belt's file. Not round moons: they have no belt.
+- **Arriving:** a planet's moons light it as one body, so it does not grow lighter as one comes (1.2 times at the most, 4.5 before; `space_dusk` 1). Dug rocks are read on a thread on the way (57 ms -> 2), a belt let go is not waited for (up to 0.9 s).
+- Tests: `--part=space_show` 3 (`--body=ice:800`), `space_ice` 3, `space_dusk` 1 (`--day`).
+
+## Ideas kept for later
+
+Comets with tails; suns of other colours and sizes; weather (rain, snow, storms); seasons by the planets' lean; heat, cold and air to breathe; tides by the moons (the user: later, they could break much); a ring's shadow on its planet; moons of odder shapes in new systems; a quality setting (Low, Medium, High) for weak cards.
+
 ## Tests
 
 `--space` switches the system on in a test. `--planet-shots --part=space` 5, `space_flight [--to=N]` 6 to 8, `space_rocks` 8, `space_menu` 2, `space_fly` 3; `space_walk` 8, `space_belt` 2, `space_up` 1, `rock_cut` 1; `rocks_probe` 10, `solar_system_probe` 11, `two_planets_probe` 8. Without `--space` the sun stands still as it did.

@@ -102,6 +102,12 @@ func _rays(settings: Node, menu: OptionsMenu) -> void:
 		fast = watch.look(12.0 if i % 4 else 40.0) or fast  # a stall now and then is no reason
 	while not watch.look(15.0) and slow < 400:
 		slow += 1
+	var idling := RayWatch.new()
+	var dropped := false
+	for i in 400:
+		dropped = idling.look(15.0, 16.7) or dropped
+	idling.free()
+	check("rays: a card that is only idling (15 ms of passes, no frame late) keeps them", not dropped)
 	check("rays: 12 ms a frame with stalls keeps them, 15 ms drops them", not fast and slow < RayWatch.LOOKS, "after %d looks" % slow)
 	check("rays: the passes' times add up", is_equal_approx(RayWatch.voxel_ms({"march_gpu_ms": 2.0, "sky_gpu_ms": 0.5, "gen_gpu_ms": 9.0}), 2.5))
 	watch.free()
@@ -113,7 +119,7 @@ func _rays(settings: Node, menu: OptionsMenu) -> void:
 	add_child(again)
 	var cfg := ConfigFile.new()
 	cfg.load(settings.PATH)
-	check("rays: remembered for the card, the choice saved, no default written down", cfg.has_section_key("machine", "too_slow_for_rays") and cfg.get_value("settings", "sun_shadows") == 2
+	check("rays: remembered for the card, the choice saved, no default written down", cfg.has_section_key("machine", Settings.SLOW_KEY) and cfg.get_value("settings", "sun_shadows") == 2
 			and not cfg.has_section_key("settings", "ambient_shade") and again.get_value(&"sun_shadows") == 2)
 	again.queue_free()
 	var stand_in := menu.scene

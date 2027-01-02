@@ -83,11 +83,16 @@ layout(set = 0, binding = 19, std140) uniform SpaceBodies {
 	vec4 space_shade;
 	vec4 space_eye;
 	vec4 space_glow[17];
+	vec4 space_ring[12];
+	vec4 space_pole;
+	vec4 space_curtain;
+	vec4 space_meteor[8];
 };
 #include "space_shade.gdshaderinc"
 layout(set = 0, binding = 20) uniform samplerCubeArray space_colour;
 layout(set = 0, binding = 21) uniform samplerCubeArray space_shape;
 #include "space_bodies.gdshaderinc"
+#include "space_sky.gdshaderinc"
 #endif
 
 #ifdef RAYS
@@ -623,12 +628,17 @@ vec3 sky_behind(vec3 o, vec3 d) {
 			float met;
 			const vec4 balls = space_look(o, d, vec3(1.0, 0.96, 0.9), met);
 			shows = balls.a;
-			col += tr * (balls.rgb + space_sunlight(o, d, SKY_SUN, balls.a));
+			const vec4 rings = space_rings(o, d, vec3(1.0, 0.96, 0.9), met > 0.0 ? met : 1e9);
+			col += tr * (rings.rgb + rings.a * (balls.rgb + space_sunlight(o, d, SKY_SUN, balls.a)));
+			shows *= rings.a;
+			col += space_aurora(o, d, sun, 1e9) + tr * space_meteors(o, d) * shows;
 		} else {
 			col += tr * SKY_SUN * (smoothstep(0.99955, 0.99975, mu) * 30.0 + pow(max(mu, 0.0), 800.0) * 2.0);
 		}
-		const vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
-		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * 1.5 * shows;
+		const float night = clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * shows;
+		if (night > 0.0) {
+			col += space_deep(space_rotate(space_stars, d), night) * tr;
+		}
 	}
 	return col;
 }

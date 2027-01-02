@@ -37,6 +37,12 @@ var system: SolarSystem
 var here := -1  ## the body the player is at
 var sun_seen_here := 1.0  ## of its disc
 var shade_here := Vector4.ZERO  ## shader_of
+var show_clock := 0.0  ## s this run: auroras and meteors go by it, not by the system's clock
+var aurora := 0.0  ## how strong they are now
+var aurora_set := -1.0  ## tests
+var meteors: Array = []  ## {from, way, age, lasts, bright}
+var _next_meteor := 12.0
+var glow_here := Vector3.ZERO  ## of the night sky's moons, over the night's own light
 var light_here := 1.0  ## of its light: an eclipse's shadow has a wide edge (light_left)
 var arrivals := 0
 var held_back := 0  ## frames the camera was stopped before a body not ready yet
@@ -270,30 +276,44 @@ func light_left(p: Vector3, shade: Vector4) -> float:
 	return maxf(smoothstep(shade.w - sun_r, shade.w + sun_r + SHADE_EDGE * shade.w, (to - s * along).length()), 1.0 - minf(shade.w * shade.w / (sun_r * sun_r), 1.0))
 
 
-## The sun's light that the other bodies throw on the place p of body `i` (-1: on none), direction times strength: more by far than it would be, or nights
-## with a moon were as dark as those without. The direction is the strongest one's.
-func _shine(i: int, p: Vector3) -> Vector3:
-	var sun := seen_at(-1)
+## The sun's light that its moons, or its planet and that one's other moons, throw on the side of body `i` they stand over, direction times strength: more by
+## far than it would be, or nights with a moon were as dark as those without. The direction is the strongest one's. (One strength for the whole body, as
+## seen from afar and as stood on: it grew lighter as one came.) `places`: where each body is (_places).
+func _shine(i: int, places: PackedVector3Array) -> Vector3:
+	var sun := places[-1]
+	var p := places[i]
+	var own := int(system.bodies[i].parent)
 	var best := Vector3.ZERO
 	var most := 0.0
 	var all := 0.0
 	for j in system.bodies.size():
-		if j == i:
-			continue
-		var m := Vector3.ZERO if j == here else seen_at(j)
-		var to := m - p
-		var d := to.length()
 		var b := system.bodies[j]
+		if j == i or not (int(b.parent) == i or j == own or (own >= 0 and int(b.parent) == own)):
+			continue
+		var m := places[j]
+		var to := m - p
+		var way := to.normalized()
+		var d := to.length() - float(system.bodies[i].radius)
 		var r: float = b.radius
 		if d < r or d > r * 60.0:
 			continue
-		var full := 0.5 + 0.5 * (sun - m).normalized().dot(-to / d)  # its phase
+		var full := 0.5 + 0.5 * (sun - m).normalized().dot(-way)  # its phase
 		var x := r * r / (d * d) * (0.25 if b.kind in [&"moon", &"asteroid", &"ash"] else 0.4) * full * full
 		all += x
 		if x > most:
 			most = x
-			best = to / d
+			best = way
 	return best * SHINE * all / (all + 0.006)
+
+
+## Where every body is now, from the middle of the planet here along its axes; the sun last.
+func _places() -> PackedVector3Array:
+	var out := PackedVector3Array()
+	var inv := turn().inverse()
+	for i in system.bodies.size():
+		out.append(Vector3.ZERO if i == here else inv * system.between(here, i, time))
+	out.append(inv * system.between(here, -1, time))
+	return out
 
 
 func next_eclipse() -> Dictionary:
@@ -335,6 +355,7 @@ func frame(delta: float) -> void:
 		_clouds_left = maxf(0.0, _clouds_left - delta)
 		for id: StringName in [&"clouds", &"ground_fog"]:
 			scene._on_setting(id, Settings.get_value(id))
+	_meteors(delta)
 	_light()
 	belt.frame(delta)
 	walker.frame(delta)
@@ -371,7 +392,7 @@ func _light() -> void:
 	shade_here = shade
 	light_here = light_left(p, shade)
 	scene.set_sun(sun.normalized(), light_here)
-	var inv := turn().inverse()
+	var places := _places()
 	var at := PackedVector4Array()
 	var turned := PackedVector4Array()
 	var air := PackedVector4Array()
@@ -382,14 +403,14 @@ func _light() -> void:
 		if i == here:
 			continue
 		var b := system.bodies[i]
-		var m := inv * system.between(here, i, time)
+		var m := places[i]
 		clear = minf(clear, m.distance_to(p) - float(b.radius))
 		var q := Quaternion((system.turned(i, time).inverse() * turn()).orthonormalized())
 		var k := int(b.recipe.air) if b.recipe else PlanetBodies.index_of(b.kind)
 		var has: bool = k >= 1 and k <= 4 or b.kind == &"home"
 		var c: Color = [Color(0.35, 0.58, 1.0), Color(0.35, 0.58, 1.0), Color(0.5, 0.68, 1.0), Color(0.95, 0.72, 0.46), Color(0.75, 0.55, 0.42)][clampi(k, 0, 4)]
 		at.append(Vector4(m.x, m.y, m.z, b.radius))
-		var g := _shine(i, m)
+		var g := _shine(i, places)
 		glow.append(Vector4(g.x, g.y, g.z, 0.0))
 		turned.append(Vector4(q.x, q.y, q.z, q.w))
 		air.append(Vector4(c.r, c.g, c.b, 1.0 if has else 0.0))
@@ -425,16 +446,81 @@ func _light() -> void:
 	all.append(shade)
 	all.append(Vector4(light_here, 0.07 + 0.93 * light_here, 0.0, 0.0))  # (space_shade.gdshaderinc space_soft)
 	glow.resize(17)
-	var mine := _shine(here, p)
+	var mine := _shine(here, places)
 	var night: float = 0.15 * 0.5 * (scene.light_now[1].get_luminance() + scene.light_now[2].get_luminance())
 	mine *= (1.0 if scene.body.air else 1.5) / maxf(night, 0.001)  # over the night's own light here
+	glow_here = mine
 	glow[16] = Vector4(mine.x, mine.y, mine.z, 0.0)
 	all.append_array(glow)
 	m2.set_shader_parameter("space_glow", glow)
+	_show(places, all, m2)
 	m2.set_shader_parameter("space_shade", shade)
 	for v in scene.renderers:
 		v.set_space(all, _colour, _shape)
 	_name_them()
+
+
+## The sky's show (space_sky.gdshaderinc): rings, auroras, meteors. Into the shaders' block after the rest.
+func _show(places: PackedVector3Array, all: PackedVector4Array, sky: ShaderMaterial) -> void:
+	var rings := PackedVector4Array()
+	var back := turn().inverse()
+	for i in system.bodies.size():
+		var b := system.bodies[i]
+		if b.ring > 0.0 and rings.size() < 12:
+			var span := SolarSystem.ring_span(b.radius)
+			var n: Vector3 = back * (b.axis as Vector3)
+			rings.append(Vector4(places[i].x, places[i].y, places[i].z, span.x))
+			rings.append(Vector4(n.x, n.y, n.z, span.y))
+			rings.append(Vector4(b.radius, float(i) * 7.3 + number, b.ring, 0.0))
+	rings.resize(12)
+	var me := system.bodies[here]
+	var r: float = me.radius
+	var axis: Vector3 = (back * (me.axis as Vector3)).normalized()
+	var air: bool = scene.body.air
+	# A little every night, and now and then a storm from the sun.
+	aurora = (0.30 + 0.70 * smoothstep(0.45, 0.9, 0.5 + 0.5 * sin(show_clock * TAU / 420.0 + number))) if air else 0.0
+	var pole := Vector4(axis.x, axis.y, axis.z, aurora if aurora_set < 0.0 else aurora_set)
+	var curtain := Vector4(0.075 * r + 10.0, 0.21 * r + 30.0, fposmod(show_clock, 3600.0), 0.0)
+	var burning := PackedVector4Array()
+	for m: Dictionary in meteors:
+		var t: float = m.age / m.lasts
+		var head: Vector3 = m.from + m.way * m.age
+		var tail: Vector3 = head - m.way * minf(m.age, 0.5)
+		burning.append(Vector4(head.x, head.y, head.z, m.bright * smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(0.7, 1.0, t))))
+		burning.append(Vector4(tail.x, tail.y, tail.z, 0.0))
+	burning.resize(8)
+	all.append_array(rings)
+	all.append(pole)
+	all.append(curtain)
+	all.append_array(burning)
+	sky.set_shader_parameter("space_ring", rings)
+	sky.set_shader_parameter("space_pole", pole)
+	sky.set_shader_parameter("space_curtain", curtain)
+	sky.set_shader_parameter("space_meteor", burning)
+
+
+## Meteors, over the player: one every half minute or so, and every 20 minutes a shower for two.
+func _meteors(delta: float) -> void:
+	show_clock += delta
+	for m: Dictionary in meteors:
+		m.age += delta
+	meteors = meteors.filter(func(m: Dictionary) -> bool: return m.age < m.lasts)
+	_next_meteor -= delta
+	if _next_meteor > 0.0 or not scene.body.air:
+		return
+	var shower := fposmod(show_clock, 1200.0) > 1080.0
+	_next_meteor = randf_range(0.6, 3.0) if shower else randf_range(14.0, 50.0)
+	if meteors.size() < 4:
+		add_meteor()
+
+
+func add_meteor() -> void:
+	var r: float = system.bodies[here].radius
+	var up := scene.camera.global_position.normalized()
+	var side := up.cross(Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5)).normalized()
+	var at := (up + side * randf_range(0.05, 0.35)).normalized() * r * randf_range(1.13, 1.2) + up * 20.0
+	var way := (up.cross(side) * randf_range(-1.0, 1.0) - side * randf_range(0.1, 1.0) - up * randf_range(0.1, 0.5)).normalized()
+	meteors.append({"from": at, "way": way * r * randf_range(0.28, 0.5), "age": 0.0, "lasts": randf_range(0.5, 1.3), "bright": randf_range(0.5, 1.6) * (3.0 if randf() < 0.08 else 1.0)})
 
 
 ## Their names, from space.
@@ -546,7 +632,28 @@ func _prepare(i: int) -> void:
 	_forget_next()
 	_next = {"index": i, "since": Time.get_ticks_msec(), "got": []}
 	var got: Array = _next.got
-	_next.task = WorkerThreadPool.add_task(func() -> void: got.append(make_body(system.bodies[i], PlanetScene.MAP_SIZE)), false, "a planet made ready")
+	var file := _rocks_file(i)
+	_next.task = WorkerThreadPool.add_task(func() -> void:
+		got.append(make_body(system.bodies[i], PlanetScene.MAP_SIZE))
+		belt.read_ahead(file), false, "a planet made ready")
+
+
+## Where body i's dug rocks are kept.
+func _rocks_file(i: int) -> String:
+	if scene.saver.path == "" or int(system.bodies[i].parent) >= 0:
+		return ""
+	var b := system.bodies[i]
+	var was := [PlanetBodies.theme, PlanetBodies.radius, PlanetBodies.recipe, PlanetBodies.seed_]
+	PlanetBodies.theme = PlanetBodies.index_of(b.kind)
+	PlanetBodies.radius = b.radius
+	PlanetBodies.recipe = b.recipe
+	PlanetBodies.seed_ = seed_of(b)
+	var at := PlanetSaver._file_of(PlanetSaver.runs_own(), PlanetSaver.players_own())
+	PlanetBodies.theme = was[0]
+	PlanetBodies.radius = was[1]
+	PlanetBodies.recipe = was[2]
+	PlanetBodies.seed_ = was[3]
+	return at.get_basename() + "_rocks.dat" if at != "" else ""
 
 
 func _poll_next() -> void:
@@ -603,4 +710,4 @@ func _arrive() -> void:
 	_clouds_left = CLOUDS_S
 	scene.arrive(system.bodies[i], n.planet, n.renderers, p, look)
 	arrive_ms = (Time.get_ticks_usec() - t0) / 1000.0
-	print("[space] %s -> %s: made ready in %.0f ms, came over in %.1f ms" % [left.name, system.bodies[i].name, ready_ms, arrive_ms])
+	print("[space] %s -> %s: made ready in %.0f ms, came over in %.1f ms %s" % [left.name, system.bodies[i].name, ready_ms, arrive_ms, scene.arrive_steps])

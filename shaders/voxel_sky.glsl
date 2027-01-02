@@ -489,7 +489,8 @@ void trace(ivec2 h) {
 	const bool in_cells = face.piece < 0 && face.found && (old.r < 0.6 || old.b < 12.0);
 	if (in_cells) {
 		float sure;
-		const vec4 c = cell_light(place, (code >> 3u) & 7u, length(rel), sure);
+		vec3 lamps;
+		const vec4 c = cell_light(place, (code >> 3u) & 7u, length(rel), sure, lamps);
 		known = mix(known, c.w, min(sure, 1.0));
 		by_cells = sure >= 8.0 && c.w < 0.28;
 	}
@@ -499,9 +500,10 @@ void trace(ivec2 h) {
 #endif
 #ifdef BOUNCE
 	swung = light.lamps.y > 0u && light.lamps.y < 5u;
+	const bool lamps_on = light.lamps.y > 0u;
 	const bool every = light.lamps.y > 0u && light.lamps.y < 10u;  // the light is changing: a ray every frame
 #else
-	const bool every = false;
+	const bool every = false, lamps_on = false;
 #endif
 	if (by_cells && !swung && ((uint(tile.x + 2 * tile.y) + pc.frame) & (every ? 1u : 3u)) != 0u) {
 		// (One that had no ray yet has the cells' answer: without any it counted as open sky, and thin faces shone in the dark.)
@@ -536,20 +538,21 @@ void trace(ivec2 h) {
 	// (In the dark what little comes is met by few rays: averaged over twice as many.)
 	const float light_rays = light.lamps.y > 0u ? min(rays, float(light.lamps.y)) : rays >= float(pc.rays) && old.r < 0.1 ? 2.0 * rays : rays;
 	const vec3 by = fract(vec3(blue_noise(h + ivec2(11, 53)), blue_noise(h + ivec2(47, 5)), blue_noise(h + ivec2(23, 31))) + k * vec3(0.8191725134, 0.6710436067, 0.5497004779));
-	vec3 back = open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way, by.xy) * dark_eyes(known, light.ground_color.w);
+	vec3 day = open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way, by.xy), by_lamps = vec3(0.0);
 	const float round_ = ROUND * (1.0 - smoothstep(0.05, 0.6, known));  // (under the open sky it goes off and does not come back)
 	if (light.lamps.x > 0u) {
-		back += as_share(lamps_thrown(rel, n, by, round_), rel, n);
+		by_lamps = as_share(lamps_thrown(rel, n, by, round_), rel, n);
 	}
-	back += as_share(sun_thrown(rel, n, by.yzx, round_), rel, n) * dark_eyes(known, light.ground_color.w);
+	day += as_share(sun_thrown(rel, n, by.yzx, round_), rel, n);
+	const vec3 back = day * dark_eyes(known, light.ground_color.w) + by_lamps;  // (the cells keep it without: the eye is another a moment later)
 	imageStore(bounce_now, h, vec4(mix(thrown, back, 1.0 / light_rays), length(rel)));
 #endif
 #ifdef PLANET
 	if (in_cells) {
 #ifdef BOUNCE
-		cell_add(place, (code >> 3u) & 7u, length(rel), open, back, by.x);
+		cell_add(place, (code >> 3u) & 7u, length(rel), open, day, by_lamps, by.x);
 #else
-		cell_add(place, (code >> 3u) & 7u, length(rel), open, vec3(0.0), fract(r2 * 7.31));
+		cell_add(place, (code >> 3u) & 7u, length(rel), open, vec3(0.0), vec3(0.0), fract(r2 * 7.31));
 #endif
 	}
 #endif
@@ -608,11 +611,12 @@ void soften(ivec2 h) {
 		const vec3 rel = mat3(scene_mat3x4(scene.data.inv_view_matrix)) * (v.xyz / v.w);
 		const uint looks = uint(here.a) >> 8u;  // (the face the texel was traced for: the pixel at px may show another)
 		float sure;
-		const vec4 c = cell_light(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel, (looks >> 1u) | ((looks & 1u) << 2u), length(rel), sure);
+		vec3 lamps;
+		const vec4 c = cell_light(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel, (looks >> 1u) | ((looks & 1u) << 2u), length(rel), sure, lamps);
 		sure = min(sure, 1.0) * (1.0 - smoothstep(0.3, 0.5, c.w));
 		open = mix(open, c.w, sure);
 #ifdef BOUNCE
-		thrown = mix(thrown, c.rgb, sure);
+		thrown = mix(thrown, c.rgb * dark_eyes(c.w, light.ground_color.w) + lamps, sure);
 #endif
 	}
 #endif
@@ -626,11 +630,12 @@ void main() {
 	const ivec2 h = ivec2(gl_GlobalInvocationID.xy);
 #ifdef PLANET
 	if (pc.soft == 2u) {  // 512 x 256 of them
-		float frames = CELL_FRAMES;
+		float lamp_frames = 0.0;
 #ifdef BOUNCE
-		frames = light.lamps.y > 0u ? (light.lamps.y < 5u ? 0.5 : light.lamps.y < 10u ? 3.0 : min(float(light.lamps.y) * 3.0, frames)) : frames;
+		// (In the hand on the move; put down or out just now; in the hand, still; all put down.)
+		lamp_frames = light.lamps.x == 0u ? 0.0 : light.lamps.y == 0u ? 60.0 : light.lamps.y < 5u ? 0.5 : light.lamps.y < 10u ? 2.0 : 10.0;
 #endif
-		cell_settle(uint(h.y) * 512u + uint(h.x), pc.frame, frames);
+		cell_settle(uint(h.y) * 512u + uint(h.x), pc.frame, CELL_FRAMES, lamp_frames);
 		return;
 	}
 #endif

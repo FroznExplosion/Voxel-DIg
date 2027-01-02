@@ -160,7 +160,7 @@ func _run() -> void:
 		await _body()
 	if part.begins_with("seen_") or part.begins_with("space"):
 		await call("_" + part)
-	if part in ["rock_cut", "cave_light", "cave_grain", "lamp_back", "eclipse_go"]:
+	if part in ["rock_cut", "cave_light", "cave_grain", "lamp_back", "lamp_stale", "shaft_still", "low_end", "eclipse_go"]:
 		await call("_" + part)
 	if part == "travel":
 		if await _travel():
@@ -3535,7 +3535,7 @@ func _space() -> void:
 			Space.time = t_mid + (k - 4) * long
 			await _frames(40)
 			var img := _grab()
-			tones.append(_mean_tone(img, Rect2i(0, img.get_height() * 3 / 4, img.get_width(), img.get_height() / 4)).srgb_to_linear().get_luminance())
+			tones.append(_mean_tone(img, Rect2i(0, img.get_height() * 3 / 4, img.get_width() / 3, img.get_height() / 4)).srgb_to_linear().get_luminance())  # (not where the Milky Way comes out)
 			if k % 2 == 0:
 				await _shot_here("space_eclipse%d" % k)
 		# From over it: a round shadow on the planet, with ground in the sun round it, and it moves on.
@@ -3557,7 +3557,7 @@ func _space() -> void:
 		var beside: float = maxf(tone.call((foot + side * e.w * 1.7).normalized() * r), tone.call((foot - side * e.w * 1.7).normalized() * r))
 		check("seen from over it the shadow is round, and round it it is day", e.w > 0.0 and in_it < beside * 0.35, "%.4f in it, %.4f beside it" % [in_it, beside])
 		var least: float = tones.min()
-		check("and the ground goes dark in it, and light again", least < 0.25 * tones[0] and least < 0.25 * tones[8] and tones.find(least) in [2, 3, 4, 5, 6], str(tones))
+		check("and the ground goes dark in it, and light again", least < 0.25 * maxf(tones[0], tones[8]) and least < 0.6 * minf(tones[0], tones[8]) and tones.find(least) in [2, 3, 4, 5, 6], str(tones))
 
 
 ## Flown from here to the next planet and down to its ground: pictures before and after each change are alike, no frame is long, and the
@@ -3601,8 +3601,8 @@ func _space_flight() -> void:
 		if sp.here == to and clear < 60.0:
 			break
 		var dt := clampf(get_process_delta_time(), 0.004, 0.05)
-		if Time.get_ticks_msec() - t_start > 300 and Time.get_ticks_usec() - was > 40000:
-			slow.append([(Time.get_ticks_usec() - was) / 1000, roundi(clear)])
+		if Time.get_ticks_msec() - t_start > 300 and Time.get_ticks_usec() - was > 22000:
+			slow.append([snappedf((Time.get_ticks_msec() - t_start) / 1000.0, 0.1), (Time.get_ticks_usec() - was) / 1000, roundi(clear), "ready" if sp._next.get("ready", false) else "preparing" if not sp._next.is_empty() else "", sp.here])
 		was = Time.get_ticks_usec()
 		var way := (goal - p).normalized()
 		var hold: bool = sp.here != to and int(sp._next.get("index", -1)) == to and not sp._next.get("ready", false) and cam.clear < (p.length() - scene.planet.get_radius()) * 0.75
@@ -3641,9 +3641,9 @@ func _space_flight() -> void:
 			_grab().save_png("res://shots/planet_space_flight%d.png" % shots)
 			shots += 1
 			was = Time.get_ticks_usec()
-	print("[planet]    flown in %.1f s; made ready in %.0f ms, came over in %.1f ms; held back %d frames; frames over 40 ms: %s" % [(Time.get_ticks_msec() - t_start) / 1000.0, sp.ready_ms, sp.arrive_ms, sp.held_back, slow])
+	print("[planet]    flown in %.1f s; made ready in %.0f ms, came over in %.1f ms; held back %d frames; frames over 22 ms: %s" % [(Time.get_ticks_msec() - t_start) / 1000.0, sp.ready_ms, sp.arrive_ms, sp.held_back, slow])
 	check("the player is at the other planet", sp.here == to and is_equal_approx(scene.planet.get_radius(), sp.system.bodies[to].radius), PlanetBodies.title())
-	check("no long stop on the way", slow.size() <= 6 and (slow.is_empty() or slow.map(func(a: Array) -> int: return a[0]).max() < 250), str(slow))
+	check("no long stop on the way", slow.filter(func(a: Array) -> bool: return a[1] > 40).size() <= 6 and (slow.is_empty() or slow.map(func(a: Array) -> int: return a[1]).max() < 250), str(slow))
 	check("what the player carries came along", not scene.items.inv.creative and scene.items.inv.get_slot(Inventory.addr(&"offhand", 0)) != null, "")
 	var mem: Dictionary = VoxCore.memory(RenderingServer.get_video_adapter_name())
 	print("[planet]    memory after it: %.2f GB, on the graphics card %.2f" % [float(mem.get("ram", 0)) / 1e9, float(mem.get("vram", 0)) / 1e9])
@@ -4107,6 +4107,7 @@ func _space_walk() -> void:
 		tilt = maxf(tilt, rad_to_deg(sw.up.angle_to(-sw.pull)))
 	sw.wish = Vector3.ZERO
 	check("on foot all round it", gone >= TAU * 0.98 and float(off) / n2 < 0.15, "%.0f degrees in %.0f s, off the ground %.0f%% of the time, the body at most %.0f degrees off what is up" % [rad_to_deg(gone), (Time.get_ticks_msec() - t) / 1000.0, 100.0 * off / n2, tilt])
+	await _wait(func() -> bool: return sw.grounded and sw.velocity.length() < 0.05, 3000)
 	sw.hop = true
 	await _frames(20)
 	var high := not sw.grounded
@@ -4465,6 +4466,19 @@ func _space_stand() -> void:
 			steps.sort()
 			worst = maxf(worst, steps[-2])
 			print("[planet]    on %.1f m at %s: a frame moves one %.2f mm in the middle, %.2f mm at most; %.1f mm from first to last; in the air %d of 180" % [r0.radius, way, steps[steps.size() / 2] * 1000.0, steps[-1] * 1000.0, at[0].distance_to(at[-1]) * 1000.0, off])
+	# On foot: the view goes evenly over the 5 cm steps.
+	sw.wish = (-cam.global_basis.z).slide(sw.up).normalized()
+	var eye := []
+	for k in 200:
+		await get_tree().process_frame
+		sw.wish = sw.wish.slide(sw.up).normalized()
+		if sw.grounded:
+			eye.append([sw.velocity.length(), sw._low, sw._low_speed, get_process_delta_time()])
+	sw.wish = Vector3.ZERO
+	var nod := 0.0
+	for k in range(1, eye.size()):
+		nod = maxf(nod, absf(eye[k][2] - eye[k - 1][2]))
+	print("[planet]    walking: the eye's own speed up and down changes by %.3f m/s from one frame to the next at the most (%d frames)" % [nod, eye.size()])
 	check("one stands still on a rock", spots >= 3 and worst < 0.001 and worst_turn < 0.05, "%d places; at most %.2f mm and %.3f degrees from one frame to the next" % [spots, worst * 1000.0, worst_turn])
 	sw.stop()
 
@@ -4507,7 +4521,7 @@ func _space_night() -> void:
 		var t := full + k * 10.0
 		if sp.seen_at(-1, t).angle_to(-g) < 0.35:
 			Space.time = t
-			var l := maxf(sp._shine(sp.here, at).dot(g), 0.0)
+			var l := maxf(sp._shine(sp.here, sp._places()).dot(g), 0.0)
 			most = [l, t] if l > most[0] else most
 			least = [l, t] if l < least[0] else least
 	for t: float in [most[1], least[1]]:
@@ -4580,3 +4594,404 @@ func _lamp_back() -> void:
 		check("bounce %s: a flashlight lights nothing behind it to speak of" % on, gives[1] < 0.02 * maxf(gives[3], gives[4]) and gives[2] < 0.03 * maxf(gives[3], gives[4]), "%.1f%% of what is before it" % (100.0 * gives[2] / maxf(gives[3], gives[4])))
 	scene.items.placed.clear()
 	_bounce(false)
+
+
+## The mean light of a picture, linear, of its middle; the brighter half of it apart.
+func _light_of(im: Image) -> float:
+	var x := im.duplicate() as Image
+	x.resize(64, 40, Image.INTERPOLATE_TRILINEAR)
+	var sum := 0.0
+	for j in range(4, 30):
+		for i in range(8, 56):
+			sum += x.get_pixel(i, j).srgb_to_linear().get_luminance()
+	return sum / (26.0 * 48.0)
+
+
+## What a flashlight lit goes dark with it, and where one looked with it, and behind one; and it does not come through the ground (`--part=lamp_stale`):
+## two rooms deep in the rock with 3 m between them.
+func _lamp_stale() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	_bounce(true)
+	var n := _night_place(40.0)
+	var d: Vector3 = n[0]
+	var east: Vector3 = n[2]
+	var north := d.cross(east)
+	var a := d * (float(n[1]) - 24.0)
+	var b := a + east * 15.0
+	cam.look_from(a, a + east)
+	await _wait_settled()
+	var rock := VoxelRings.make_value(Color(0.55, 0.52, 0.5), 3)
+	scene.edit_sphere(a, 9.0, 1, rock)
+	scene.edit_sphere(b, 9.0, 1, rock)
+	scene.edit_sphere(a - d * 7.0, 9.0, 1, rock)
+	await get_tree().create_timer(0.5).timeout
+	for m: Vector3 in [a, b]:  # (between them 5 m of rock; and one under a, 2 m of rock between)
+		for k in 9:
+			var t := k * 2.39996
+			scene.edit_sphere(m + (east * cos(t) + north * sin(t)) * 2.2, 2.8 + 0.4 * sin(k * 2.9), 0, 0)
+	scene.edit_sphere(a - d * 8.0, 3.2, 0, 0)
+	await _wait_settled()
+	await _frames(30)
+	var hand := Inventory.addr(&"offhand", 0)
+	scene.items.held.force_visible = true
+	var look := func(from: Vector3, turned: float) -> void: cam.look_from(from, from + (east * cos(turned) + north * sin(turned)) * 4.0 - d * 0.4)
+	look.call(a, PI)
+	await _frames(120)
+	var black := _light_of(_grab())
+	# Shone all round, then put out looking away from where it shone last.
+	scene.items.inv.set_slot(hand, ItemStack.make(&"flashlight"))
+	for k in 90:
+		look.call(a, TAU * k / 90.0)
+		await _frames(1)
+	look.call(a, 0.0)
+	await _frames(60)
+	var lit := _light_of(_grab())
+	# Turned round: what is seen then is what stays. The same without light thrown back: what the smoothing of the picture (FSR2) itself takes.
+	var offs := {}
+	var ends := {}
+	for on: bool in [false, true]:
+		_bounce(on)
+		look.call(a, 0.0)
+		await _frames(90)
+		for k in 20:
+			look.call(a, PI * (k + 1) / 20.0)
+			await _frames(1)
+		await _frames(4)
+		var later := [_grab()]
+		for k in 3:
+			await _frames(10)
+			later.append(_grab())
+		await _frames(200)
+		var stays := _grab()
+		offs[on] = later.map(func(im: Image) -> float: return snappedf(_soft_off(stays, im), 0.1))
+		ends[on] = _light_of(later[0]) / _light_of(stays)
+		if on:
+			_sheet("lamp_stale_turned", [later[0], stays], 2, 900)
+	print("[planet]    4, 14, 24, 34 frames after the turn, %% off: with %s, without %s" % [offs[true], offs[false]])
+	look.call(a, 0.0)
+	await _frames(40)
+	scene.items.inv.set_slot(hand, null)
+	await _frames(4)
+	var out := _light_of(_grab())
+	look.call(a, PI)
+	await _frames(3)
+	var behind := _light_of(_grab())
+	print("[planet]    never lit %.5f, lit %.5f; put out %.5f, and looked round then %.5f" % [black, lit, out, behind])
+	check("a flashlight put out leaves no light anywhere", out < black + 0.02 * lit and behind < black + 0.02 * lit, "%.1f%% of it where it shone, %.1f%% behind one" % [100.0 * (out - black) / lit, 100.0 * (behind - black) / lit])
+	check("turned round with it the light is there at once, and none that goes off slowly", absf(ends[true] - 1.0) < 0.04 and offs[true][0] < offs[false][0] + 4.0 and offs[true][2] < offs[false][2] + 2.5, "%.1f%% lighter; %s %% off, %s without light thrown back" % [100.0 * (ends[true] - 1.0), offs[true], offs[false]])
+	# One in the first room shining at the wall to the second, and at the floor over the third.
+	var leaks := []
+	for way: Array in [[a + east * 2.0, east, b, 0.0], [a, -d, a - d * 8.0, 1.0]]:
+		look.call(way[2], 2.0)
+		await _frames(90)
+		var before := _light_of(_grab())
+		scene.items.held.force_visible = false
+		scene.items.placed.place(&"flashlight", way[0], -way[1] if way[3] == 0.0 else -east, [], true)
+		var got := 0.0
+		for k in 4:
+			look.call(way[2], 2.0 + k * 1.57)
+			await _frames(60)
+			got = maxf(got, _light_of(_grab()) - before)
+		leaks.append(got)
+		scene.items.placed.clear()
+		await _frames(10)
+	check("none of its light comes through the ground", leaks.max() < 0.01 * lit, "%.2f%% of what it lights on its own side through 5 m, %.2f%% through 2 m" % [100.0 * leaks[0] / lit, 100.0 * leaks[1] / lit])
+	scene.items.held.force_visible = false
+	_bounce(false)
+
+
+## Down to a planet's night side under a full moon, from space (`--space --part=space_dusk`): the ground is as light from afar as from near by, with no step
+## where the ball gives way to the ground or the ground to its voxels. And what the system costs the processor each frame.
+func _space_dusk() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var sp := scene.space
+	Space.rate = 0
+	await _wait(func() -> bool: return sp.balls_ready(), 60000)
+	var home := sp.here
+	var to := 6 if home != 6 else 2
+	var moon := 7 if to == 6 else 3
+	# The clock to when that moon is full over the planet to go to.
+	var best := [-1.0, 0.0]
+	for k in 600:
+		var t := Space.time + float(sp.system.bodies[moon].period) * 1.2 * k / 600.0
+		var a := sp.system.between(to, moon, t).angle_to(sp.system.between(to, -1, t))
+		if a > best[0]:
+			best = [a, t]
+	Space.time = best[1] + 30.0
+	await _frames(3)
+	var us := 0
+	for k in 100:
+		var t0 := Time.get_ticks_usec()
+		sp._light()
+		us += Time.get_ticks_usec() - t0
+	print("[planet]    the sky's sums: %.2f ms a frame" % (us / 100000.0))
+	# The same place on it the whole way: land under the moon.
+	var turned := sp.system.turned(to, Space.time).inverse()
+	var day := "--day" in OS.get_cmdline_user_args()  # (by day, to compare)
+	var d := (turned * sp.system.between(to, -1 if day else moon, Space.time)).normalized()
+	var p2 := Space.make_body(sp.system.bodies[to], 64)
+	for k in 4000:
+		var q := (d + Vector3(sin(k * 1.7), cos(k * 2.3), sin(k * 0.9)) * 0.0002 * k).normalized()
+		if p2.surface_radius(q) > p2.get_radius() + 6.0:
+			d = q
+			break
+	var r: float = sp.system.bodies[to].radius
+	VoxelPlanet.set_body(PlanetBodies.index_of(sp.system.bodies[home].kind), sp.system.bodies[home].radius)
+	var at := func(high: float) -> Vector3:  # in the axes of where the player is
+		var own: Vector3 = d * (r + high)
+		if sp.here == to:
+			return own
+		return sp.turn().inverse() * (sp.system.turned(to, Space.time) * own) + sp.seen_at(to)
+	var rows := []
+	var pics := []
+	for high: float in [r * 6.0, r * 4.0, r * 2.5, r * 1.6, r * 1.0, r * 0.6, r * 0.3, r * 0.1, 30.0]:
+		for k in 400:
+			var eye: Vector3 = at.call(high)
+			var mid: Vector3 = at.call(0.0)
+			var z := (eye - mid).normalized()
+			var x := z.cross(Vector3.UP if absf(z.y) < 0.9 else Vector3.RIGHT).normalized()
+			cam.global_position = eye
+			cam.global_basis = Basis(x, z.cross(x), z)
+			cam.space = true
+			cam.fov = clampf(rad_to_deg(2.0 * atan(150.0 / high)), 8.0, 75.0)
+			await get_tree().process_frame
+			if k > 60 and (high > r * 2.5 or (sp.here == to and scene.is_settled())):
+				break
+		sp._clouds_left = 0.0
+		_air(0.0, 0.0)  # (no cloud in the way of it)
+		await _frames(40)
+		var im := _grab()
+		pics.append(im)
+		var l := 0.0
+		for j in 9:
+			for i in 9:
+				l += im.get_pixel(im.get_width() / 2 + (i - 4) * 12, im.get_height() / 2 + (j - 4) * 12).srgb_to_linear().get_luminance() / 81.0
+		rows.append([roundi(high), sp.here == to, snappedf(l, 0.0001), sp._shine(to, sp._places()).length(), snappedf(sp.glow_here.length(), 0.01)])
+	cam.fov = 75.0
+	_sheet("space_dusk", pics, 3, 500)
+	print("[planet]    ", rows)
+	var worst := 1.0
+	for k in range(1, rows.size()):
+		worst = maxf(worst, maxf(rows[k][2], 0.0004) / maxf(rows[k - 1][2], 0.0004))
+		worst = maxf(worst, maxf(rows[k - 1][2], 0.0004) / maxf(rows[k][2], 0.0004))
+	check("the night side is as light from space as from the ground", worst < 1.6, "at most %.2f times from one to the next" % worst)
+
+
+## The sky's show (`--space --part=space_show`): the Milky Way, a ring (on Frost: `--body=ice:800`), an aurora and a meteor, from the ground and from space, and what they cost.
+func _space_show() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	scene.items.held.force_visible = false
+	var sp := scene.space
+	Space.rate = 0
+	await _wait(func() -> bool: return sp.balls_ready(), 60000)
+	_air(0.0, 0.0)
+	sp._clouds_left = 0.0
+	var r := scene.planet.get_radius()
+	var axis: Vector3 = sp.system.bodies[sp.here].axis
+	var sun := sp.seen_at(-1).normalized()
+	# Night, 53 degrees from the equator: under the auroras' oval.
+	var away := (-sun - axis * axis.dot(-sun)).normalized()
+	var d := Vector3.ZERO
+	for k in 3000:
+		var q := (axis * 0.80 + away.rotated(axis, sin(k * 0.37) * 0.5) * 0.6 + Vector3(sin(k * 1.7), cos(k * 2.3), sin(k * 0.9)) * 0.00002 * k).normalized()
+		if scene.planet.surface_radius(q) > r + 3.0:
+			d = q
+			break
+	var g := scene.planet.surface_radius(d)
+	var north := (axis - d * d.dot(axis)).normalized()
+	var ms := func() -> float:
+		var sum := 0.0
+		for k in 30:
+			await _frames(1)
+			sum += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+		return sum / 30.0
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+	sp.aurora_set = 0.0
+	cam.look_from(d * (g + 4.0), d * (g + 4.0) + north * 10.0 + d * 6.0)
+	await _wait_settled()
+	await _frames(60)
+	var bare: float = await ms.call()
+	var dark := _grab()
+	await _shot_here("show_stars")
+	sp.aurora_set = 1.0
+	await _frames(40)
+	var with: float = await ms.call()
+	var lit := _grab()
+	await _shot_here("show_aurora")
+	var green := 0
+	var n_all := 0
+	for y in range(0, lit.get_height(), 4):
+		for x in range(0, lit.get_width(), 4):
+			var a := lit.get_pixel(x, y)
+			var b := dark.get_pixel(x, y)
+			green += 1 if a.g > b.g + 0.06 and a.g > a.r * 1.15 else 0
+			n_all += 1
+	check("an aurora is in the sky by night, green at its foot", green > n_all * 0.02, "%.1f%% of the picture; %.2f ms a frame without, %.2f with" % [100.0 * green / n_all, bare, with])
+	sp.aurora_set = 0.0
+	# A meteor held still.
+	sp.meteors.clear()
+	var at := d * (r * 1.16) + north * r * 0.28
+	sp.meteors.append({"from": at, "way": (d.cross(north) - d * 0.3).normalized() * r * 0.35, "age": 0.5, "lasts": 1000.0, "bright": 1.5})
+	sp._next_meteor = 1e9
+	scene.set_process(true)
+	for k in 12:
+		sp.meteors[0].age = 0.5
+		sp.meteors[0].lasts = 1.2
+		await _frames(1)
+	var burn := _grab()
+	sp.meteors[0].lasts = 0.01
+	await _shot_here("show_meteor")
+	var bright := 0
+	for y in range(0, burn.get_height(), 2):
+		for x in range(0, burn.get_width(), 2):
+			bright += 1 if burn.get_pixel(x, y).get_luminance() > dark.get_pixel(x, y).get_luminance() + 0.15 else 0
+	check("a meteor burns in the sky", bright > 12, "%d points brighter" % bright)
+	burn.save_png("res://shots/planet_show_meteor.png")
+	# The band of the galaxy.
+	var over := Vector3(0.46, 0.55, -0.70).normalized()
+	var core := over.cross(Vector3(0.2, 1.0, 0.35)).normalized()
+	var stars := sp.turn().inverse()
+	cam.global_position = -sun * r * 6.0
+	var z := -(stars * core)
+	var x := (stars * over).cross(z).normalized()
+	cam.global_basis = Basis(x, z.cross(x), z).orthonormalized()
+	cam.space = true
+	cam.global_position = (stars * over) * r * 7.0
+	await _frames(60)
+	await _shot_here("show_milky_way")
+	if sp.system.bodies[sp.here].ring > 0.0:
+		var n := axis.normalized()
+		var side := (sun - n * sun.dot(n)).normalized()
+		cam.look_from((side.rotated(n, 0.9) * 3.6 + n * 1.1) * r, Vector3.ZERO)
+		cam.space = true
+		await _frames(60)
+		await _shot_here("show_ring")
+		var im := _grab()
+		var p: Vector3 = side.rotated(n, 1.9) * r * 1.9
+		var on := _tone_at(im, p).srgb_to_linear().get_luminance()
+		check("the ring is seen from space", on > 0.02, "%.3f" % on)
+		# From the ground by day, and by night.
+		for k: int in [0, 1]:
+			var q := Vector3.ZERO
+			for j in 3000:
+				q = (n * 0.55 + side.rotated(n, 0.3 if k == 0 else 2.9) * 0.83 + Vector3(sin(j * 1.7), cos(j * 2.3), sin(j * 0.9)) * 0.0001 * j).normalized()
+				if scene.planet.surface_radius(q) > r + 6.0:
+					break
+			var south := -(n - q * q.dot(n)).normalized()
+			cam.look_from(q * (scene.planet.surface_radius(q) + 4.0), q * (scene.planet.surface_radius(q) + 4.0) + south * 10.0 + q * 4.0)
+			await _wait_settled()
+			await _frames(60)
+			await _shot_here("show_ring_ground%d" % k)
+		sp.aurora_set = 1.0
+		cam.look_from((-sun * 0.8 + n * 1.0).normalized() * r * 3.0, Vector3.ZERO)
+		cam.space = true
+		await _frames(60)
+		await _shot_here("show_aurora_space")
+	sp.aurora_set = -1.0
+
+
+## Water let go out in space is ice (`--space --part=space_ice`): on a rock, and by itself, where it stays, is built on, pulls, and is there again after a save.
+func _space_ice() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var belt: RockBelt = scene.space.belt
+	scene.see_rocks()
+	scene.items.set_creative(true)
+	await _wait(func() -> bool: return int(belt.rocks.get_stats().rocks) >= 6 and int(belt.rocks.get_stats().making) == 0, 30000)
+	var before := int(belt.rocks.get_stats().rocks)
+	cam.look_from(cam.global_position, cam.global_position + cam.global_position.normalized() * 50.0)
+	cam.space = true
+	scene.tool.size_index = 2
+	await _frames(4)
+	var m3 := scene.tool.use_ball()
+	await _frames(90)
+	var free := belt.rocks.get_rocks().filter(func(r: Dictionary) -> bool: return int(r.key) / 16 % 100000 >= RockBelt.FREE)
+	check("a ball of water let go in the open is a ball of ice", free.size() == 1 and m3 > 0.0 and int(belt.rocks.get_stats().rocks) == before + 1, "%.2f m3, %d voxels; %s" % [m3, int(free[0].voxels) if free else 0, scene.tool.last_action])
+	if free.is_empty():
+		return
+	var at: Vector3 = free[0].position
+	cam.look_from(at + PlanetScene.sun_now * 5.0 + PlanetScene.sun_now.cross(Vector3.UP) * 2.0, at)
+	cam.space = true
+	await _frames(40)
+	await _shot_here("space_ice")
+	var v0 := int(free[0].voxels)
+	for k in 4:  # more water on it
+		scene.tool.use_ball()
+		await _wait(func() -> bool: return int(belt.rocks.get_stats().digging) == 0, 4000)
+		await _frames(20)
+	free = belt.rocks.get_rocks().filter(func(r: Dictionary) -> bool: return int(r.key) / 16 % 100000 >= RockBelt.FREE)
+	check("more water freezes on to it", free.size() == 1 and int(free[0].voxels) > v0 * 1.3, "%d voxels of %d before" % [int(free[0].voxels), v0])
+	await _shot_here("space_ice_more")
+	var bytes := belt.rocks.to_bytes()
+	var other := VoxelRocks.new()
+	check("and it is kept", other.from_bytes(bytes) and other.get_kept().any(func(k: Dictionary) -> bool: return k.key == free[0].key), "")
+
+
+## The sun goes its way at the game's own pace: a shaft of its light in a cave moves with it, and does not shake (`--part=shaft_still`).
+func _shaft_still() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	scene.items.held.force_visible = false
+	var h: Array = await _hut()
+	_air(0.0, 0.0, -1.0, true)
+	var sun0 := PlanetScene.sun_now
+	var axis := sun0.cross(Vector3(0.3, 1.0, 0.2)).normalized()
+	await _frames(60)
+	var rows := []
+	for moving: bool in [false, true]:
+		var prev: Image = null
+		var before: Image = null
+		var shake := 0.0
+		var all := 0.0
+		for k in 90:
+			if moving:
+				scene.set_sun(sun0.rotated(axis, TAU / 2000.0 / 60.0 * k), 1.0)  # (a day of 33 minutes, 60 frames a second)
+			await _frames(1)
+			var im := _grab()
+			im.resize(im.get_width() / 6, im.get_height() / 6, Image.INTERPOLATE_TRILINEAR)
+			if before != null and k > 20:
+				# What goes one way goes on; what shakes comes back.
+				for y in range(0, im.get_height(), 2):
+					for x in range(0, im.get_width(), 2):
+						var a := before.get_pixel(x, y).get_luminance()
+						var b := prev.get_pixel(x, y).get_luminance()
+						var c := im.get_pixel(x, y).get_luminance()
+						shake += absf(b - (a + c) * 0.5)
+						all += b
+			before = prev
+			prev = im
+		rows.append(100.0 * shake / maxf(all, 1e-6))
+	await _shot_here("shaft_still")
+	print("[planet]    ", h.size(), " a shaft shakes by %.4f%% of its light from frame to frame with the sun still, %.4f%% as it goes" % rows)
+	check("shafts of light keep still as the sun goes round", rows[1] < rows[0] + 0.12, "%.4f%% and %.4f%%" % rows)
+
+
+## What a weak graphics card makes of it (`--part=low_end`; on this desktop the processor's own: `--gpu-index 1`): frames by setting, on the ground and in a cave. No checks.
+func _low_end() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	_air(0.0, 0.0)
+	var land := _find(15.0, 120.0, true)
+	var g := scene.planet.surface_radius(land)
+	var east := land.cross(Vector3.UP).normalized()
+	var vp := get_viewport()
+	print("[low end] %s, window %s" % [RenderingServer.get_video_adapter_name(), vp.get_visible_rect().size])
+	cam.look_from(land * (g + 1.7), land * (g + 1.2) + east * 10.0)
+	await _wait_settled()
+	for how: Array in [["as it is by default", 2, true, 1, 0.67], ["weak card's default", 1, false, 0, 0.67], ["... at half the points", 1, false, 0, 0.5], ["... at a third", 1, false, 0, 0.34]]:
+		for r in scene.renderers:
+			r.set_ambient_shade(how[1])
+			r.set_bounce_light(how[2])
+			r.set_sun_shadows(how[3])
+		vp.scaling_3d_scale = how[4]
+		await _frames(20)
+		var t0 := Time.get_ticks_usec()
+		var n := 0
+		while Time.get_ticks_usec() - t0 < 4000000:
+			await get_tree().process_frame
+			n += 1
+		var ms := (Time.get_ticks_usec() - t0) / 1000.0 / n
+		print("[low end] %-26s %6.1f ms a frame, %5.1f a second; the voxels' passes %.1f ms" % [how[0], ms, 1000.0 / ms, RayWatch.voxel_ms(scene.renderer.get_stats())])

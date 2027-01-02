@@ -359,6 +359,36 @@ RockPart fill_grid(const std::shared_ptr<const BodyGrid> &g, const double c[3], 
 	return out;
 }
 
+std::shared_ptr<const BodyGrid> make_ball(double radius_m, Value value) {
+	const double r = std::max(radius_m / VOXEL_SIZE_M, 1.5);
+	const int32_t edge = int32_t(std::ceil(2.0 * r)), dims[3] = { edge, edge, edge }, shift[3] = { 0, 0, 0 };
+	DeltaWriter w;
+	uint32_t words[BRICK_VOXELS / 32];
+	std::vector<Value> dense(BRICK_VOXELS, value);
+	double mass = 0.0;
+	for (int32_t bz = 0; bz * 16 < edge; ++bz) {
+		for (int32_t by = 0; by * 16 < edge; ++by) {
+			for (int32_t bx = 0; bx * 16 < edge; ++bx) {
+				std::fill(words, words + BRICK_VOXELS / 32, 0u);
+				uint32_t count = 0;
+				for (int k = 0; k < BRICK_VOXELS; ++k) {
+					const int32_t at[3] = { bx * 16 + (k & 15), by * 16 + ((k >> 4) & 15), bz * 16 + (k >> 8) };
+					const double e[3] = { at[0] + 0.5 - edge * 0.5, at[1] + 0.5 - edge * 0.5, at[2] + 0.5 - edge * 0.5 };
+					if (at[0] < edge && at[1] < edge && at[2] < edge && e[0] * e[0] + e[1] * e[1] + e[2] * e[2] < r * r) {
+						words[k >> 5] |= 1u << (k & 31);
+						count++;
+					}
+				}
+				if (count > 0) {
+					w.add(bx, by, bz, words, dense.data());
+					mass += double(material_density(value_material(value))) * count;
+				}
+			}
+		}
+	}
+	return body_grid_of(dims, shift, w, mass);
+}
+
 bool push_ball(const BodyGrid &g, const double c[3], double r, double out[3]) {
 	double at[3] = { c[0], c[1], c[2] };
 	double mid[3];

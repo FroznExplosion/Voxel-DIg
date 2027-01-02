@@ -59,6 +59,18 @@ Before, each texel had its own few rays: where one in fifty out of a cave finds 
 and a dig out of sight changes nothing. A texel whose cells know its light traces a quarter of the rays: in a cave with light thrown back 1.07 ms (1.87), with a flashlight 1.3 (2.4), without 0.40 (0.51). A swung light: half a frame's memory.
 The part of thrown-back light that comes "from all round" (ROUND) is gone under the open sky: the ground behind a flashlight shone. Tests: `--planet-shots --part=cave_grain|lamp_back`, 2 each. All of it is compute shaders: no ray tracing hardware is used.
 
+## Lamps' light kept apart; a card told it was too slow (2027-01-02, later)
+
+- **The player's caves were not dark** because `RayWatch` had put the rays off for an RTX 3070 Ti: a card with little to do runs slowly, so the passes looked slow while no frame was late. Without them (Ambient Shade at Corners) caves are as light as open shade and "Pitch
+  black" does nothing. It now asks for late frames too, tells the player, and the old mark is not read any more (`Settings.SLOW_KEY`). FILL (light round corners through walls) is gone wherever lamps have shadows.
+- **Lamps have a mean of their own in the cells** (`LightCell.lamp`): half a frame to ten frames long, gone at once when none is lit, forgotten where nothing looked for 12 frames. In one mean with the day's, 16% of a flashlight's light stood for seconds after it was put out. The day's part is kept
+  without `dark_eyes`, which is the eye's, not the place's. Cells are half as wide for their distance (0.03): light cannot come through 2 m of rock. `--part=lamp_stale` 3.
+- **Shafts shook as the sun went round:** the sun map's grid was hung from the planet's middle, so a hair of the sun's turn slid it half a texel. Hung from a place near by: 6.6% of a shaft's light from frame to frame -> 0.1%, as with the sun still. `--part=shaft_still` 1.
+
+## Weak graphics cards
+
+No pass needs ray tracing hardware; AMD runs it (`--gpu-index 1 ... --part=low_end`: the Ryzen 7700X's own Radeon, 2 units, 1280 x 800): 78 ms a frame with everything, 37 with a weak card's defaults, 25 at half the points, 17 at a third.
+
 ## Pitch black
 
 - **Setting `cave_dark`:** Pitch black, what sees no sky keeps none of its light (**the default**, the user's choice of 2026-12-24), or Dim, 15%. It needs `ambient_shade` at Corners and

@@ -8,8 +8,9 @@
 #define CELL_COUNT 131072u  // VoxelRenderer LIGHT_CELLS
 #define CELL_TRIES 8u
 #define CELL_M 0.3
-#define CELL_ANGLE 0.06     // as wide as this much of the distance
+#define CELL_ANGLE 0.03     // as wide as this much of the distance (twice as wide, light came from a cave into the one under it)
 #define CELL_GONE 1200u     // frames unseen
+#define CELL_OLD 12u        // ... and what it knew of the lamps is forgotten
 #define CELL_MOST_RAYS 4096u  // in one frame: the sums hold no more
 #define CELL_UNIT 1024.0
 #define CELL_BRIGHT 250.0
@@ -21,9 +22,10 @@ struct LightCell {
 	uint open;
 	uint r, g, b;
 	float count;  // rays in the mean
-	vec4 mean;  // light thrown back; w: open sky
+	vec4 mean;  // the day's light thrown back; w: open sky
+	vec4 lamp;  // the lamps' light thrown back; w: rays in it. Apart, for a lamp moves and goes out: in one mean with the day's it glowed on for seconds
+	uint lr, lg, lb;
 	float rate;  // rays a frame, evened out: by one frame's the mean was cut short whenever few came, and flickered
-	float pad0, pad1, pad2;
 };
 layout(set = 0, binding = CELLS_BINDING, std430) restrict buffer LightCells { LightCell cells[]; };
 
@@ -74,7 +76,7 @@ float cell_size(float dist) {  // 0: CELL_M, 1: twice that ...
 }
 
 // A ray's answer, `p` from the planet's middle.
-void cell_add(vec3 p, uint way, float dist, float open, vec3 thrown, float by) {
+void cell_add(vec3 p, uint way, float dist, float open, vec3 thrown, vec3 lamps, float by) {
 	const int first = int(cell_size(dist));
 	for (int s = first; s <= first + 1; s++) {
 		const int i = cell_make(cell_name(ivec3(floor(p / (CELL_M * float(1 << s)))), way, s));
@@ -89,45 +91,65 @@ void cell_add(vec3 p, uint way, float dist, float open, vec3 thrown, float by) {
 		atomicAdd(cells[i].g, v.g);
 		atomicAdd(cells[i].b, v.b);
 		atomicAdd(cells[i].open, v.w);
+		if (lamps != vec3(0.0)) {
+			const uvec3 l = uvec3(clamp(lamps, 0.0, CELL_BRIGHT) * CELL_UNIT + by);
+			atomicAdd(cells[i].lr, l.r);
+			atomicAdd(cells[i].lg, l.g);
+			atomicAdd(cells[i].lb, l.b);
+		}
 	}
 }
 
 // The frame's rays into the mean of cell i. `frames`: how many frames' rays of light thrown back it holds; of open sky SKY_FRAMES, for in the dark one ray in a
 // hundred finds it, but fewer at once when more or less of it is found than chance has it: a hole was dug, or filled.
 #define SKY_FRAMES 320.0
-void cell_settle(uint i, uint frame, float frames) {
+// lamp_frames: the same of the lamps' light; 0: none is lit.
+void cell_settle(uint i, uint frame, float frames, float lamp_frames) {
 	if (cells[i].key == 0u) {
 		return;
 	}
-	const uint n = min(cells[i].rays, CELL_MOST_RAYS);
+	const uint n = min(cells[i].rays, CELL_MOST_RAYS), unseen = frame - cells[i].seen;
+	if (lamp_frames <= 0.0 || unseen > CELL_OLD) {
+		cells[i].lamp = vec4(0.0);
+	}
 	if (n > 0u) {
-		const float new_rate = float(n) / float(clamp(frame - cells[i].seen, 1u, 8u));
+		const float new_rate = float(n) / float(clamp(unseen, 1u, 8u));  // (not every frame has rays for it)
 		const float a_frame = cells[i].count > 0.0 ? mix(cells[i].rate, new_rate, 0.06) : new_rate;
 		cells[i].rate = a_frame;
 		cells[i].seen = frame;
 		float count = min(cells[i].count, a_frame * SKY_FRAMES);
+		if (unseen > 300u) {
+			count = min(count, 4.0 * float(n));  // (long out of sight: what it knew says little)
+		}
 		const vec4 found = vec4(cells[i].r, cells[i].g, cells[i].b, cells[i].open) / (CELL_UNIT * float(n));
 		const float p = clamp(cells[i].mean.w, 0.0, 1.0), chance = 6.0 / float(n) + 4.5 * sqrt(p * (1.0 - p) / float(n));
 		if (abs(found.w - p) > chance) {
 			count = min(count, 12.0 * float(n));
 		}
-		const float thrown = min(count, max(a_frame * frames, frames < 10.0 ? frames : 24.0 * sqrt(frames)));
+		const float thrown = min(count, max(a_frame * frames, 24.0 * sqrt(frames)));
 		cells[i].mean = mix(cells[i].mean, found, vec4(vec3(float(n) / (thrown + float(n))), float(n) / (count + float(n))));
 		cells[i].count = count + float(n);
+		if (lamp_frames > 0.0) {
+			const float had = min(cells[i].lamp.w, a_frame * lamp_frames);
+			const vec3 lit = vec3(cells[i].lr, cells[i].lg, cells[i].lb) / (CELL_UNIT * float(n));
+			cells[i].lamp = vec4(mix(cells[i].lamp.rgb, lit, float(n) / (had + float(n))), had + float(n));
+		}
 		cells[i].rays = 0u;
 		cells[i].r = cells[i].g = cells[i].b = cells[i].open = 0u;
-	} else if (frame - cells[i].seen > CELL_GONE) {
+		cells[i].lr = cells[i].lg = cells[i].lb = 0u;
+	} else if (unseen > CELL_GONE) {
 		cells[i].count = 0.0;
 		cells[i].mean = vec4(0.0);
 		cells[i].key = 0u;
 	}
 }
 
-// The light at p by the cells around it: thrown back, open sky. `sure`: 0: nothing is known there, 1: more than a texel knows by itself, 8: plenty.
-vec4 cell_light(vec3 p, uint way, float dist, out float sure) {
+// The light at p by the cells around it: the day's thrown back, open sky; `lamps`: theirs. `sure`: 0: nothing is known there, 1: more than a texel knows by itself, 8: plenty.
+vec4 cell_light(vec3 p, uint way, float dist, out float sure, out vec3 lamps) {
 	const float size_ = cell_size(dist);
 	vec4 sum = vec4(0.0);
-	float all_w = 0.0;
+	float all_w = 0.0, lamp_w = 0.0;
+	lamps = vec3(0.0);
 	for (int s = int(size_); s <= int(size_) + 1; s++) {
 		const float part = s == int(size_) ? 1.0 - fract(size_) : max(fract(size_), 0.05);
 		const vec3 at = p / (CELL_M * float(1 << s)) - 0.5;
@@ -145,9 +167,13 @@ vec4 cell_light(vec3 p, uint way, float dist, out float sure) {
 				const float c = w * min(cells[i].count, 200.0);
 				sum += c * cells[i].mean;
 				all_w += c;
+				const float l = w * min(cells[i].lamp.w, 200.0);
+				lamps += l * cells[i].lamp.rgb;
+				lamp_w += l;
 			}
 		}
 	}
 	sure = all_w / 8.0;
+	lamps = lamp_w > 0.0 ? lamps / lamp_w : vec3(0.0);
 	return all_w > 0.0 ? sum / all_w : vec4(0.0);
 }

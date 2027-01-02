@@ -10,8 +10,8 @@
 // - ADD, after the ambient and sun passes and before the water: that light on top. A cave with no light of its own
 //   shows what the lamp shows. Also the sun's part when neither of those passes ran to add it.
 //
-// Without light thrown back (FLAG_THROWN, voxel_sky.glsl) a little of it (FILL) goes round corners, so that its shadows are not holes. With it none
-// does: a flashlight was seen through whole walls by it.
+// Without shadows and light thrown back (FLAG_THROWN, voxel_sky.glsl) a little of it (FILL) goes round corners. With either none does: a flashlight was
+// seen through whole walls by it.
 //
 // MANY LIGHTS. Each 8 x 8 pixels first find the lights that reach them. Of those a pixel's RAYS strongest (fewer in a crowd) get a ray each,
 // as one light does; then come MAPPED more by their shadow maps (SHADOW_MAPS, the planet: lights.glslinc), which are
@@ -108,7 +108,7 @@ float g_ray_end = 0.0;  // metres: where a ray stops, just short of the lamp
 #include "blue_noise.glslinc"
 #endif
 
-#define FILL ((pc.flags & FLAG_THROWN) != 0u ? 0.0 : 0.05)
+#define FILL ((pc.flags & (FLAG_THROWN | FLAG_SHADOWS)) != 0u ? 0.0 : 0.05)
 #define RAYS 3
 #define MAPPED 5
 #define MAPS_FROM 25.0  // metres from the camera: between these two more and more pixels

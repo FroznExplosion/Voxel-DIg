@@ -13,7 +13,7 @@ const NEAR_M := 430.0
 const BACK_M := 480.0  ## from here on the mesh comes back
 const GONE_M := 560.0
 const FADE_S := 0.6
-const HIGH := [0.12, 60.0, 0.35, 180.0]  ## from the ground none is seen: they come between these heights (a share of the planet's radius, and metres)
+const HIGH := [0.0, 32.0, 0.05, 110.0]  ## from low ground none is seen, from a high mountain they are: they come between these heights (a share of the planet's radius, and metres)
 const SIZES := [1.2, 8.0]  ## radius, metres: most are small
 const SIDE := 5  ## squares along a face of a far rock
 
@@ -30,8 +30,25 @@ var _img: Image
 var _tex: ImageTexture
 var _task := -1
 var _made: Array = []
+var _left: Array = []  ## [task, rocks, frames]: let go, and not ended yet
 var _fading := {}  ## key -> true
 var _here := {}  ## key -> what get_rocks says of its biggest part
+
+
+const FREE := 90000  ## cells from here on: what the player froze out of water, a number each
+
+var _read: VoxelRocks  ## the next planet's, read from its file on a thread while it was flown to (read_ahead)
+var _read_from := ""
+
+
+## On a thread: the file of the planet that is made ready, or the frame the player came over waited for it (60 ms for two dug rocks).
+func read_ahead(at: String) -> void:
+	if at == "" or not FileAccess.file_exists(at):
+		return
+	var r := VoxelRocks.new()
+	if r.from_bytes(FileAccess.get_file_as_bytes(at)):
+		_read = r
+		_read_from = at
 
 
 ## Another planet: its belt, and its rocks as they were left.
@@ -41,16 +58,21 @@ func begin() -> void:
 	out = SolarSystem.belt(b.radius) if int(b.parent) < 0 else 0.0
 	if out == 0.0:
 		return
-	rocks = VoxelRocks.new()
-	rocks.set_frame(space.turn().inverse())
 	var at := file()
-	if at != "" and FileAccess.file_exists(at) and not rocks.from_bytes(FileAccess.get_file_as_bytes(at)):
+	var there := _read != null and _read_from == at and at != ""
+	rocks = _read if there else VoxelRocks.new()
+	_read = null
+	rocks.set_frame(space.turn().inverse())
+	if not there and at != "" and FileAccess.file_exists(at) and not rocks.from_bytes(FileAccess.get_file_as_bytes(at)):
 		push_warning("RockBelt: %s could not be read" % at)
 	_list()
 	var was := {}
 	for k: Dictionary in rocks.get_kept():
 		if not all.has(k.key) and int(k.key) / 1600000 == space.here:
-			_add_one(int(k.key) / 16 % 100000, int(k.key) % 16)  # (dug when the belt was wider: it is where it was left)
+			if int(k.key) / 16 % 100000 >= FREE:
+				_add_free(k.key, k.at, 2.0)
+			else:
+				_add_one(int(k.key) / 16 % 100000, int(k.key) % 16)  # (dug when the belt was wider: it is where it was left)
 		if all.has(k.key) and (not was.has(k.key) or k.voxels > was[k.key]):
 			was[k.key] = k.voxels
 			all[k.key].at = k.at
@@ -60,12 +82,35 @@ func begin() -> void:
 	_make_far()
 
 
+var _listed := 0
+
+
 ## Every rock of the belt, as it is made.
 func _list() -> void:
 	all.clear()
+	_listed = 0
 	for cell in _cells():
 		for j in IN_CELL:
 			_add_one(cell, j)
+
+
+func _add_free(key: int, at: Vector3, size_: float) -> void:  # (no shape of it is in the mesh of the far ones)
+	all[key] = {"index": -1, "seed": 0, "size": size_, "at": at, "turned": Basis(), "spin": Vector3.ZERO, "drift": Vector3.ZERO, "show": 0.0}
+
+
+## A ball of `value` out in the open at p (the planet's axes), afloat there from now on. False: there is no belt here to keep it.
+func put_free(p: Vector3, radius: float, value: int, velocity := Vector3.ZERO) -> bool:
+	if rocks == null:
+		return false
+	var key := (space.here * 100000 + FREE) * 16
+	while all.has(key) or rocks.has(key):
+		key += 16
+	if key / 16 % 100000 < FREE:
+		return false
+	var at := space.turn() * p
+	_add_free(key, at, radius)
+	rocks.add_ball(key, at, radius, value, space.turn() * velocity)
+	return true
 
 
 func _cells() -> int:
@@ -85,12 +130,13 @@ func _add_one(cell: int, j: int) -> void:
 	var size_ := lerpf(SIZES[0], SIZES[1], pow(rng.randf(), 1.7))
 	var spin := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * 0.14 / sqrt(size_)
 	var drift := Vector3(rng.randfn(), rng.randfn(), rng.randfn()) * 0.08
-	all[key] = {"index": all.size(), "seed": rng.randi() & 0x7FFFFFFF, "size": size_, "at": at, "turned": Basis(), "spin": spin, "drift": drift, "show": 1.0}
+	all[key] = {"index": _listed, "seed": rng.randi() & 0x7FFFFFFF, "size": size_, "at": at, "turned": Basis(), "spin": spin, "drift": drift, "show": 1.0}
+	_listed += 1
 
 
 func let_go() -> void:
 	if _task >= 0:
-		WorkerThreadPool.wait_for_task_completion(_task)
+		_left.append([_task, null])  # (not waited for: the player is on the way to another planet, and it stood still for up to a second)
 		_task = -1
 	if _far != null:
 		_far.queue_free()
@@ -98,11 +144,36 @@ func let_go() -> void:
 	if _drawn_by != null:
 		_drawn_by.set_rocks(null)
 		_drawn_by = null
+	if rocks != null:
+		_left.append([-1, rocks, 8])  # (its own workers may be at it still: ended on a thread, once no picture has it any more)
 	rocks = null
 	out = 0.0
 	all.clear()
 	_fading.clear()
 	_here.clear()
+
+
+## What is left of the belts before: taken up as it ends. `now`: all of it, waited for (the game ends).
+func _clear_left(now := false) -> void:
+	for k in range(_left.size() - 1, -1, -1):
+		var l: Array = _left[k]
+		if l[0] >= 0:
+			if now or WorkerThreadPool.is_task_completed(l[0]):
+				WorkerThreadPool.wait_for_task_completion(l[0])
+				_left.remove_at(k)
+		elif now:
+			_left.remove_at(k)
+		else:
+			l[2] -= 1
+			if l[2] <= 0:
+				var hold := [l[1]]
+				l[1] = null
+				l[0] = WorkerThreadPool.add_task(func() -> void: hold.clear(), false, "old rocks")
+
+
+func _exit_tree() -> void:
+	let_go()
+	_clear_left(true)
 
 
 func file() -> String:
@@ -139,6 +210,8 @@ func nearest(p: Vector3) -> Vector3:
 
 
 func frame(delta: float) -> void:
+	if not _left.is_empty():
+		_clear_left()
 	if rocks == null:
 		return
 	var p := space.scene.camera.global_position
@@ -196,8 +269,9 @@ func _around(p: Vector3) -> void:
 # The far ones
 
 func _make_far() -> void:
-	var list := all.values().map(func(o: Dictionary) -> Array: return [o.index, o.seed, o.size])
-	_made = []
+	var list := all.values().filter(func(o: Dictionary) -> bool: return o.index >= 0).map(func(o: Dictionary) -> Array: return [o.index, o.seed, o.size])
+	var made := []  # (its own: one let go may end after the next began)
+	_made = made
 	_task = WorkerThreadPool.add_task(func() -> void:
 		var t0 := Time.get_ticks_usec()
 		var at := PackedVector3Array()
@@ -217,11 +291,11 @@ func _make_far() -> void:
 			uv.append_array(mine)
 			for i: int in s[3]:
 				tri.append(base + i)
-		_made.append([at, n, c, uv, tri, (Time.get_ticks_usec() - t0) / 1000.0]), false, "far rocks")
+		made.append([at, n, c, uv, tri, (Time.get_ticks_usec() - t0) / 1000.0]), false, "far rocks")
 
 
 func _put(one: Dictionary) -> void:
-	if _img == null:
+	if _img == null or one.index < 0:
 		return
 	var q := Quaternion((one.turned as Basis).orthonormalized())
 	_img.set_pixel(one.index, 0, Color(one.at.x, one.at.y, one.at.z, one.show))
@@ -244,7 +318,7 @@ func _show_far(delta: float, p: Vector3) -> void:
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		mesh.custom_aabb = AABB(Vector3.ONE * -out * 1.3, Vector3.ONE * out * 2.6)
-		_img = Image.create_empty(all.size(), 2, false, Image.FORMAT_RGBAF)
+		_img = Image.create_empty(maxi(all.size(), 1), 2, false, Image.FORMAT_RGBAF)
 		for key: int in all:
 			_put(all[key])
 		_tex = ImageTexture.create_from_image(_img)

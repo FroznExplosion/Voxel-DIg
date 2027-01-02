@@ -33,6 +33,8 @@ public:
 	// A rock with a number of its own (`key`): as it was made from `seed`, or, if it was dug, as it was left. Made on a worker; it is
 	// there some frames later.
 	void add_rock(int64_t key, int seed, float radius, Vector3 at, Vector3 velocity, Vector3 spin, const Basis &turned = Basis());
+	// A ball of `value` the player made: kept as the dug ones are. `at` in the rocks' frame.
+	void add_ball(int64_t key, Vector3 at, float radius, int value, Vector3 velocity);
 	// Its surface from afar: [places (metres from its middle), normals, colours, triangles].
 	static Array far_shape(int seed, float radius, int n);
 	bool has(int64_t key) const;  // there, or being made

@@ -19,6 +19,7 @@ const GROUND_FOG := [0.0, 0.6, 1.3]  ## ground_fog: VoxelRenderer.ground_fog
 const MAX_FPS := [0, 30, 45, 60, 90, 120, 144]
 
 const PATH := "user://settings.cfg"
+const SLOW_KEY := "too_slow_for_rays_2"  ## (the first one was set for fast cards that were only idling: RayWatch)
 const TEST_WINDOW := preload("res://scripts/core/test_window.gd")  ## the script: its autoload comes after this one
 
 ## id -> definition. `options` (when present) names the values of an int setting. `no_rays` (when present): the
@@ -83,7 +84,7 @@ func _ready() -> void:
 	var cfg := ConfigFile.new()
 	var saved := cfg.load(PATH) == OK
 	if DisplayServer.get_name() != "headless" and not TEST_WINDOW.is_test_window():  # tests: the same defaults on every machine
-		rays = can_run_rays(RenderingServer.get_video_adapter_type(), RenderingServer.get_video_adapter_name(), str(cfg.get_value("machine", "too_slow_for_rays", "")))
+		rays = can_run_rays(RenderingServer.get_video_adapter_type(), RenderingServer.get_video_adapter_name(), str(cfg.get_value("machine", SLOW_KEY, "")))
 	for def in DEFS:
 		_values[def["id"]] = default_of(def["id"])
 	if saved:
@@ -127,7 +128,7 @@ func drop_rays(save: bool) -> void:
 	if save:
 		var cfg := ConfigFile.new()
 		cfg.load(PATH)
-		cfg.set_value("machine", "too_slow_for_rays", RenderingServer.get_video_adapter_name())
+		cfg.set_value("machine", SLOW_KEY, RenderingServer.get_video_adapter_name())
 		cfg.save(PATH)
 
 

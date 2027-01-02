@@ -332,7 +332,7 @@ private:
 	RID sun_map_buf_;  // shaders/sun_map.glslinc
 	bool sun_map_ok_ = false;
 	double sun_map_gpu_ms_ = 0.0;  // under stats_mutex_
-	Vector3 sun_map_at_;
+	Vector3 sun_map_at_, sun_map_from_;
 	void run_sun_map(RenderSceneDataRD *sd, const PackedByteArray &rings_push, const TypedArray<Ref<RDUniform>> &world_uniforms, uint32_t objects, const float *chart);
 	RID light_maps_buf_, img_lamp_fall_;
 	bool sky_seen_ = false;  // this frame: img_sky_soft_ holds the sky seen

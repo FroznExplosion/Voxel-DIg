@@ -348,13 +348,16 @@ func set_sun(dir: Vector3, seen: float) -> void:
 ## Flown here from another planet (Space): that one is saved and let go, and this one's ground, things and edits are there, before the
 ## next picture. What the player carries comes along.
 func arrive(b: Dictionary, p: VoxelPlanet, its: Array[VoxelRenderer], at: Vector3, look: Basis) -> void:
+	_step("start")
 	items.close()
 	var carried := items.carried()
 	if space.belt != null:
 		space.belt.save()
 		space.belt.let_go()
+	_step("belt saved")
 	saver.leaving = true  # (its save has the player over it, not out here)
 	saver.save_now()
+	_step("saved")
 	_drop_pending()
 	_finish_import()
 	for r in renderers:
@@ -373,8 +376,10 @@ func arrive(b: Dictionary, p: VoxelPlanet, its: Array[VoxelRenderer], at: Vector
 		corner_beacons.queue_free()
 		corner_beacons = null
 		_corner_labels.clear()
+	_step("let go")
 	PlanetBodies.choose(PlanetBodies.index_of(b.kind), b.radius, PlanetSaver.players_own(), b.recipe, true)
 	_take_planet(p, its)
+	_step("taken")
 	edits = VoxelPlanetEdits.new()
 	mined = {}
 	_make_areas()
@@ -382,20 +387,40 @@ func arrive(b: Dictionary, p: VoxelPlanet, its: Array[VoxelRenderer], at: Vector
 	seam_index = -1
 	camera.set_free(at, look)
 	_last_cam = at
+	_step("areas")
 	saver.start_anew()
 	saver.read()
 	if saver.loaded != null:
 		saver.loaded.give_edits(edits, planet)
 		if edits.has_material(GLASS):
 			_see_glass()
+	_step("read")
 	_build_rings(at)
+	_step("rings")
 	saver.give_world()
 	mined = saver.state.get("mined", {})
 	items.restore(saver.state.get("items", items.nothing()))
 	items.carry(carried)
+	_step("given")
 	space.belt.begin()
+	_step("belt")
 	_warm = _new_rings(area)
 	renderers[1].set_rings(_warm)
+	_step("warm")
+
+
+## What each part of the last arrival took, ms (Space prints it).
+var arrive_steps := {}
+var _step_at := 0
+
+
+func _step(what: String) -> void:
+	var now := Time.get_ticks_usec()
+	if what == "start":
+		arrive_steps = {}
+	else:
+		arrive_steps[what] = snappedf((now - _step_at) / 1000.0, 0.1)
+	_step_at = now
 
 
 func _on_setting(id: StringName, value: Variant) -> void:
