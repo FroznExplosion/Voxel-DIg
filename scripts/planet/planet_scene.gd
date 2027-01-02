@@ -34,7 +34,7 @@ extends Node3D
 
 ## The autoload's script: its static functions are called on the script, not the autoload node.
 const TEST_WINDOW := preload("res://scripts/core/test_window.gd")
-const SEED := 7
+const SEED := 7  ## (a planet made by the player has its own: PlanetBodies.seed_)
 const MAP_SIZE := 1024
 const SUN_DIR := Vector3(0.62, 0.45, 0.64)
 const SUN_COLOR := Color(1.0, 0.96, 0.9)
@@ -86,6 +86,7 @@ const MENU_KEYS := [
 	["P", "planets and asteroids: go to another"],
 	["T, Shift+T", "next, last cube seam"],
 	["M", "the cube corners' beacons"],
+	["F1", "the readout top right: all of it, frames alone, nothing"],
 	["F8", "save"],
 ]
 ## The box of the ground the simulations know around the camera, in 3.2 m sectors across (SimRegion).
@@ -158,7 +159,7 @@ var has_glass := false
 var mined := {}
 var options: OptionsMenu
 var _hud: Label
-var _fps: Label  ## frames a second, top right
+var stats: StatsCorner  ## frames a second, memory: top right
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
 var corner_beacons: Node3D  ## M: the corners' beacons (made on first use)
@@ -176,11 +177,11 @@ func _ready() -> void:
 	areas_per_side = PlanetBodies.areas_per_side()
 	area_hard_m = 900.0 if areas_per_side == 5 else PlanetBodies.radius * 2.4 / areas_per_side
 	switch_margin_m = minf(40.0, PlanetBodies.radius * 0.05)
-	var kind: Dictionary = PlanetBodies.KINDS[PlanetBodies.theme]
+	var kind: Dictionary = PlanetBodies.sky_kind()
 	var sky_light: Color = kind.get("sky", SKY_COLOR)
 	var ground_light: Color = kind.get("ground", GROUND_COLOR)
 	planet = VoxelPlanet.new()
-	var ms := planet.create(SEED, MAP_SIZE)
+	var ms := planet.create(PlanetBodies.seed_, MAP_SIZE)
 	print("[planet] height map %d x %d a face, baked in %.0f ms; highest ground %.0f m over the sea" % [
 			MAP_SIZE, MAP_SIZE, ms, planet.get_max_height()])
 	var sun_dir := SUN_DIR.normalized()
@@ -271,15 +272,9 @@ func _ready() -> void:
 	_hud.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
 	_hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_MINSIZE, 10)
 	hud_layer.add_child(_hud)
-	_fps = Label.new()
-	_fps.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	_fps.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_fps.offset_right = -14.0
-	_fps.offset_top = 8.0
-	_fps.add_theme_font_size_override("font_size", 22)
-	_fps.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
-	_fps.add_theme_constant_override("outline_size", 6)
-	hud_layer.add_child(_fps)
+	stats = StatsCorner.new()
+	stats.renderer = func() -> VoxelRenderer: return renderer
+	hud_layer.add_child(stats)
 	if "--planet-closeups" in OS.get_cmdline_user_args():
 		var close_node: Node = load("res://tools/shots/planet_closeups.gd").new()
 		close_node.set("scene", self)
@@ -323,7 +318,7 @@ func _new_rings(a: int) -> VoxelRings:
 	r.ring1_caves = ring1_caves
 	r.sim_sectors = SIM_SECTORS
 	r.islands_enabled = false  # what these edits cut loose fell when they were made
-	r.create(rings_count, SEED, 0)
+	r.create(rings_count, PlanetBodies.seed_, 0)
 	edits.start_rings(a, r)
 	return r
 
@@ -803,11 +798,11 @@ func go_to_seam(i: int) -> void:
 
 
 ## To another planet or asteroid (PlanetBodies.KINDS, a radius): this one is saved, and the scene starts again there.
-func travel(kind: int, r: float) -> bool:
+func travel(kind: int, r: float, recipe := {}) -> bool:
 	if saver.path != "" and not saver.save_now():
 		saver.say("This planet could not be saved, so you stay.")
 		return false
-	PlanetBodies.choose(kind, r, PlanetSaver.players_own())
+	PlanetBodies.choose(kind, r, PlanetSaver.players_own(), recipe)
 	get_tree().reload_current_scene.call_deferred()
 	return true
 
@@ -864,8 +859,6 @@ func _process(delta: float) -> void:
 	if corner_beacons != null and corner_beacons.visible:
 		_update_corner_labels()
 	_hud.visible = not TestWindow.hands_off
-	_fps.visible = _hud.visible
-	_fps.text = "%d fps" % roundi(Engine.get_frames_per_second())
 	var st: Dictionary = renderer.get_stats()
 	var trouble := DebugOverlay.piece_trouble(world, physics, renderer)
 	var p := camera.global_position

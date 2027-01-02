@@ -14,8 +14,9 @@
 // - SOFT: what the texels around on the same face found, together.
 // BOUNCE (the planet, setting bounce_light): a ray that meets ground looks from there to the sun; what the sun lights
 // throws its colour back. Averaged and smoothed with the open sky, in images of its own, as a share of the ambient light
-// this face would have in the open, so the ambient pass needs no colours. Ground the lamps light throws theirs back too: of
-// the LAMPS_ASKED nearest lights one is picked by chance, by what each gives there, and its shadow map asked (lights.glslinc).
+// this face would have in the open, so the ambient pass needs no colours. What the lamps light throws theirs back too, looked
+// for from the lamps' side (lamps_thrown): their shadow maps (lights.glslinc) say where their light falls. (Looked for by the
+// rays into the half dome, a flashlight's small bright spot was met by one ray in many: grain that swam as the player moved.)
 // Near what was just dug or built the average starts nearly afresh (pc.changed). Where light changes otherwise (a piece
 // falls), a second, quick average runs away from the long one, and the long one starts again.
 
@@ -138,41 +139,116 @@ float day_at(vec3 up) {
 #define LAMPS_ASKED 24u
 #define THROWN_ON 1.5  // what is thrown back is thrown on again and again, in a cave most of all: not followed, but counted
 
-// The lamps' light as it falls at `p`, normal n. `u`: 0 to 1, by chance.
-vec3 lamp_falls(vec3 p, vec3 n, float u) {
-	float all_w = 0.0, one = 0.0;
-	uint which = 0u;
+#define SPOTS 12  // places the lamps light, looked at for each texel
+
+// A place on a lamp's map: where its light falls there, metres from the camera.
+vec3 map_spot(Light it, int slot, ivec2 q, out float dist) {
+	q = clamp(q, ivec2(0), ivec2(MAP_EDGE - 1));
+	dist = unpackHalf2x16(maps[slot * MAP_EDGE * MAP_EDGE + q.y * MAP_EDGE + q.x].x).x;
+	return it.at.xyz + map_way(it, (vec2(q) + 0.5) / float(MAP_EDGE)) * dist;
+}
+
+// What the places the lamps light send to the face at `rel`, normal n, as light that falls there. Each of SPOTS places, spread
+// evenly over a lamp's light, is a small light itself; one of them, the likelier the more it gives, is asked whether it is in
+// sight, and what colour it has. `at`: 0 to 1, by chance.
+vec3 lamps_thrown(vec3 rel, vec3 n, vec3 at) {
 	const uint count = min(light.lamps.x, LAMPS_ASKED);
+	float upto[LAMPS_ASKED];
+	float all_w = 0.0;
 	for (uint i = 0u; i < count; i++) {
 		const Light it = lights[i];
-		if (it.core.y <= 0.0) {
-			continue;  // no map yet
+		const float d = length(it.at.xyz - rel);
+		all_w += it.core.y > 0.0 && d < 2.0 * it.at.w ? light_bright(it) / (1.0 + d * d * 0.05) : 0.0;
+		upto[i] = all_w;
+	}
+	if (all_w <= 0.0) {
+		return vec3(0.0);
+	}
+	const vec3 from = rel + n * 0.05;
+	float sum = 0.0, one = 0.0;
+	vec3 colour = vec3(0.0), spot = vec3(0.0);
+	float pick = at.z;
+	for (int s = 0; s < SPOTS; s++) {
+		const float u = (float(s) + at.z) / float(SPOTS) * all_w;
+		uint i = 0u;
+		while (i + 1u < count && upto[i] <= u) {
+			i++;
+		}
+		const Light it = lights[i];
+		const float share = (upto[i] - (i > 0u ? upto[i - 1u] : 0.0)) / all_w;
+		if (share <= 0.0) {
+			continue;
+		}
+		const int slot = int(it.core.y) - 1;
+		const ivec2 q = ivec2(fract(at.xy + float(s) * vec2(0.7548776662, 0.5698402910)) * float(MAP_EDGE));
+		float dist, da, db;
+		const vec3 p = map_spot(it, slot, q, dist);
+		if (dist >= it.at.w || dist < 0.02) {
+			continue;  // nothing there in its reach
 		}
 		vec3 way;
-		float dist;
-		const float w = light_strength(it, p, way, dist) * max(dot(n, way), 0.0) * light_bright(it);
+		float d2;
+		const float strong = light_strength(it, p, way, d2);
+		vec3 to = p - from;
+		const float r2 = max(dot(to, to), 1e-4);
+		to /= sqrt(r2);
+		const float here = dot(n, to);
+		if (strong <= 0.0 || here <= 0.0) {
+			continue;
+		}
+		// The ground's slope there, by the places a little to the sides.
+		const ivec2 step_q = ivec2(q.x < MAP_EDGE - 4 ? 3 : -3, q.y < MAP_EDGE - 4 ? 3 : -3);
+		vec3 slope = cross(map_spot(it, slot, q + ivec2(step_q.x, 0), da) - p, map_spot(it, slot, q + ivec2(0, step_q.y), db) - p);
+		slope = abs(da - dist) + abs(db - dist) < 0.6 * dist && dot(slope, slope) > 1e-12 ? normalize(slope) : way;
+		slope = dot(slope, way) < 0.0 ? -slope : slope;
+		const float there = max(-dot(slope, to), 0.0);
+		// The light in the map's texel: its solid angle (an octahedron's faces, or the plane the beam meets), by the area it falls on.
+		const bool beam = it.way.w > -1.0;
+		const vec3 d = -way;
+		const float flat_way = beam ? dot(d, it.way.xyz) : abs(d.x) + abs(d.y) + abs(d.z);
+		const float angle = 4.0 * (beam ? it.core.z * it.core.z : 1.0) * flat_way * flat_way * flat_way;
+		const float gives = strong * dist * dist * angle * here * there / (3.14159265 * (r2 + 0.2)) / share;
+		const float w = gives * light_bright(it);
 		if (w <= 0.0) {
 			continue;
 		}
-		all_w += w;
-		const float share = w / all_w;
-		if (u < share) {
-			which = i;
+		sum += w;
+		const float take = w / sum;
+		if (pick < take) {
+			pick /= take;
 			one = w;
-			u /= share;
+			spot = p;
+			const uvec2 t = maps[slot * MAP_EDGE * MAP_EDGE + q.y * MAP_EDGE + q.x];
+			const vec3 tint = unpackUnorm4x8(t.y).rgb;
+			colour = it.colour.rgb / light_bright(it) * (unpackHalf2x16(t.x).y < dist ? tint * tint : vec3(1.0));
 		} else {
-			u = (u - share) / (1.0 - share);
+			pick = (pick - take) / (1.0 - take);
 		}
 	}
-	if (all_w <= 0.0005) {
+	if (one <= 0.0 || sum / float(SPOTS) < 1e-5) {
 		return vec3(0.0);
 	}
-	const Light it = lights[which];
-	return it.colour.rgb / light_bright(it) * all_w * THROWN_ON * map_light(it, p, n);
+	const vec3 to = spot - from;
+	const float dist = length(to);
+	vec3 albedo = vec3(0.25);
+	if (ground_in_the_way(rel, n, 255u, to / dist)) {
+		if (g_hit.t < dist - 0.25 - 0.03 * dist) {
+			return vec3(0.0);
+		}
+		albedo = srgb_to_linear(value_rgb(ring_value(g_hit.level, g_hit.cell)));
+	}
+	return colour * albedo * (sum / float(SPOTS) * THROWN_ON);
 }
 
-// What the ray `way` met sends back of the sun and the lamps, over the ambient light of the face it left (at `rel`, normal n).
-vec3 thrown_back(vec3 rel, vec3 n, vec3 way, float u) {
+// Light that falls on a face at `rel`, normal n, over the ambient light it would have in the open.
+vec3 as_share(vec3 falls, vec3 rel, vec3 n) {
+	const vec3 up = normalize(scene_mat3x4(scene.data.inv_view_matrix)[3].xyz + rel);
+	const vec3 ambient = mix(light.ground_color.rgb, light.sky_color.rgb, dot(n, up) * 0.5 + 0.5) * (0.15 + 0.85 * day_at(up));
+	return falls / max(ambient, vec3(0.0005));
+}
+
+// What the ray `way` met sends back of the sun, over the ambient light of the face it left (at `rel`, normal n).
+vec3 thrown_back(vec3 rel, vec3 n, vec3 way) {
 	if (!g_hit.hit) {
 		return vec3(0.0);  // a loose piece: too small to matter
 	}
@@ -183,7 +259,7 @@ vec3 thrown_back(vec3 rel, vec3 n, vec3 way, float u) {
 #ifdef GLASS
 	const vec3 through = glass_left();
 #endif
-	vec3 falls = light.lamps.x > 0u ? lamp_falls(p, hn, u) : vec3(0.0);
+	vec3 falls = vec3(0.0);
 	const float lit = dot(hn, light.sun_dir.xyz) * day_at(normalize(cam + p));
 	if (lit > 0.0) {
 		const uint code = uint(h.level | (h.axis << 3) | (h.side > 0 ? 32 : 0));
@@ -202,9 +278,7 @@ vec3 thrown_back(vec3 rel, vec3 n, vec3 way, float u) {
 #ifdef GLASS
 	albedo *= through;  // (glass on the way to the ground)
 #endif
-	const vec3 up = normalize(cam + rel);
-	const vec3 ambient = mix(light.ground_color.rgb, light.sky_color.rgb, dot(n, up) * 0.5 + 0.5) * (0.15 + 0.85 * day_at(up));
-	return albedo * falls / max(ambient, vec3(0.0005));
+	return as_share(albedo * falls, rel, n);
 }
 #endif
 
@@ -305,7 +379,7 @@ void trace(ivec2 h) {
 	}
 	const ivec2 tile = h >> 3;
 #ifdef BOUNCE
-	imageStore(bounce_now, h, vec4(thrown, 0.0));  // unless a ray adds to it, below
+	imageStore(bounce_now, h, vec4(thrown, length(rel)));  // unless a ray adds to it, below
 #endif
 #ifdef BOUNCE
 	const bool every = light.lamps.y > 0u && light.lamps.y < 10u;  // the light is changing: a ray every frame
@@ -338,7 +412,12 @@ void trace(ivec2 h) {
 	const float rays = min(old.b + 1.0, float(pc.rays));
 #ifdef BOUNCE
 	const float light_rays = light.lamps.y > 0u ? min(rays, float(light.lamps.y)) : rays;
-	imageStore(bounce_now, h, vec4(mix(thrown, open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way, fract(blue_noise(h + ivec2(11, 53)) + k * 0.6180339887)), 1.0 / light_rays), 0.0));
+	vec3 back = open > 0.0 ? vec3(0.0) : thrown_back(rel, n, way);
+	if (light.lamps.x > 0u) {
+		const vec3 by = fract(vec3(blue_noise(h + ivec2(11, 53)), blue_noise(h + ivec2(47, 5)), blue_noise(h + ivec2(23, 31))) + k * vec3(0.8191725134, 0.6710436067, 0.5497004779));
+		back += as_share(lamps_thrown(rel, n, by), rel, n);
+	}
+	imageStore(bounce_now, h, vec4(mix(thrown, back, 1.0 / light_rays), length(rel)));
 #endif
 	imageStore(sky_now, h, vec4(mix(old.r, open, 1.0 / rays), mix(old.g, open, 1.0 / min(rays, QUICK_RAYS)), rays, id));
 }
@@ -361,6 +440,8 @@ void soften(ivec2 h) {
 	float sum = 0.0, weights = 0.0;
 #ifdef BOUNCE
 	vec3 thrown = vec3(0.0);
+	float thrown_w = 0.0;
+	const float far = imageLoad(bounce_now, h).a;
 #endif
 	for (int j = -2; j <= 2; j++) {
 		for (int i = -2; i <= 2; i++) {
@@ -370,12 +451,17 @@ void soften(ivec2 h) {
 			sum += w * t.r;
 			weights += w;
 #ifdef BOUNCE
-			thrown += w > 0.0 ? w * imageLoad(bounce_now, q).rgb : vec3(0.0);
+			// Light thrown back changes little from one step of the ground to the next: of every face that looks the same way near by.
+			const vec4 b = imageLoad(bounce_now, q);
+			const float e = (b.a - far) / (0.04 * far + 0.1);
+			const float bw = t.a >= 0.0 && (int(t.a) >> 8) == (int(here.a) >> 8) ? exp(-0.12 * float(i * i + j * j)) * max(t.b, 1.0) / (1.0 + e * e * e * e) : 0.0;
+			thrown += bw * b.rgb;
+			thrown_w += bw;
 #endif
 		}
 	}
 #ifdef BOUNCE
-	imageStore(bounce_soft, h, vec4(weights > 0.0 ? thrown / weights : vec3(0.0), 0.0));
+	imageStore(bounce_soft, h, vec4(thrown_w > 0.0 ? thrown / thrown_w : vec3(0.0), 0.0));
 #endif
 	imageStore(sky_soft, h, weights > 0.0 ? vec4(sum / weights, here.a, 0.0, 0.0) : vec4(1.0, SURFACE_NONE, 0.0, 0.0));
 }

@@ -14,14 +14,25 @@
 #include <cmath>
 #include <memory>
 #include <random>
+#include <thread>
 
 #include <godot_cpp/core/class_db.hpp>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#include <dxgi1_4.h>
+#endif
 
 namespace godot {
 
 void VoxCore::_bind_methods() {
 	ClassDB::bind_static_method("VoxCore", D_METHOD("jolt_smoke_test", "steps", "drop_height"), &VoxCore::jolt_smoke_test, DEFVAL(60), DEFVAL(1.0f));
 	ClassDB::bind_static_method("VoxCore", D_METHOD("version"), &VoxCore::version);
+	ClassDB::bind_static_method("VoxCore", D_METHOD("memory", "adapter"), &VoxCore::memory);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_height", "seed", "x", "z", "level", "planet_chart"), &VoxCore::gen_height, DEFVAL(Quaternion(0, 0, 0, 0)));
 	ClassDB::bind_static_method("VoxCore", D_METHOD("planet_face_chart", "face"), &VoxCore::planet_face_chart);
 	ClassDB::bind_static_method("VoxCore", D_METHOD("gen_voxel", "seed", "level", "x", "y", "z"), &VoxCore::gen_voxel);
@@ -395,6 +406,65 @@ Dictionary VoxCore::edit_index_test(int seed, int ops, int queries) {
 	d["append_ms_max"] = append_max;
 	d["index_us_mean"] = idx_ms * 1000.0 / std::max(1, queries);
 	d["brute_us_mean"] = brute_ms * 1000.0 / std::max(1, queries);
+	return d;
+}
+
+Dictionary VoxCore::memory(const String &adapter) {
+	Dictionary d;
+#ifdef _WIN32
+	PROCESS_MEMORY_COUNTERS pmc{};
+	pmc.cb = sizeof(pmc);
+	if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+		d["ram"] = int64_t(pmc.WorkingSetSize);
+	}
+	MEMORYSTATUSEX ms{};
+	ms.dwLength = sizeof(ms);
+	if (GlobalMemoryStatusEx(&ms)) {
+		d["pc_ram_used"] = int64_t(ms.ullTotalPhys - ms.ullAvailPhys);
+		d["pc_ram"] = int64_t(ms.ullTotalPhys);
+	}
+	FILETIME made, ended, kernel, user, now;
+	if (GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user)) {
+		GetSystemTimeAsFileTime(&now);
+		auto ticks = [](const FILETIME &f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+		static uint64_t last_busy = 0, last_now = 0;
+		const uint64_t busy = ticks(kernel) + ticks(user), at = ticks(now);
+		if (last_now != 0 && at > last_now) {
+			d["cpu"] = double(busy - last_busy) / double(at - last_now) / std::max(1u, std::thread::hardware_concurrency());
+		}
+		last_busy = busy;
+		last_now = at;
+	}
+	// The card by its name, asked for once.
+	static IDXGIAdapter3 *card = nullptr;
+	static uint64_t card_ram = 0;
+	static bool looked = false;
+	if (!looked) {
+		looked = true;
+		using Make = HRESULT(WINAPI *)(REFIID, void **);
+		const HMODULE lib = LoadLibraryW(L"dxgi.dll");
+		const Make make = lib ? reinterpret_cast<Make>(reinterpret_cast<void *>(GetProcAddress(lib, "CreateDXGIFactory1"))) : nullptr;
+		IDXGIFactory1 *factory = nullptr;
+		if (make && SUCCEEDED(make(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&factory)))) {
+			IDXGIAdapter1 *a = nullptr;
+			for (UINT i = 0; card == nullptr && factory->EnumAdapters1(i, &a) == S_OK; ++i) {
+				DXGI_ADAPTER_DESC1 desc{};
+				a->GetDesc1(&desc);
+				if (String(desc.Description) == adapter && SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void **>(&card)))) {
+					card_ram = desc.DedicatedVideoMemory;
+				}
+				a->Release();
+			}
+			factory->Release();
+		}
+	}
+	DXGI_QUERY_VIDEO_MEMORY_INFO vi{};
+	if (card && SUCCEEDED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vi))) {
+		d["vram"] = int64_t(vi.CurrentUsage);
+		d["vram_budget"] = int64_t(vi.Budget);
+		d["vram_all"] = int64_t(card_ram);
+	}
+#endif
 	return d;
 }
 

@@ -8,7 +8,9 @@ extends "res://tools/probes/probe.gd"
 ##     godot --path . --script res://tools/probes/planet_body_probe.gd
 
 const SEED := 7
-const LIST := [[1, 2000], [1, 800], [1, 200], [2, 800], [2, 400], [3, 800], [3, 200], [4, 800], [4, 400], [5, 800], [5, 200], [6, 150], [6, 75], [6, 40]]
+const LIST := [[1, 2000], [1, 800], [1, 200], [2, 800], [2, 400], [3, 800], [3, 200], [4, 800], [4, 400], [5, 800], [5, 200], [6, 150], [6, 75], [6, 40], [6, 18], [6, 8], [6, 3]]
+## Mixed: shape, look, mark, caves, air, sea, ore; radius.
+const MIXED := [[[1, 3, 2, 3, 3, 0, 2], 400], [[3, 1, 1, 1, 1, 1, 0], 800], [[5, 2, 3, 0, 2, 0, 1], 200], [[6, 4, 1, 3, 4, 0, 2], 2000], [[2, 6, 0, 2, 1, 1, 1], 400]]
 const COLUMNS := 20
 
 var rd: RenderingDevice
@@ -30,17 +32,24 @@ func _run() -> void:
 	rng.seed = 5
 	for b: Array in LIST:
 		_one(b[0], b[1], rng)
+	for b: Array in MIXED:
+		_one(b[0][0], b[1], rng, b[0])
 	VoxelPlanet.set_body(0, 2000.0)
 	check("Home is as it was", _heights() == home)
 	rd.free()
 
 
-func _one(theme: int, radius: float, rng: RandomNumberGenerator) -> void:
+func _one(theme: int, radius: float, rng: RandomNumberGenerator, mix := []) -> void:
 	VoxelPlanet.set_body(theme, radius)
+	if mix:
+		var own := {}
+		for k in PlanetBodies.PARTS.size():
+			own[PlanetBodies.PARTS[k].id] = mix[k]
+		VoxelPlanet.set_recipe(own, radius)
 	var body := VoxelPlanet.get_body()
 	var planet := VoxelPlanet.new()
 	var bake := planet.create(SEED, 512)
-	var nm: String = "theme %d, %.0f m" % [theme, radius]
+	var nm: String = "%s, %.0f m" % [mix if mix else "theme %d" % theme, radius]
 	var src := FileAccess.get_file_as_string("res://shaders/gen_dense.glsl")
 	var shader := _shader("res://shaders/gen_dense.glsl", "#define TG_PLANET\n" + str(body.defines))
 	if not check("%s: compiles" % nm, shader.is_valid() and src != ""):
@@ -96,8 +105,8 @@ func _one(theme: int, radius: float, rng: RandomNumberGenerator) -> void:
 		var dense: PackedInt32Array = VoxCore.gen_brick_dense(SEED, 0, 0, (h - 1) >> 4, 0, chart)
 		var v: int = dense[16 * ((h - 1) & 15)]
 		colours[v] = int(colours.get(v, 0)) + 1
-	check("%s: %s" % [nm, "sea and land" if body.sea else "dry but for its landmark"], (wet > 900 and wet < 4500) if body.sea else wet == 0, "%d of 6000 points under the sea's level; ground from %.1f to %.1f m over it" % [wet, lo, hi])
-	check("%s: its ground is over its core, and varied" % nm, radius + lo > float(body.core_radius) + 2.0 and hi * 20.0 + 3600 < 14000 and colours.size() >= 8,
+	check("%s: %s" % [nm, "sea and land" if body.sea else "dry but for its landmark"], (wet > (900 if mix.is_empty() else 0) and wet < 4500) if body.sea else wet == 0, "%d of 6000 points under the sea's level; ground from %.1f to %.1f m over it" % [wet, lo, hi])
+	check("%s: its ground is over its core, and varied" % nm, radius + lo > float(body.core_radius) + minf(2.0, 0.3 * radius) and hi * 20.0 + 3600 < 14000 and colours.size() >= 8,
 			"core %.0f m, %d colours; map baked in %.0f ms" % [body.core_radius, colours.size(), bake])
 
 

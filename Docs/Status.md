@@ -3,6 +3,12 @@
 What runs today, what it measures, and every known limitation, written down rather than
 discovered.
 
+## 2027-01-01: Make a planet; rocks down to 10 m; what was seen on small planets put right
+
+[PlanetBodies.md](PlanetBodies.md): any mix of ground, colours, landmark, caves, air, sea and ore. F1: frames, processor, memory and the card's memory top right (`StatsCorner`, `VoxCore.memory`).
+Put right: a band at the height of the eye across far hills (a ray that turned from down to up inside one empty box came out as high as it went in: `planet_walk.glslinc`); holes down to the core while the next area was on
+its way; a shaft of light in the open over deep water; grain in lamps' light thrown back ([Lamp.md](Lamp.md)). New: `--planet-shots --part=seen_line|seen_beam|seen_hole|seen_grain`, 1 each.
+
 ## 2027-01-01: Planets of other sizes and kinds, asteroids; caves twice as big, oval
 
 [PlanetBodies.md](PlanetBodies.md): P goes to green, ice, desert and ash planets and moons of 400 m to 4 km across, and asteroids of 100 to 380 m. [CavePlan.md](CavePlan.md): bigger, oval caves.

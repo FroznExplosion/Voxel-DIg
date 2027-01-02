@@ -252,7 +252,9 @@ bool under_roof(vec3 cam, vec3 rel) {
 	ivec3 cell = pc.cam.xyz + ivec3(floor(grid_rel(pray_make(cam, rel / t), t)));
 #endif
 	const int L = ring_of(cell);
-	return L < pc.cam.w && ((column_height(L, 0, cell.xz) - cell.y) << L) > ROOF_VOXELS;
+	// (A column with no ground in the ring's reach is INT_MIN high: nothing may be taken from that. Open air over deep water
+	// was a cave, with a shaft of light in it.)
+	return L < pc.cam.w && column_height(L, 0, cell.xz) > cell.y + (ROOF_VOXELS >> L);
 }
 #endif
 

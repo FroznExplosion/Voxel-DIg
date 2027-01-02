@@ -7,6 +7,13 @@
 
 bool in_window(int L, ivec3 cell, int shrink) {
 	ivec3 sc = cell >> 6;
+#ifdef PL_REACH
+	// Past the grid's reach (core/planet.h PLANET_T_MAX) there is no ground in the rings: on a small planet they go further than
+	// that. The planet's map goes on from there.
+	if (any(lessThan(cell.xz << L, ivec2(-PL_REACH))) || any(greaterThanEqual(cell.xz << L, ivec2(PL_REACH)))) {
+		return false;
+	}
+#endif
 	return all(greaterThanEqual(sc, rings[L].lo.xyz + shrink)) && all(lessThan(sc, rings[L].hi.xyz - shrink));
 }
 
@@ -256,6 +263,10 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 			blo = cell & ~(size - 1);
 			bhi = blo + size;
 		}
+#ifdef PL_REACH
+		blo.xz = max(blo.xz, ivec2(-PL_REACH) >> L);
+		bhi.xz = min(bhi.xz, ivec2(PL_REACH) >> L);
+#endif
 		// Leave the box [blo, bhi) (ring-L cells) through the nearest of its six curved sides.
 		int axis = 1;
 		int side = 1;
@@ -322,6 +333,7 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 			g_glass_tau += glass_takes(glass) * min(t_exit - t, 100.0);
 		}
 #endif
+		const bool was_inward = ray.od + t < 0.0;
 		t = t_exit;
 		if (t > t_end) {
 			break;  // above every ring's ground from here on: the planet pass goes on from t
@@ -342,7 +354,9 @@ Hit march(PRay ray, float t_start, float t_end, uint step_cap, int jitter, out b
 				nc.z = ray.sb > 0 ? max(nc.z, cell.z) : min(nc.z, cell.z);
 			}
 			if (axis != 1) {
-				nc.y = ray.od + t < 0.0 ? min(nc.y, cell.y) : max(nc.y, cell.y);
+				// (Where it turned in this box, from down to up, it may leave it lower than it came in: held to where it came
+				// in, a ray went a metre too high from there on, a band across far hills at the height of the eye.)
+				nc.y = !was_inward ? max(nc.y, cell.y) : (ray.od + t < 0.0 ? min(nc.y, cell.y) : nc.y);
 			}
 		}
 		nc[axis] = side > 0 ? bhi[axis] : blo[axis] - 1;

@@ -29,6 +29,7 @@ public:
 	// Which planet (core/planet_body.h): before create, and before the rings and renderers of it; for the whole process.
 	// get_body: that, and what follows from it.
 	static void set_body(int theme, double radius);
+	static void set_recipe(const Dictionary &recipe, double radius);  // shape, look, mark, caves, air, sea, ore: PlanetRecipe
 	static Dictionary get_body();
 	// Bake the height map: `map_size` texels across each face (1024: ~3 m apart at the sea's radius).
 	// On all cores; returns the ms it took.

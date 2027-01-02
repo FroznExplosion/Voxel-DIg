@@ -7,7 +7,7 @@ uvec2 rc_mask = uvec2(0u);
 
 uvec2 rc_leaf(int L, ivec3 leaf) {
 	const ivec3 sc = leaf >> 4;
-	if (!in_window(L, sc << 6, 0)) {
+	if (!in_window(L, leaf << 2, 0)) {
 		return uvec2(0u);  // not in this ring: nothing there
 	}
 	const uvec4 s = sectors[uint(L) * SLOTS_PER_RING + uint(sc.x & 15) + 16u * (uint(sc.y & 15) + 16u * uint(sc.z & 15))];

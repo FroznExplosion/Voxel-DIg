@@ -30,7 +30,7 @@ constexpr Colours COLOURS[THEME_COUNT] = {
 	{ {
 			{ c565(G, 86, 140, 60), c565(G, 98, 152, 64), c565(G, 76, 128, 54), c565(G, 112, 156, 72) },
 			{ c565(S, 196, 112, 66), c565(S, 184, 98, 58), c565(S, 208, 128, 78), c565(S, 190, 106, 60) },
-			{ c565(G, 62, 92, 54), c565(G, 78, 84, 62), c565(G, 54, 82, 52), c565(G, 96, 78, 88) },
+			{ c565(G, 62, 92, 54), c565(G, 78, 84, 62), c565(G, 54, 82, 52), c565(G, 92, 86, 66) },
 			{ c565(W, 236, 240, 246), c565(W, 222, 228, 238), c565(W, 240, 243, 248), c565(W, 228, 233, 242) },
 			{ c565(S, 204, 186, 140), c565(S, 190, 172, 128), c565(S, 210, 194, 150), c565(S, 196, 178, 134) },
 			{ c565(R, 110, 104, 98), c565(R, 96, 92, 88), c565(R, 120, 112, 104), c565(R, 88, 84, 82) },
@@ -152,10 +152,33 @@ const PlanetBody &planet_body() {
 	return g_body;
 }
 
+PlanetRecipe planet_recipe(int theme) {
+	PlanetRecipe r;
+	r.shape = r.look = std::clamp(theme, 0, THEME_COUNT - 1);
+	constexpr int MARKS[THEME_COUNT] = { MARK_NONE, MARK_MOUNTAIN, MARK_HOLLOW, MARK_HOLLOW, MARK_MOUNTAIN, MARK_CRATER, MARK_CRATER };
+	r.mark = MARKS[r.shape];
+	r.air = r.shape <= THEME_ASH ? r.shape : 0;
+	r.ore = r.shape == THEME_ASTEROID ? ORE_RICH : ORE_SOME;
+	r.sea = r.shape == THEME_GREEN;
+	return r;
+}
+
 void set_planet_body(int theme, double radius_m) {
+	set_planet_body(planet_recipe(theme), radius_m);
+}
+
+void set_planet_body(const PlanetRecipe &recipe, double radius_m) {
 	PlanetBody b;
-	b.theme = std::clamp(theme, 0, THEME_COUNT - 1);
-	b.radius_m = b.theme == THEME_HOME ? 2000.0 : std::clamp(radius_m, 30.0, 2000.0);
+	b.recipe = recipe;
+	b.theme = std::clamp(recipe.shape, 0, THEME_COUNT - 1);
+	if (b.theme != THEME_HOME) {
+		b.recipe.look = std::clamp(recipe.look, 1, THEME_COUNT - 1);
+		b.recipe.mark = std::clamp(recipe.mark, 0, MARK_COUNT - 1);
+		b.recipe.caves = std::clamp(recipe.caves, 0, CAVES_COUNT - 1);
+		b.recipe.air = std::clamp(recipe.air, 0, int(THEME_ASH));
+		b.recipe.ore = std::clamp(recipe.ore, 0, ORE_COUNT - 1);
+	}
+	b.radius_m = b.theme == THEME_HOME ? 2000.0 : std::clamp(radius_m, 3.0, 2000.0);
 	PLANET_RADIUS_M = b.radius_m;
 	PLANET_FACE_HALF = int32_t(std::lround(b.radius_m * 32768.0 / 2000.0));
 	PLANET_R0_M = b.radius_m - PLANET_SEA_Y * PLANET_VOXEL_M;
@@ -163,19 +186,20 @@ void set_planet_body(int theme, double radius_m) {
 	PLANET_FLOOR_Y = PLANET_SEA_Y - int32_t(std::min(300.0, 0.5 * b.radius_m) / PLANET_VOXEL_M);
 	if (b.theme != THEME_HOME) {
 		const double vox = b.radius_m / PLANET_VOXEL_M;
-		b.shift = std::clamp(int(std::lround(std::log2(2000.0 / b.radius_m))), 0, 5);
+		b.shift = std::clamp(int(std::lround(std::log2(2000.0 / b.radius_m))), 0, b.radius_m < 30.0 ? 9 : 5);
 		const int sh = b.shift;
 		const bool rock = b.theme == THEME_ASTEROID;
-		b.sea = b.theme == THEME_GREEN;
-		b.air = b.theme != THEME_MOON && !rock;
+		b.sea = b.recipe.sea;
+		b.air = b.recipe.air > 0;
 		if (rock) {
-			b.lump_log2 = int(std::floor(std::log2(vox)));
-			b.lump = int32_t(vox * 0.30);
+			b.lump_log2 = std::min(14, int(std::floor(std::log2(vox))));  // (the GPU's noise holds cells up to 2^16)
+			b.lump = int32_t(std::min(vox * 0.30, 1600.0));  // (with all the rest under PLANET_MAX_Y)
 		}
 		// A dry planet's ground is all over the sea's level, or there would be sea in its hollows.
-		b.flat = SEA_LEVEL + 100;
+		b.flat = SEA_LEVEL + (b.radius_m < 30.0 ? std::clamp(int32_t(vox / 5), 24, 100) : 100);
+		b.mark_floor = std::min(SEA_LEVEL + SEA_SEAL + 10, b.flat - 10);
 		b.base = b.sea ? SEA_LEVEL - (100 >> sh) : b.flat + (1700 >> sh) + b.lump * 7 / 10;
-		b.high = b.theme == THEME_GREEN ? SEA_LEVEL + (2300 >> sh) : b.base + (1500 >> sh) + b.lump / 2;
+		b.high = b.sea ? SEA_LEVEL + (2300 >> sh) : b.base + (1500 >> sh) + b.lump / 2;
 		// The cells are as wide as they are high on its ground, not on the sea's sphere under it.
 		PLANET_FACE_HALF = int32_t(std::lround((b.radius_m + std::max(0, b.base - SEA_LEVEL) * PLANET_VOXEL_M) * 32768.0 / 2000.0));
 		// The landmark is on the day side.
@@ -187,16 +211,25 @@ void set_planet_body(int theme, double radius_m) {
 		b.cave_depth = int32_t(std::min(1200.0, 0.35 * vox));
 		b.cave_fade = b.cave_depth - std::min(200, b.cave_depth / 4);
 		b.cavern_high = int32_t(std::min(480.0, b.radius_m * 2.2));
-		b.ore_share = rock ? 170 : 88;
+		constexpr uint32_t SHARE[ORE_COUNT] = { 30, 88, 170 };
+		b.ore_share = SHARE[b.recipe.ore];
+		if (b.recipe.caves == CAVES_NONE) {
+			b.cave_depth = 0;
+			b.cave_fade = -10000;
+		} else if (b.recipe.caves == CAVES_GALLERIES) {
+			b.cavern_high = 0;
+		} else if (b.recipe.caves == CAVES_VAST) {
+			b.cavern_from = 39000;
+		}
 	}
 	if (b.theme != THEME_HOME) {
 		// The air: thinner over a small planet, and as much denser, so that the sky has its colour.
-		constexpr double BETA[THEME_COUNT][3] = { {}, { 1.1, 2.6, 6.2 }, { 1.3, 2.9, 6.0 }, { 4.2, 3.2, 2.2 }, { 3.6, 2.5, 1.9 }, {}, {} };
+		constexpr double BETA[5][3] = { {}, { 1.1, 2.6, 6.2 }, { 1.3, 2.9, 6.0 }, { 4.2, 3.2, 2.2 }, { 3.6, 2.5, 1.9 } };
 		const double a = std::pow(b.radius_m / 2000.0, 0.6);
 		b.air_top = b.air ? 600.0 * a : 1.0;
 		b.air_high = b.air ? 140.0 * a : 1.0;
 		for (int k = 0; k < 3; ++k) {
-			b.air_beta[k] = BETA[b.theme][k] * 1e-4 / a;
+			b.air_beta[k] = BETA[b.recipe.air][k] * 1e-4 / a;
 		}
 	}
 	g_body = b;
@@ -264,21 +297,21 @@ int32_t theme_height(uint32_t seed, const int32_t p[3], int level) {
 	if (!b.sea && h < b.flat) {
 		h = b.flat - std::min(20, (b.flat - h) >> 5);
 	}
-	const int32_t u = mark_at(p);
+	const int32_t u = b.recipe.mark == MARK_NONE ? 576 : mark_at(p);
 	if (u < 576) {
 		const int32_t r = b.mark_r;
-		if (b.theme == THEME_GREEN || b.theme == THEME_ASH) {  // a mountain with a crater in its top
+		if (b.recipe.mark == MARK_MOUNTAIN) {  // a mountain with a crater in its top
 			h += int32_t(int64_t(r * 3 / 5) * (576 - u) * (576 - u) / (576 * 576));
 			if (u < 24) {
 				h -= (r / 3) * (24 - u) / 24;
 			}
-		} else if (b.theme == THEME_MOON || b.theme == THEME_ASTEROID) {  // a great crater, a peak in its middle
+		} else if (b.recipe.mark == MARK_CRATER) {  // a great crater, a peak in its middle
 			if (u < 256) {
 				h += -((r / 5) * (256 - u) >> 8) + ((r / 14) * u >> 8);
 				if (u < 16) {
 					h += (r / 8) * (16 - u) / 16;
 				}
-				h = std::max(h, SEA_LEVEL + SEA_SEAL + 10);
+				h = std::max(h, b.mark_floor);
 			} else {
 				h += (r / 14) * (576 - u) / 320;
 			}
@@ -296,14 +329,14 @@ uint32_t theme_top(uint32_t seed, const int32_t p[3], int32_t h, bool steep) {
 	const uint32_t shade = (body_noise3(seed, p, 5, 110) > 32768 ? 1u : 0u) | (body_noise3(seed, p, 5, 111) > 32768 ? 2u : 0u);
 	if (steep) {
 		row = ROW_CLIFF;
-		if (b.theme == THEME_GREEN) {  // the badlands are red all the way down
+		if (b.recipe.look == THEME_GREEN) {  // the badlands are red all the way down
 			int32_t wb, wc;
 			countries(seed, p, true, wb, wc);
 			row = wb > 128 ? ROW_B : ROW_CLIFF;
 		}
 	} else if (b.sea && h < SEA_LEVEL + SEA_BEACH) {
 		row = ROW_FLAT;
-	} else if (mark_at(p) < (b.theme == THEME_GREEN ? 60 : 256)) {
+	} else if (b.recipe.mark != MARK_NONE && mark_at(p) < (b.recipe.look == THEME_GREEN && b.recipe.mark == MARK_MOUNTAIN ? 60 : 256)) {
 		row = ROW_MARK;
 	} else if (!b.sea && h <= b.flat) {
 		row = ROW_FLAT;
@@ -314,15 +347,15 @@ uint32_t theme_top(uint32_t seed, const int32_t p[3], int32_t h, bool steep) {
 		countries(seed, p, true, wb, wc);
 		row = wb > 128 ? ROW_B : (wc > 128 ? ROW_C : ROW_A);
 	}
-	return COLOURS[b.theme].top[row][shade];
+	return COLOURS[b.recipe.look].top[row][shade];
 }
 
 uint32_t theme_under(uint32_t seed, const int32_t p[3]) {
-	return COLOURS[g_body.theme].under[body_noise3(seed, p, 4, 114) > 32768 ? 1 : 0];
+	return COLOURS[g_body.recipe.look].under[body_noise3(seed, p, 4, 114) > 32768 ? 1 : 0];
 }
 
 uint32_t theme_band(uint32_t i) {
-	return COLOURS[g_body.theme].bands[i];
+	return COLOURS[g_body.recipe.look].bands[i];
 }
 
 std::string planet_body_defines() {
@@ -350,6 +383,11 @@ std::string planet_body_defines() {
 	num("TG_CAVE_DEEP", b.cave_depth);
 	num("TG_CAVE_FADE", b.cave_fade);
 	num("TG_CAVERN_HIGH", b.cavern_high);
+	num("TG_CAVERN_FROM", b.cavern_from);
+	num("PL_REACH", int64_t(PLANET_T_MAX * PLANET_FACE_HALF) / 32 * 32);  // (whole cells of every ring)
+	num("TH_LOOK", b.recipe.look);
+	num("TH_MARK_KIND", b.recipe.mark);
+	num("TH_MARK_FLOOR", b.mark_floor);
 	num("TG_THEME", b.theme);
 	num("TH_SHIFT", b.shift);
 	num("TH_BASE", b.base);
@@ -368,7 +406,7 @@ std::string planet_body_defines() {
 		}
 		out += ")\n";
 	};
-	const Colours &c = COLOURS[b.theme];
+	const Colours &c = COLOURS[b.recipe.look];
 	list("TH_TOP", &c.top[0][0], ROW_COUNT * 4);
 	list("TH_UNDER", c.under, 2);
 	list("TH_BANDS", c.bands, 6);
@@ -377,8 +415,8 @@ std::string planet_body_defines() {
 	std::snprintf(line, sizeof(line), "#define ATM_BETA_V vec3(%.8f, %.8f, %.8f)\n", b.air_beta[0], b.air_beta[1], b.air_beta[2]);
 	out += line;
 	const double a = std::pow(b.radius_m / 2000.0, 0.6);
-	const int32_t cone = b.theme == THEME_GREEN || b.theme == THEME_ASH ? b.mark_r * 3 / 5 : 0;
-	const double hills = (b.base - SEA_LEVEL + (2600 >> b.shift) + cone) * PLANET_VOXEL_M + 15.0;
+	const int32_t cone = b.recipe.mark == MARK_MOUNTAIN ? b.mark_r * 3 / 5 : 0;
+	const double hills = (b.base - SEA_LEVEL + (2600 >> b.shift) + b.lump + cone) * PLANET_VOXEL_M + 15.0;
 	const double low = std::max(290.0 * a, hills);
 	real("CLOUD_LOW", low);
 	real("CLOUD_HIGH", low + 140.0 * a);

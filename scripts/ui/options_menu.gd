@@ -83,6 +83,7 @@ func _ready() -> void:
 	tabs.add_child(_keys_page())
 	if scene.has_method(&"travel"):
 		tabs.add_child(_planets_page())
+		tabs.add_child(_maker_page())
 
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
@@ -232,7 +233,7 @@ func _planets_page() -> Control:
 			var b := Button.new()
 			b.name = "Go_%s_%d" % [kind.id, r]
 			b.text = PlanetBodies.size_name(r, k)
-			b.disabled = k == PlanetBodies.theme and is_equal_approx(r, PlanetBodies.radius)
+			b.disabled = PlanetBodies.recipe.is_empty() and k == PlanetBodies.theme and is_equal_approx(r, PlanetBodies.radius)
 			b.pressed.connect(func() -> void:
 				if scene.travel(k, r):
 					b.text = "On the way...")
@@ -247,8 +248,91 @@ func _planets_page() -> Control:
 	return scroll
 
 
+## A planet of one's own: a choice for each of its parts, in any mix (PlanetBodies.PARTS). The same choices and number make the same
+## planet again; each has its own save.
+func _maker_page() -> Control:
+	var scroll := ScrollContainer.new()
+	scroll.name = "Make a planet"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 8)
+	scroll.add_child(list)
+	var head := Label.new()
+	head.text = "Mix any ground, colours, caves and air. The same choices and number always make the same planet."
+	head.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+	list.add_child(head)
+	var picks := {}
+	var row := func(text: String, ctl: Control) -> void:
+		var h := HBoxContainer.new()
+		var l := Label.new()
+		l.text = text
+		l.custom_minimum_size.x = 110
+		ctl.custom_minimum_size.x = 260
+		h.add_child(l)
+		h.add_child(ctl)
+		list.add_child(h)
+	var size_pick := OptionButton.new()
+	size_pick.name = "Make_size"
+	for r: int in PlanetBodies.MADE_SIZES:
+		size_pick.add_item(PlanetBodies.size_name(r))
+	row.call("Size", size_pick)
+	for p: Dictionary in PlanetBodies.PARTS:
+		var o := OptionButton.new()
+		o.name = "Make_%s" % p.id
+		for t: String in p.options:
+			o.add_item(t)
+		picks[p.id] = o
+		row.call(p.name, o)
+	var number := SpinBox.new()
+	number.name = "Make_seed"
+	number.min_value = 1
+	number.max_value = 999999
+	row.call("Number", number)
+	var show_recipe := func(own: Dictionary, r: float) -> void:
+		for p: Dictionary in PlanetBodies.PARTS:
+			picks[p.id].selected = int(own[p.id]) - int(p.from)
+		number.value = own.seed
+		size_pick.selected = maxi(0, PlanetBodies.MADE_SIZES.find(int(r)))
+	show_recipe.call(PlanetBodies.recipe if PlanetBodies.recipe else PlanetBodies.any_recipe(), PlanetBodies.radius if PlanetBodies.recipe else 400.0)
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 8)
+	var dice := Button.new()
+	dice.name = "Make_any"
+	dice.text = "Surprise me"
+	dice.pressed.connect(func() -> void: show_recipe.call(PlanetBodies.any_recipe(), PlanetBodies.MADE_SIZES[size_pick.selected]))
+	buttons.add_child(dice)
+	var go := Button.new()
+	go.name = "Make_go"
+	go.text = "Make it and go there"
+	go.pressed.connect(func() -> void:
+		var own := {"seed": int(number.value)}
+		for p: Dictionary in PlanetBodies.PARTS:
+			own[p.id] = picks[p.id].selected + int(p.from)
+		if scene.travel(0, PlanetBodies.MADE_SIZES[size_pick.selected], PlanetBodies.whole(own)):
+			go.text = "On the way...")
+	buttons.add_child(go)
+	list.add_child(buttons)
+	if not PlanetBodies.made.is_empty():
+		var before := Label.new()
+		before.text = "Made before"
+		before.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+		list.add_child(before)
+		var flow := HFlowContainer.new()
+		for m: Array in PlanetBodies.made:
+			var b := Button.new()
+			b.text = "%s, %s" % [PlanetBodies.name_of(m[0]), PlanetBodies.size_name(m[1], m[0].shape)]
+			b.disabled = m[0] == PlanetBodies.recipe and is_equal_approx(m[1], PlanetBodies.radius)
+			b.pressed.connect(func() -> void:
+				if scene.travel(0, m[1], m[0]):
+					b.text = "On the way...")
+			flow.add_child(b)
+		list.add_child(flow)
+	return scroll
+
+
 func open_planets() -> void:
-	_tabs.current_tab = _tabs.get_tab_count() - 1
+	_tabs.current_tab = _tabs.get_node("Planets").get_index()
 	open()
 
 

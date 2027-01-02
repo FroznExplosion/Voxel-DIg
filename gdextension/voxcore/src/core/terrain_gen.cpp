@@ -143,7 +143,7 @@ constexpr int CAVE_TRIES = 10;             // storeys looked at under a column's
 constexpr int CAVE_STEP_LOG2 = 2;
 constexpr int32_t GALLERY_WIDTH = 3000;    // |noise - 32768| under this: about 5 m to each side
 constexpr int32_t GALLERY_HIGH = 112;      // 5.6 m
-constexpr int32_t CAVERN_FROM = 45500, CAVERN_FULL = 11000;
+constexpr int32_t CAVERN_FULL = 11000;  // (from: PlanetBody::cavern_from)
 
 enum CaveNoise { CN_GATE, CN_LINE, CN_LINE2, CN_CAVERN, CN_CAVERN2, CN_FLOOR, CN_FLOOR2, CN_ROUGH, CN_SPIKE, CN_ROOF, CN_COUNT };
 constexpr int CAVE_NOISE_LOG2[CN_COUNT] = { 12, 10, 8, 11, 9, 10, 8, 7, 6, 8 };
@@ -179,7 +179,7 @@ inline int32_t cave_opening(int level, int32_t gate, int32_t line, int32_t line2
 	}
 	const int32_t off = std::abs((5 * line + line2) / 6 - 32768);
 	const int32_t g = wide > 0 ? std::clamp((wide - off) * 256 / wide, -256, 256) : -256;
-	const int32_t c = std::clamp(((5 * cavern + cavern2) / 6 - CAVERN_FROM) * 256 / CAVERN_FULL, -256, 256);
+	const int32_t c = std::clamp(((5 * cavern + cavern2) / 6 - planet_body().cavern_from) * 256 / CAVERN_FULL, -256, 256);
 	const int32_t og = (GALLERY_HIGH * cave_oval(g)) >> 8;
 	big = (planet_body().cavern_high * cave_oval(c)) >> 8;
 	const int32_t open = og > 0 && big > 0 ? og + big : std::max(og, big);
