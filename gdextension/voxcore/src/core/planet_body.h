@@ -25,8 +25,26 @@ enum PlanetTheme : int {
 // The rows of the ground's colours: the three kinds of country, high ground, flats (or the beach), the landmark, steep rock.
 enum ThemeRow { ROW_A, ROW_B, ROW_C, ROW_HIGH, ROW_FLAT, ROW_MARK, ROW_CLIFF, ROW_COUNT };
 
+// A great landmark, one a planet; caves; air (the numbers of the kinds whose air it is: THEME_GREEN to THEME_ASH).
+enum PlanetMark : int { MARK_NONE, MARK_MOUNTAIN, MARK_CRATER, MARK_HOLLOW, MARK_COUNT };
+enum PlanetCaves : int { CAVES_NONE, CAVES_GALLERIES, CAVES_ALL, CAVES_VAST, CAVES_COUNT };
+enum PlanetOre : int { ORE_POOR, ORE_SOME, ORE_RICH, ORE_COUNT };
+
+// What a planet is made of, every part by itself (the generator: PlanetBodies.recipe). `shape`: a PlanetTheme, whose ground;
+// `look`: whose colours and materials.
+struct PlanetRecipe {
+	int shape = THEME_HOME, look = THEME_HOME;
+	int mark = MARK_NONE, caves = CAVES_ALL, air = 0, ore = ORE_SOME;  // air 0: none
+	bool sea = false;
+};
+// The recipe each of the kinds is.
+PlanetRecipe planet_recipe(int theme);
+
 struct PlanetBody {
-	int theme = THEME_HOME;
+	int theme = THEME_HOME;  // the ground's shape
+	PlanetRecipe recipe;
+	int32_t mark_floor = 0;  // a great crater goes no deeper
+	int32_t cavern_from = 45500;  // (terrain_gen.cpp CAVERN_FROM)
 	double radius_m = 2000.0;
 	int shift = 0;             // hills are 2^shift times smaller, and lower, than the 2 km planet's
 	int32_t base = 0;          // the ground's height where every noise is at its middle
@@ -45,6 +63,7 @@ struct PlanetBody {
 const PlanetBody &planet_body();
 // Before any planet, rings or renderer of it is made. theme 0 and 2000 m: the planet of before.
 void set_planet_body(int theme, double radius_m);
+void set_planet_body(const PlanetRecipe &recipe, double radius_m);
 // As text for the shaders ("" for the planet of before).
 std::string planet_body_defines();
 

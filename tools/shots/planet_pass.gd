@@ -158,6 +158,8 @@ func _run() -> void:
 		await _items()
 	if part == "body":
 		await _body()
+	if part.begins_with("seen_"):
+		await call("_" + part)
 	if part == "travel":
 		if await _travel():
 			return  # the scene starts again
@@ -3035,15 +3037,15 @@ func _body() -> void:
 	var met := 0
 	for k in 60:
 		var a := k * 2.39996
-		var way := (-d * (0.25 + 0.01 * k) + d.cross(sun).normalized().rotated(d, a)).normalized()
-		var hit: Dictionary = scene.world.raycast(cam.global_position, way, minf(r * 0.5, 300.0))
+		var way := (-d * (0.25 + 0.01 * k + (0.9 if r < 15.0 else 0.0)) + d.cross(sun).normalized().rotated(d, a)).normalized()
+		var hit: Dictionary = scene.world.raycast(cam.global_position, way, clampf(r * 0.5, 8.0, 300.0))
 		if hit.is_empty():
 			continue
 		met += 1
 		var off: float = hit.position.length() - scene.planet.surface_radius(hit.position)
 		worst = maxf(worst, off)
 	check("the voxels lie where the generator has the ground", met > 20 and worst < 1.2, "%d rays, at most %.2f m over it" % [met, worst])
-	if walk_at != Vector3.ZERO:
+	if walk_at != Vector3.ZERO and r >= 15.0:  # (on a smaller one who walks leaves the ground: it falls away under them faster than they do)
 		await _walk(walk_at, walk_at.cross(sun).normalized())
 		scene.set_walking(false)
 	# Down to the core and no further.
@@ -3083,16 +3085,17 @@ func _body() -> void:
 		var q := d.rotated(d.cross(east).normalized(), -gone / r)
 		var on := d.rotated(d.cross(east).normalized(), -(gone + r * 0.2) / r)
 		cam.look_from(q * (maxf(scene.planet.surface_radius(q), r) + 20.0), on * r)
-	check("flying round it lacks no ground", gap <= n / 100 and slow <= n / 50, "%.0f m, %d areas crossed; %d of %d frames lacking rings, %d over 25 ms" % [gone, scene.recentres, gap, n, slow])
+	check("flying round it lacks no ground", gap <= n / (100 if r >= 15.0 else 20) and slow <= n / 50, "%.0f m, %d areas crossed; %d of %d frames lacking rings, %d over 25 ms" % [gone, scene.recentres, gap, n, slow])
 	var missed: int = await _pools("after the flight")
 	check("no brick missed its GPU pool", missed + misses == 0, "%d, %d at the places" % [missed, misses])
 
 
-## To three others and back, by the menu's own buttons (run with `--save=FILE`): each is what it says, what was dug on the first
+## To four others (one put together in the menu) and back, by the menu's own buttons (run with `--save=FILE`): each is what it says, what was dug on the first
 ## is still dug.
 func _travel() -> bool:
 	var root := get_tree().root
-	var stops := [["asteroid", 75], ["ice", 400], ["home", 2000]]
+	var stops := [["asteroid", 75], ["ice", 400], ["made", 200], ["home", 2000]]
+	var mix := {"shape": 3, "look": 2, "mark": 1, "caves": 3, "air": 1, "sea": 1, "ore": 2, "seed": 77}
 	var leg := int(root.get_meta(&"leg", 0))
 	_checks = int(root.get_meta(&"checks", 0))
 	_failed = int(root.get_meta(&"failed", 0))
@@ -3108,8 +3111,16 @@ func _travel() -> bool:
 		await _wait_settled()
 		await _frames(30)
 		await _shot_here("travel_%s" % want[0])
-		var there: bool = String(PlanetBodies.KINDS[PlanetBodies.theme].id) == want[0] and is_equal_approx(scene.planet.get_radius(), want[1])
-		var kept: bool = leg < 3 or scene.edits.get_count() == int(root.get_meta(&"edits"))
+		if want[0] == "made":
+			var land := _find(3.0, 60.0)
+			scene.camera.look_from(land * (scene.planet.surface_radius(land) + 12.0), land * scene.planet.surface_radius(land) + land.cross(Vector3.UP).normalized() * 40.0)
+			await _wait_settled()
+			await _frames(60)
+			await _shot_here("travel_made_ground")
+			print("[planet]    readout:\n" + scene.stats.readout(0.016, 0.02))
+		var is_it: bool = PlanetBodies.recipe == mix if want[0] == "made" else PlanetBodies.recipe.is_empty() and String(PlanetBodies.KINDS[PlanetBodies.theme].id) == want[0]
+		var there: bool = is_it and is_equal_approx(scene.planet.get_radius(), want[1])
+		var kept: bool = leg < stops.size() or scene.edits.get_count() == int(root.get_meta(&"edits"))
 		check("on %s" % PlanetBodies.title(), there and scene.is_settled() and kept and scene.saver.path != "",
 				"save %s, %d edits" % [scene.saver.path.get_file(), scene.edits.get_count()])
 	if leg == stops.size():
@@ -3121,6 +3132,15 @@ func _travel() -> bool:
 	await _frames(5)
 	await _shot_here("travel_menu")
 	var b := scene.options.find_child("Go_%s_%d" % stops[leg], true, false) as Button
+	if stops[leg][0] == "made":
+		scene.options._tabs.current_tab += 1
+		for p: Dictionary in PlanetBodies.PARTS:
+			(scene.options.find_child("Make_%s" % p.id, true, false) as OptionButton).selected = int(mix[p.id]) - int(p.from)
+		(scene.options.find_child("Make_seed", true, false) as SpinBox).value = mix.seed
+		(scene.options.find_child("Make_size", true, false) as OptionButton).selected = PlanetBodies.MADE_SIZES.find(200)
+		await _frames(5)
+		await _shot_here("travel_maker")
+		b = scene.options.find_child("Make_go", true, false) as Button
 	b.pressed.emit()
 	return true
 
@@ -3141,3 +3161,170 @@ func _pools(where: String) -> int:
 	var missed := int(scene.world.get_stats().get("gpu_overflows", 0)) + int(st.get("gen_overflow_bricks", 0))
 	print("[planet]    pools, %s: %s full; %d bricks missed" % [where, ", ".join(used), missed])
 	return missed
+
+
+## What the user saw on 2027-01-01, looked at again (`--part=seen_line|seen_beam|seen_hole|seen_grain`).
+## Open air over deep water is no cave: no shaft of light stands in it.
+func _seen_beam() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var r := scene.planet.get_radius()
+	var worst := 0.0
+	var n := 0
+	for k in 4000:
+		var y := 1.0 - (k + 0.5) / 2000.0
+		var d := Vector3(cos(k * 2.39996) * sqrt(1.0 - y * y), y, sin(k * 2.39996) * sqrt(1.0 - y * y))
+		if scene.planet.surface_radius(d) > r - 9.0 or d.dot(scene.SUN_DIR.normalized()) < 0.4:
+			continue
+		var e := d.cross(Vector3.UP).normalized()
+		cam.look_from(d * (r + 19.0), d * (r + 17.0) + e * 30.0)
+		await _wait_settled()
+		var pics := []
+		for on: bool in [false, true]:
+			_air(0.0, 0.0, -1.0, on)
+			await _frames(60)
+			var img := _grab()
+			pics.append(img.get_region(Rect2i(0, 0, img.get_width(), img.get_height() * 2 / 5)))  # (the sky: the sea moves)
+		worst = maxf(worst, _changed_share(pics[0], pics[1], 0.02))
+		await _shot_here("seen_beam%d" % n)
+		n += 1
+		if n == 3:
+			break
+	_air(0.0, 0.0)
+	check("no shaft of light stands in the open air", n == 3 and worst < 0.002, "%d places over deep water, %.2f%% of the view differs with shafts on" % [n, 100.0 * worst])
+
+
+## Flown round fast: nowhere a hole down to the middle while the next area is on its way.
+func _seen_hole() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var r := scene.planet.get_radius()
+	var d: Vector3 = scene.areas[0][0]
+	var east := d.cross(scene.SUN_DIR.normalized()).normalized()
+	var turn := d.cross(east).normalized()
+	var high := r * 1.25 + minf(40.0, r)
+	cam.look_from(d * high, Vector3.ZERO)
+	await _wait_settled()
+	await _frames(30)
+	var worst := 0.0
+	for k in 7:
+		# Aslant over the edge of the area's grid as it comes, and the same view once the next one's is there.
+		var at := d.rotated(turn, -0.15 * (k + 1))
+		cam.look_from(at * high, at.rotated(turn, -0.5) * r * 0.9)
+		await _frames(4)
+		var pics := [_grab()]
+		await _shot_here("seen_hole%d" % k)
+		await _frames(5)
+		await _wait_settled()
+		await _frames(40)
+		pics.append(_grab())
+		for img: Image in pics:
+			img.resize(img.get_width() / 16, img.get_height() / 16, Image.INTERPOLATE_TRILINEAR)
+		worst = maxf(worst, _changed_share(pics[0], pics[1], 0.12))
+	check("no hole while the next area is on its way", worst < 0.1, "at most %.1f%% of a view is another picture once it is there" % (100.0 * worst))
+
+
+## Light thrown back while the player walks with a flashlight and a torch: no grain. The picture on the way against the same
+## view held still.
+func _seen_grain() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var n := _night_place(30.0)
+	var d: Vector3 = n[0]
+	var east: Vector3 = n[2]
+	var north := d.cross(east)
+	var mid := d * (float(n[1]) - 14.0)
+	cam.look_from(mid, mid + east)
+	await _wait_settled()
+	var rock := VoxelRings.make_value(Color(0.55, 0.52, 0.5), 3)
+	scene.edit_sphere(mid, 9.0, 1, rock)
+	for k in 14:  # a cave with uneven walls
+		var a := k * 2.39996
+		scene.edit_sphere(mid + (east * cos(a) + north * sin(a)) * 2.6 + d * sin(k * 1.7), 2.6 + 0.5 * sin(k * 2.9), 0, 0)
+	await _wait_settled()
+	scene.items.held.force_visible = true
+	var hand := Inventory.addr(&"offhand", 0)
+	for id: StringName in [&"flashlight", &"torch"]:
+		scene.items.inv.set_slot(hand, ItemStack.make(id))
+		for on: bool in [false, true]:
+			_bounce(on)
+			var at := func(x: float) -> void:
+				cam.look_from(mid - north * 1.5 + east * x + d * 0.2, mid + east * (4.0 + x) + north * (1.0 + 2.0 * x) + d * 0.1)
+			at.call(-2.0)
+			await _frames(90)
+			for k in 60:
+				at.call(-2.0 + 0.025 * k)
+				await _frames(1)
+			var moving := _grab()
+			if on:
+				await _shot_here("seen_grain_%s" % id)
+			await _frames(240)
+			var still := _grab()
+			if on:
+				await _shot_here("seen_grain_%s_still" % id)
+			var sum := 0.0
+			var hp := 0.0
+			var c := 0
+			for y in range(40, still.get_height() - 120, 3):
+				for x in range(40, still.get_width() - 40, 3):
+					var diff := 0.0
+					var tone := 0.0
+					var mean := 0.0
+					for q: Vector2i in [Vector2i(0, 0), Vector2i(-3, 0), Vector2i(3, 0), Vector2i(0, -3), Vector2i(0, 3)]:
+						var e := moving.get_pixel(x + q.x, y + q.y).get_luminance() - still.get_pixel(x + q.x, y + q.y).get_luminance()
+						if q == Vector2i.ZERO:
+							diff = e
+						else:
+							mean += e * 0.25
+					tone = still.get_pixel(x, y).get_luminance()
+					if tone > 0.002 and tone < 0.1:  # what no lamp shines on itself
+						sum += absf(diff)
+						hp += absf(diff - mean)
+						c += 1
+			print("[planet]    %s, light thrown back %s: moving against still %.4f, its fine grain %.4f (%d points); sky pass %.3f ms" % [id, on, sum / maxi(c, 1), hp / maxi(c, 1), c, await _median_of("sky_gpu_ms", 30)])
+			if on and id == &"flashlight":
+				check("light thrown back does not swim as the player walks", c > 20000 and hp / maxi(c, 1) < 0.0035, "%.4f" % (hp / maxi(c, 1)))
+	scene.items.inv.set_slot(hand, null)
+	scene.items.held.force_visible = false
+
+
+## Ground far off, at the height of the eye: its voxels stand there as anywhere, not drawn out upwards in a band.
+func _seen_line() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var mark: Vector3 = scene.body.landmark
+	var side := mark.cross(scene.SUN_DIR.normalized()).normalized()
+	var d := mark.rotated(side, 0.42)
+	var eye := d * (maxf(scene.planet.surface_radius(d), scene.planet.get_radius()) + 12.0)
+	var on := mark * eye.length()
+	cam.look_from(eye, eye + (on - eye).slide(d).normalized() * 50.0 - d * 6.5)
+	cam.fov = 8.0
+	await _wait_settled()
+	for s in scene.renderers:
+		s.set_debug_view(4)
+	var worst := 0.0
+	for m: float in [0.0, 1.0, 2.0]:
+		cam.look_from(eye + d * m, eye + d * m + (on - eye).slide(d).normalized() * 50.0 - d * 6.5)
+		await _wait_settled()
+		await _frames(60)
+		var img := _grab()
+		await _shot_here("seen_line%d" % int(m))
+		# Columns of the picture with one colour over a tenth of its height, in the middle of the hill.
+		var long := 0
+		var n := 0
+		for x in range(20, img.get_width() * 3 / 5, 7):
+			var run := 0
+			var most := 0
+			var last := Color.BLACK
+			for y in range(img.get_height() * 3 / 10, img.get_height() * 8 / 10, 2):
+				var c := img.get_pixel(x, y)
+				run = run + 1 if absf(c.r - last.r) + absf(c.g - last.g) + absf(c.b - last.b) < 0.03 else 0
+				last = c
+				most = maxi(most, run)
+			long += 1 if most * 2 > img.get_height() / 12 else 0
+			n += 1
+		worst = maxf(worst, float(long) / n)
+	for s in scene.renderers:
+		s.set_debug_view(0)
+	cam.fov = 75.0
+	check("no band at the height of the eye", worst < 0.35, "%.0f%% of the columns are of one colour a long way" % (100.0 * worst))

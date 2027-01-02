@@ -168,6 +168,7 @@ uint tg_value_for(uint seed, int level, int x, int z, int y_lo, int h, int slope
 #define TG_CAVE_DEEP 1200
 #define TG_CAVE_FADE 1000
 #define TG_CAVERN_HIGH 480
+#define TG_CAVERN_FROM 45500
 #endif
 #define TG_CAVE_OPEN_MIN 12
 #define TG_CAVE_UNDER 560
@@ -268,7 +269,7 @@ int tg_cave_opening(uint seed, int level, ivec3 p, int storey, int h, out int bi
 	}
 	const int off = abs((5 * n[1] + n[2]) / 6 - 32768);
 	const int g = wide > 0 ? clamp((wide - off) * 256 / wide, -256, 256) : -256;
-	const int c = clamp(((5 * n[3] + n[4]) / 6 - 45500) * 256 / 11000, -256, 256);
+	const int c = clamp(((5 * n[3] + n[4]) / 6 - TG_CAVERN_FROM) * 256 / 11000, -256, 256);
 	const int og = (112 * tg_cave_oval(g)) >> 8;
 	big = (TG_CAVERN_HIGH * tg_cave_oval(c)) >> 8;
 	const int open = og > 0 && big > 0 ? og + big : max(og, big);

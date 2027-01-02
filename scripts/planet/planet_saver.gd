@@ -48,8 +48,8 @@ func choose_path() -> void:
 		elif a.begins_with("--save="):
 			own = a.trim_prefix("--save=")
 	if own != "" and PlanetBodies.theme != PlanetBodies.HOME:  # a run's own file: one a planet
-		own = own.get_basename() + "_%s_%d." % [PlanetBodies.KINDS[PlanetBodies.theme].id, int(PlanetBodies.radius)] + own.get_extension()
-	path = own if own != "" else ("user://%s.save" % PlanetBodies.save_name(PlanetScene.SEED) if on else "")
+		own = own.get_basename() + "_%s." % PlanetBodies.code() + own.get_extension()
+	path = own if own != "" else ("user://%s.save" % PlanetBodies.save_name() if on else "")
 	if path == "":
 		print("[planet] this run is not saved (a test, or flags without --save)")
 
@@ -60,7 +60,7 @@ func read() -> void:
 	if path == "":
 		return
 	var s := VoxelPlanetSave.new()
-	match s.read(path, PlanetScene.SEED):
+	match s.read(path, PlanetBodies.seed_):
 		VoxelPlanetSave.LOADED:
 			loaded = s
 			var v: Variant = bytes_to_var(s.get_state())
@@ -183,7 +183,7 @@ func frame() -> void:
 
 func _capture() -> bool:
 	_save = VoxelPlanetSave.new()
-	return _save.capture(PlanetScene.SEED, scene.edits, scene.water, scene.physics, _state())
+	return _save.capture(PlanetBodies.seed_, scene.edits, scene.water, scene.physics, _state())
 
 
 func _write() -> void:

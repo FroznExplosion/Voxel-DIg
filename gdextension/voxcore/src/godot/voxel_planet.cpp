@@ -16,6 +16,7 @@ using namespace godot;
 
 void VoxelPlanet::_bind_methods() {
 	ClassDB::bind_static_method("VoxelPlanet", D_METHOD("set_body", "theme", "radius"), &VoxelPlanet::set_body);
+	ClassDB::bind_static_method("VoxelPlanet", D_METHOD("set_recipe", "recipe", "radius"), &VoxelPlanet::set_recipe);
 	ClassDB::bind_static_method("VoxelPlanet", D_METHOD("get_body"), &VoxelPlanet::get_body);
 	ClassDB::bind_method(D_METHOD("create", "seed", "map_size"), &VoxelPlanet::create);
 	ClassDB::bind_method(D_METHOD("get_seed"), &VoxelPlanet::get_seed);
@@ -42,6 +43,17 @@ void VoxelPlanet::_bind_methods() {
 
 void VoxelPlanet::set_body(int theme, double radius) {
 	vox::set_planet_body(theme, radius);
+}
+
+void VoxelPlanet::set_recipe(const Dictionary &recipe, double radius) {
+	vox::PlanetRecipe r = vox::planet_recipe(int(recipe.get("shape", 1)));
+	r.look = int(recipe.get("look", r.look));
+	r.mark = int(recipe.get("mark", r.mark));
+	r.caves = int(recipe.get("caves", r.caves));
+	r.air = int(recipe.get("air", r.air));
+	r.ore = int(recipe.get("ore", r.ore));
+	r.sea = bool(recipe.get("sea", r.sea));
+	vox::set_planet_body(r, radius);
 }
 
 Dictionary VoxelPlanet::get_body() {

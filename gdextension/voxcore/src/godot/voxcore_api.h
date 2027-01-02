@@ -18,6 +18,9 @@ public:
 	// Handoff-Phase0.md 4.2 / jolt_probe: drop a box onto a static box in our own Jolt world.
 	static Dictionary jolt_smoke_test(int steps, float drop_height);
 	static String version();
+	// Bytes: this program's memory, the computer's (used, all), the graphics card's for it and all there is for it to take;
+	// the share of the processor it took since the last call. For the readout (StatsCorner); under 0.1 ms.
+	static Dictionary memory(const String &adapter);
 	// Phase 1 terrain generator (core/terrain_gen.h), for gen_probe.
 	static int gen_height(int seed, int x, int z, int level, const Quaternion &planet_chart = Quaternion(0, 0, 0, 0));
 	static Quaternion planet_face_chart(int face);
