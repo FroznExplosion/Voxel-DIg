@@ -1,0 +1,125 @@
+// The sun and the other planets, moons and rocks as they are seen from afar (Docs/Space.md): balls with the hills and colours their
+// own generators give (VoxelPlanet.bake_ball), as cube maps. Shared by the sky (planet_sky.gdshader) and by the pass for clouds and
+// glass, which draws the same sky behind them (voxel_air.glsl): written so that both languages take it. Places are metres from the
+// middle of the planet the player is at, along its own axes.
+// The includer has (Space.frame): vec4 space_at[] (middle, radius), space_turn[] (a quaternion: from here to its own axes),
+// space_air[] (its air's colour, how much of it), space_more[] (the highest ground over the radius, its layer, the air's height over
+// the radius, -), space_sun (the sun's middle, radius; 0: none of this), space_misc (how many, the sun's light here, a pixel's
+// angle, the radius of the planet here), space_stars (a quaternion: from here to where the stars are); samplerCubeArray space_colour, space_shape.
+#define SPACE_MOST 16
+
+vec3 space_rotate(vec4 q, vec3 v) {
+	return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+
+// How much of the sun a ball leaves to be seen: `off` how far its middle is off the line to the sun, `sun_r` how wide the sun is there.
+float space_past(float off, float r, float sun_r) {
+	return max(smoothstep(r - sun_r, r + sun_r, off), 1.0 - min((r * r) / (sun_r * sun_r), 1.0));
+}
+
+// The same at the point p of ball `me`, past all the others and the planet here (Space.sun_seen: the same on the CPU).
+float space_sun_seen(vec3 p, int me) {
+	vec3 s = space_sun.xyz - p;
+	float far = length(s);
+	s /= far;
+	float wide = space_sun.w / far;
+	float seen = 1.0;
+	int n = int(space_misc.x);
+	for (int i = -1; i < n; i++) {
+		if (i == me) {
+			continue;
+		}
+		vec4 b = i < 0 ? vec4(0.0, 0.0, 0.0, space_misc.w) : space_at[i];
+		vec3 to = b.xyz - p;
+		float along = dot(to, s);
+		if (along <= 0.0 || along >= far) {
+			continue;
+		}
+		float off = length(to - s * along);
+		if (off < b.w + along * wide) {
+			seen *= space_past(off, b.w, along * wide);
+		}
+	}
+	return seen;
+}
+
+// What of them the ray o + t d meets: their light, and how much of what is behind shows (1: all of it). `met`: metres to it; 0: none.
+vec4 space_look(vec3 o, vec3 d, vec3 sunlight, out float met) {
+	met = 0.0;
+	vec3 light = vec3(0.0);
+	float through = 1.0;
+	float nearest = 1e30;
+	vec3 halo = vec3(0.0);
+	int n = int(space_misc.x);
+	for (int i = 0; i < n; i++) {
+		vec3 to = space_at[i].xyz - o;
+		float r = space_at[i].w;
+		float mid = dot(to, d);
+		vec3 perp = to - d * mid;  // (not from the squares of the distances: at 50 km those lose the planet)
+		float d2 = dot(perp, perp);
+		float top = r * space_more[i].x;
+		float air = space_air[i].w;
+		float reach = top + r * space_more[i].z * 5.0 * air;
+		if (mid < -reach || d2 > reach * reach) {
+			continue;
+		}
+		float hit = -1.0;
+		if (d2 < top * top) {
+			float half_way = sqrt(top * top - d2);
+			float t = max(mid - half_way, 0.0);
+			float lod = max(log2(max(space_misc.z * t, 1e-6) * 160.0 / r), 0.0);  // (256 texels to a quarter turn)
+			for (int k = 0; k < 48 && t < mid + half_way; k++) {
+				vec3 p = d * (t - mid) - perp;
+				float l = length(p);
+				float high = l - r * (textureLod(space_shape, vec4(space_rotate(space_turn[i], p / l), space_more[i].y), lod).a + 0.7);
+				if (high < 0.0015 * r) {
+					hit = t;
+					break;
+				}
+				t += max(high * 0.6, 0.002 * r);
+			}
+			if (hit >= 0.0 && hit < nearest) {
+				vec3 p = d * (hit - mid) - perp;
+				vec3 up = normalize(p);
+				vec3 own = space_rotate(space_turn[i], up);
+				vec3 albedo = pow(textureLod(space_colour, vec4(own, space_more[i].y), lod).rgb, vec3(2.2));
+				vec4 back = vec4(-space_turn[i].xyz, space_turn[i].w);
+				vec3 normal = normalize(space_rotate(back, textureLod(space_shape, vec4(own, space_more[i].y), lod).rgb * 2.0 - 1.0));
+				vec3 at = space_at[i].xyz + p;
+				vec3 s = normalize(space_sun.xyz - at);
+				float day = smoothstep(-0.08, 0.06, dot(up, s));
+				float seen = day > 0.0 ? space_sun_seen(at, i) : 0.0;
+				vec3 c = albedo * sunlight * (air > 0.0 ? 1.0 : 1.5) *  // (as PlanetScene.set_sun)
+						 (max(dot(normal, s), 0.0) * seen * day + 0.10 * air * day * seen + 0.004);
+				// Its air before its ground: more of it towards the edge.
+				float haze = air * (0.22 + 0.70 * pow(1.0 - max(-dot(d, up), 0.0), 3.0));
+				c = mix(c, space_air[i].rgb * sunlight * (0.5 * day * seen), haze);
+				nearest = hit;
+				met = hit;
+				light = c;
+				through = 0.0;
+			}
+		}
+		if (hit < 0.0 && air > 0.0 && mid > 0.0) {
+			// The air round its edge.
+			float over = max(sqrt(d2) - r, 0.0) / (r * space_more[i].z);
+			vec3 at = space_at[i].xyz - perp;
+			vec3 s = normalize(space_sun.xyz - at);
+			float day = smoothstep(-0.7, 0.35, dot(normalize(-perp), s));
+			halo += space_air[i].rgb * sunlight * (0.75 * air * day * exp(-over * 1.1));
+		}
+	}
+	return vec4(light + halo * through, through);
+}
+
+// The sun's disc and its glare; `covered`: 0 where a ball is before it.
+vec3 space_sunlight(vec3 o, vec3 d, vec3 colour, float covered) {
+	vec3 to = space_sun.xyz - o;
+	float mid = dot(to, d);
+	float off = length(to - d * mid);
+	float soft = max(mid * space_misc.z * 0.7, 1.0);
+	float disc = mid > 0.0 ? 1.0 - smoothstep(space_sun.w - soft, space_sun.w + soft, off) : 0.0;
+	float edge = clamp(off / space_sun.w, 0.0, 1.0);
+	float mu = max(mid / length(to), 0.0);
+	return colour * (disc * covered * 30.0 * (1.0 - 0.5 * edge * edge) + (pow(mu, 800.0) * 2.0 + pow(mu, 90.0) * 0.10) * (0.04 + 0.96 * covered));
+}

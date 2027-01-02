@@ -69,6 +69,22 @@ layout(set = 0, binding = 13, std140) uniform Params {  // VoxelRenderer::run_ai
 	uint pad0, pad1, pad2;
 } pc;
 
+#ifndef FLAT
+// The other planets and the sun (space_bodies.gdshaderinc, as planet_sky.gdshader has them).
+layout(set = 0, binding = 19, std140) uniform SpaceBodies {
+	vec4 space_at[16];
+	vec4 space_turn[16];
+	vec4 space_air[16];
+	vec4 space_more[16];
+	vec4 space_sun;
+	vec4 space_misc;
+	vec4 space_stars;
+};
+layout(set = 0, binding = 20) uniform samplerCubeArray space_colour;
+layout(set = 0, binding = 21) uniform samplerCubeArray space_shape;
+#include "space_bodies.gdshaderinc"
+#endif
+
 #ifdef RAYS
 struct Object {  // as voxel_objects.glsl
 	vec4 rot[3];
@@ -539,11 +555,19 @@ vec3 sky_behind(vec3 o, vec3 d) {
 			}
 		}
 	}
-	vec3 col = ins * SKY_SUN;
+	vec3 col = ins * SKY_SUN * space_misc.y;
 	if (!blocked) {
-		col += tr * SKY_SUN * (smoothstep(0.99955, 0.99975, mu) * 30.0 + pow(max(mu, 0.0), 800.0) * 2.0);
-		const vec3 cell = floor(d * 420.0);
-		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins, vec3(6.0)), 0.0, 1.0) * 1.5;
+		float shows = 1.0;
+		if (space_sun.w > 0.0) {
+			float met;
+			const vec4 balls = space_look(o, d, vec3(1.0, 0.96, 0.9), met);
+			shows = balls.a;
+			col += tr * (balls.rgb + space_sunlight(o, d, SKY_SUN, balls.a));
+		} else {
+			col += tr * SKY_SUN * (smoothstep(0.99955, 0.99975, mu) * 30.0 + pow(max(mu, 0.0), 800.0) * 2.0);
+		}
+		const vec3 cell = floor(space_rotate(space_stars, d) * 420.0);
+		col += vec3(step(0.9975, hash(cell)) * (0.4 + 0.6 * hash(cell + 7.0))) * tr * clamp(1.0 - dot(ins * space_misc.y, vec3(6.0)), 0.0, 1.0) * 1.5 * shows;
 	}
 	return col;
 }

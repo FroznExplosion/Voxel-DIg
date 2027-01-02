@@ -99,10 +99,10 @@ static func _pick(kind: int, r: float, own := {}) -> void:
 
 
 ## The next scene is on this one (PlanetScene.travel). `own`: of the player's making, `kind` is not looked at.
-static func choose(kind: int, r: float, players_own: bool, own := {}) -> void:
+static func choose(kind: int, r: float, players_own: bool, own := {}, flown := false) -> void:
 	chosen = true
 	_pick(kind, r, own)
-	if recipe:
+	if recipe and not flown:
 		made = made.filter(func(m: Array) -> bool: return m[0] != recipe or m[1] != radius)
 		made.append([recipe, radius])
 		if made.size() > MADE_MOST:
@@ -113,6 +113,7 @@ static func choose(kind: int, r: float, players_own: bool, own := {}) -> void:
 		c.set_value("planet", "radius", radius)
 		if recipe:
 			c.set_value("planet", "recipe", recipe)
+		if recipe and not flown:
 			var all := ConfigFile.new()
 			for k in made.size():
 				all.set_value("planet %d" % k, "recipe", made[k][0])

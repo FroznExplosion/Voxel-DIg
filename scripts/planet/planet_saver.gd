@@ -22,6 +22,8 @@ var state := {}  ## the loaded scene's own part
 var saves := 0  ## written so far
 var last: Dictionary = {}  ## the last save's stats
 
+var leaving := false  ## this save is the one a player who flies away leaves
+
 var _dirty := false
 var _asked := false
 var _last_ms := 0
@@ -52,6 +54,51 @@ func choose_path() -> void:
 	path = own if own != "" else ("user://%s.save" % PlanetBodies.save_name() if on else "")
 	if path == "":
 		print("[planet] this run is not saved (a test, or flags without --save)")
+
+
+## For the next planet.
+func start_anew() -> void:
+	if _task >= 0:
+		_land_task()
+	leaving = false
+	path = ""
+	loaded = null
+	state = {}
+	last = {}
+	_dirty = false
+	_asked = false
+	_water = null
+	_save = null
+
+
+## The file with what the player carries, whichever planet they are at.
+func player_path() -> String:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--save="):
+			return a.trim_prefix("--save=").get_basename() + "_player.dat"
+	return "user://player.dat" if path != "" else ""
+
+
+func _write_player() -> void:
+	var to := player_path()
+	if path == "" or to == "" or scene.items == null:
+		return
+	var f := FileAccess.open(to + ".new", FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_buffer(var_to_bytes(scene.items.carried()))
+	f.close()
+	if f.get_error() == OK or FileAccess.get_file_as_bytes(to + ".new").size() > 8:
+		DirAccess.rename_absolute(to + ".new", to)
+
+
+func _read_player() -> Dictionary:
+	var at := player_path()
+	if at == "" or not FileAccess.file_exists(at):
+		return {}
+	var bytes := FileAccess.get_file_as_bytes(at)
+	var v: Variant = bytes_to_var(bytes) if bytes.size() >= 8 else null
+	return v if v is Dictionary else {}
 
 
 ## Read the save, if there is one.
@@ -109,6 +156,11 @@ func give_player() -> void:
 	scene.mined = state.get("mined", {})
 	if state.has("items"):
 		scene.items.restore(state.items)
+	var carried := _read_player()
+	if not carried.is_empty():
+		scene.items.carry(carried)
+	if state.has("items"):
+		pass
 	elif int(state.get("bucket_units", 0)) > 0:  # saved before there were items: the kit's bucket
 		scene.tool.bucket_units = int(state.bucket_units)
 	if state.get("walking", false):
@@ -118,11 +170,22 @@ func give_player() -> void:
 
 func _state() -> PackedByteArray:
 	var cam := scene.camera
+	# Before the player's things travelled with them each planet had its own: kept as they were.
+	var old: Variant = state.get("items_before_space", state.get("items") if not state.get("travels", false) and not state.is_empty() else null)
+	var at := cam.global_position
+	var heading := cam.get_heading()
+	var pitch := cam.get_pitch()
+	if leaving or cam.space:  # the next time by the menu: over it, not where the player left it in space
+		at = at.normalized() * scene.planet.get_radius() * 2.0
+		heading = at.cross(Vector3(0.3, 1.0, 0.2)).normalized()
+		pitch = -1.2
 	return var_to_bytes({
+		"travels": true,
+		"items_before_space": old,
 		"area": scene.area,
-		"position": cam.global_position,
-		"heading": cam.get_heading(),
-		"pitch": cam.get_pitch(),
+		"position": at,
+		"heading": heading,
+		"pitch": pitch,
 		"speed_scale": cam.speed_scale,
 		"walking": scene.walker.active,
 		"feet": scene.walker.feet,
@@ -196,6 +259,9 @@ func _land_task() -> void:
 		_task = -1
 	_last_ms = Time.get_ticks_msec()
 	if _written:
+		_write_player()
+		if scene.space != null and players_own():
+			Space.write()
 		saves += 1
 		last = _save.get_stats()
 		if _asked:

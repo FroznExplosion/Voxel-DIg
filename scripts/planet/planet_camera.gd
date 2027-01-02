@@ -7,12 +7,14 @@ extends Camera3D
 ## Look: right mouse button held, or click to capture the mouse (Esc frees it). WASD: move, Space / E:
 ## up, C / Q: down, Shift: x5, Alt: x0.2, mouse wheel (captured: with Shift): speed scale.
 ## Flying has no collision: it passes through the ground (underground the speed goes by the depth).
+## In SPACE (well away from the planet, `space`) there is no level: the mouse turns the view about its own axes. Coming down it
+## rights itself slowly (_roll), so nothing jumps. The speed goes by the nearest ground, whosever it is (`clear`, Space).
 ## Never captures the mouse in a test window (TestWindow.hands_off) or while a pass drives it.
 
 @export var mouse_sensitivity := 0.0025
 @export var speed_per_metre := 0.6  ## m/s per metre over the ground
 @export var min_speed := 4.0
-@export var max_speed := 4000.0
+@export var max_speed := 30000.0
 
 var planet: VoxelPlanet
 var scripted := false  ## a pass moves the camera; input is ignored
@@ -20,6 +22,9 @@ var move_enabled := true  ## false: something else (the walker) moves it; look s
 var speed_scale := 1.0
 var _heading := Vector3.FORWARD  ## level, in the tangent plane at the camera
 var _pitch := 0.0
+var _roll := 0.0  ## of the view about its own way, going back to none
+var space := false
+var clear := INF  ## metres to the nearest ground that is not this planet's
 var _looking := false
 var _captured := false
 var altitude := 0.0  ## metres over the ground under the camera
@@ -36,6 +41,8 @@ func look_from(pos: Vector3, target: Vector3) -> void:
 		_heading = up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD)
 	_heading = _heading.normalized()
 	_pitch = clampf(asin(clampf(to.dot(up), -1.0, 1.0)), -1.5695, 1.5695)  # (straight up or down there is no right and left)
+	_roll = 0.0
+	space = false
 	_apply()
 
 
@@ -52,6 +59,49 @@ func set_view(pos: Vector3, heading: Vector3, pitch: float) -> void:
 	global_position = pos
 	_heading = heading
 	_pitch = pitch
+	_roll = 0.0
+	space = false
+	_apply()
+
+
+## A view as it is, tilted or not.
+func set_free(pos: Vector3, basis_: Basis) -> void:
+	global_position = pos
+	global_transform.basis = basis_.orthonormalized()
+	space = true
+	if not _far():
+		_land()
+
+
+## The place and the view turned about the planet's middle (Space: it turns under a camera that does not).
+func carry(by: Basis) -> void:
+	global_position = by * global_position
+	if space:
+		global_transform.basis = (by * global_transform.basis).orthonormalized()
+	else:
+		_heading = by * _heading
+
+
+func _far() -> bool:
+	var r := planet.get_radius() if planet != null else 2000.0
+	return global_position.length() - r > (0.9 if space else 1.2) * r + (60.0 if space else 100.0)
+
+
+## From space's view to one that is level, but for a roll that goes back.
+func _land() -> void:
+	var b := global_transform.basis
+	var up := global_position.normalized()
+	space = false
+	_pitch = clampf(asin(clampf((-b.z).dot(up), -1.0, 1.0)), -1.5, 1.5)
+	_heading = -b.z - up * (-b.z).dot(up)
+	if _heading.length() < 0.07:
+		_heading = (b.y if _pitch < 0.0 else -b.y)
+		_heading -= up * _heading.dot(up)
+	_heading = _heading.normalized()
+	_roll = 0.0
+	_apply()
+	var level := global_transform.basis
+	_roll = atan2(b.y.dot(level.x), b.y.dot(level.y))
 	_apply()
 
 
@@ -82,6 +132,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and _captured:
 		set_captured(false)
 	elif event is InputEventMouseMotion and (_looking or _captured):
+		if space:
+			var b := global_transform.basis
+			b = b.rotated(b.y, -event.relative.x * mouse_sensitivity)
+			global_transform.basis = b.rotated(b.x, -event.relative.y * mouse_sensitivity).orthonormalized()
+			return
 		var up := global_position.normalized()
 		_heading = _heading.rotated(up, -event.relative.x * mouse_sensitivity).normalized()
 		_pitch = clampf(_pitch - event.relative.y * mouse_sensitivity, -1.55, 1.55)
@@ -94,6 +149,12 @@ func _process(delta: float) -> void:
 	var up := global_position.normalized()
 	var ground := planet.surface_radius(up)
 	altitude = global_position.length() - maxf(ground, planet.get_radius())
+	_roll = move_toward(_roll * exp(-1.3 * delta), 0.0, 0.05 * delta)
+	if move_enabled and not scripted and _far() != space:
+		if space:
+			_land()
+		else:
+			space = true
 	if scripted or not move_enabled:
 		speed = 0.0
 		_apply()
@@ -110,10 +171,10 @@ func _process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_A):
 		move -= right
 	if Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_E):
-		move += up
+		move += global_transform.basis.y if space else up
 	if Input.is_key_pressed(KEY_C) or Input.is_key_pressed(KEY_Q):
-		move -= up
-	var v := clampf(absf(altitude) * speed_per_metre, min_speed, max_speed) * speed_scale
+		move -= global_transform.basis.y if space else up
+	var v := clampf(minf(absf(altitude), maxf(clear, 0.0)) * speed_per_metre, min_speed, max_speed) * speed_scale
 	if Input.is_key_pressed(KEY_SHIFT):
 		v *= 5.0
 	if Input.is_key_pressed(KEY_ALT):
@@ -128,6 +189,8 @@ func _process(delta: float) -> void:
 ## The basis from the heading and pitch, with up away from the planet's centre. The heading is kept in
 ## the tangent plane as the camera moves (it turns with the planet under it).
 func _apply() -> void:
+	if space:
+		return
 	var up := global_position.normalized()
 	# Only when it is off: worked out anew every frame, its last digits wandered, and a camera that stood still turned by a
 	# hair (pixels on a voxel's edge went from one voxel to the next).
@@ -139,4 +202,4 @@ func _apply() -> void:
 	var fwd := (_heading * cos(_pitch) + up * sin(_pitch)).normalized()
 	var right := fwd.cross(up).normalized()
 	var cam_up := right.cross(fwd)
-	global_transform.basis = Basis(right, cam_up, -fwd)
+	global_transform.basis = Basis(right, cam_up, -fwd).rotated(fwd, -_roll) if _roll != 0.0 else Basis(right, cam_up, -fwd)

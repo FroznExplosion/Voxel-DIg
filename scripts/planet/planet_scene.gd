@@ -140,6 +140,7 @@ var _built_ready_ms := 0.0
 const RETIRE_FRAMES := 8
 var _retired: Array = []  ## [physics, water, rings, frames left] (_retire)
 var _retire_tasks: Array[int] = []
+var _old_renderers: Array = []  ## [renderers, planet, frames left] of a planet left
 var _warm: VoxelRings  ## throwaway rings that make the hidden renderer create its pools at the start
 var _built_ms := 0.0  ## when the current rings were created
 var _last_cam := Vector3.ZERO
@@ -159,6 +160,9 @@ var has_glass := false
 var mined := {}
 var options: OptionsMenu
 var _hud: Label
+var space: Space  ## the solar system round it all
+var sky_mat: ShaderMaterial
+static var sun_now := SUN_DIR.normalized()  ## towards the sun
 var stats: StatsCorner  ## frames a second, memory: top right
 var seams: Array = []  ## [stand direction, look direction, label] per seam (_make_seams)
 var seam_index := -1
@@ -171,38 +175,19 @@ func _ready() -> void:
 	if TEST_WINDOW.is_test_window():
 		TestWindow.use_default_settings()
 	PlanetBodies.begin(PlanetSaver.players_own())
-	body = VoxelPlanet.get_body()
-	gravity = PlanetBodies.gravity()
-	rings_count = PlanetBodies.rings()
-	areas_per_side = PlanetBodies.areas_per_side()
-	area_hard_m = 900.0 if areas_per_side == 5 else PlanetBodies.radius * 2.4 / areas_per_side
-	switch_margin_m = minf(40.0, PlanetBodies.radius * 0.05)
-	var kind: Dictionary = PlanetBodies.sky_kind()
-	var sky_light: Color = kind.get("sky", SKY_COLOR)
-	var ground_light: Color = kind.get("ground", GROUND_COLOR)
 	planet = VoxelPlanet.new()
 	var ms := planet.create(PlanetBodies.seed_, MAP_SIZE)
 	print("[planet] height map %d x %d a face, baked in %.0f ms; highest ground %.0f m over the sea" % [
 			MAP_SIZE, MAP_SIZE, ms, planet.get_max_height()])
-	var sun_dir := SUN_DIR.normalized()
-	for i in 2:
-		var r := VoxelRenderer.new()
-		r.set_planet(planet)
-		r.set_lighting(sun_dir, SUN_COLOR * (1.0 if body.air else 1.5), sky_light, ground_light)  # (no air before the sun)
-		r.set_hidden(i == 1)
-		renderers.append(r)
-	renderer = renderers[0]
-	sun.look_at_from_position(Vector3.ZERO, -sun_dir, Vector3.UP if absf(sun_dir.y) < 0.99 else Vector3.RIGHT)
-	var sky_mat := environment.environment.sky.sky_material as ShaderMaterial
-	sky_mat.set_shader_parameter("sun_dir", sun_dir)
-	sky_mat.set_shader_parameter("planet_radius", planet.get_radius())
-	sky_mat.set_shader_parameter("atm_top", body.air_top)
-	sky_mat.set_shader_parameter("atm_h", body.air_high)
-	sky_mat.set_shader_parameter("beta", body.air_beta)
-	var comp := Compositor.new()
-	comp.compositor_effects = [renderers[0], renderers[1]]
-	camera.compositor = comp
-	camera.planet = planet
+	sky_mat = environment.environment.sky.sky_material as ShaderMaterial
+	space = Space.new()
+	space.name = "Space"
+	space.scene = self
+	space.begin()
+	camera.compositor = Compositor.new()
+	_take_planet(planet, make_renderers(planet))
+	set_sun(space.seen_at(-1).normalized() if space.on else SUN_DIR.normalized(), 1.0)
+	var sun_dir := sun_now
 	camera.near = 0.05
 	camera.far = 60000.0
 	# In orbit over the day side, the terminator in view.
@@ -256,6 +241,7 @@ func _ready() -> void:
 	_last_cam = camera.global_position  # no jump: the rings are around it already
 
 	add_child(options)
+	add_child(space)
 	var watch := RayWatch.new()
 	watch.scene = self
 	add_child(watch)
@@ -289,6 +275,114 @@ func _ready() -> void:
 		add_child(pass_node)
 
 
+## Two renderers for `p`, as the settings have them: one draws, the other builds the next area's rings. Any time, `p` the planet here or not.
+func make_renderers(p: VoxelPlanet) -> Array[VoxelRenderer]:
+	var out: Array[VoxelRenderer] = []
+	for i in 2:
+		var r := VoxelRenderer.new()
+		r.set_planet(p)
+		r.set_hidden(true)
+		r.set_light_shafts(true)
+		out.append(r)
+	return out
+
+
+## The next planet's renderers (Space) are called with this one's: hidden, they set themselves up.
+func also_draw(more: Array) -> void:
+	if is_inside_tree() and camera.compositor != null:
+		camera.compositor.compositor_effects = renderers + more
+
+
+func let_go(its: Array, p: VoxelPlanet) -> void:
+	_old_renderers.append([its, p, RETIRE_FRAMES])
+
+
+## `p` is the planet the player is at from here on: its numbers, its sky, its renderers. No rings yet.
+func _take_planet(p: VoxelPlanet, its: Array[VoxelRenderer]) -> void:
+	planet = p
+	planet.make_current()
+	renderers = its
+	renderer = renderers[0]
+	renderer.set_hidden(false)
+	body = VoxelPlanet.get_body()
+	gravity = PlanetBodies.gravity()
+	rings_count = PlanetBodies.rings()
+	areas_per_side = PlanetBodies.areas_per_side()
+	area_hard_m = 900.0 if areas_per_side == 5 else PlanetBodies.radius * 2.4 / areas_per_side
+	switch_margin_m = minf(40.0, PlanetBodies.radius * 0.05)
+	has_glass = false
+	sky_mat.set_shader_parameter("planet_radius", planet.get_radius())
+	sky_mat.set_shader_parameter("atm_top", body.air_top)
+	sky_mat.set_shader_parameter("atm_h", body.air_high)
+	sky_mat.set_shader_parameter("beta", body.air_beta)
+	camera.compositor.compositor_effects = [renderers[0], renderers[1]]
+	camera.planet = planet
+	for id: StringName in USED_SETTINGS:
+		_on_setting(id, Settings.get_value(id))
+
+
+## The sun from here: the way to it, and the share of it no other body covers.
+func set_sun(dir: Vector3, seen: float) -> void:
+	sun_now = dir
+	var kind: Dictionary = PlanetBodies.sky_kind()
+	var soft := lerpf(0.06, 1.0, seen)  # (at the edge of a shadow the sky is still light)
+	var colour := SUN_COLOR * (1.0 if body.air else 1.5) * seen  # (no air before the sun)
+	for r in renderers:
+		r.set_lighting(dir, colour, Color(kind.get("sky", SKY_COLOR)) * soft, Color(kind.get("ground", GROUND_COLOR)) * soft)
+	sun.look_at_from_position(Vector3.ZERO, -dir, Vector3.UP if absf(dir.y) < 0.99 else Vector3.RIGHT)
+	sun.light_energy = 1.1 * seen
+	sky_mat.set_shader_parameter("sun_dir", dir)
+
+
+## Flown here from another planet (Space): that one is saved and let go, and this one's ground, things and edits are there, before the
+## next picture. What the player carries comes along.
+func arrive(b: Dictionary, p: VoxelPlanet, its: Array[VoxelRenderer], at: Vector3, look: Basis) -> void:
+	items.close()
+	var carried := items.carried()
+	saver.leaving = true  # (its save has the player over it, not out here)
+	saver.save_now()
+	_drop_pending()
+	_finish_import()
+	for r in renderers:
+		r.set_hidden(true)
+		r.set_physics(null)
+		r.set_water(null)
+		r.set_rings(null)
+	_retire(physics, water, world)
+	_old_renderers.append([renderers, planet, RETIRE_FRAMES])
+	world = null
+	physics = null
+	water = null
+	_warm = null
+	items.scanner.clear()
+	if corner_beacons != null:
+		corner_beacons.queue_free()
+		corner_beacons = null
+		_corner_labels.clear()
+	PlanetBodies.choose(PlanetBodies.index_of(b.kind), b.radius, PlanetSaver.players_own(), b.recipe, true)
+	_take_planet(p, its)
+	edits = VoxelPlanetEdits.new()
+	mined = {}
+	_make_areas()
+	_make_seams()
+	seam_index = -1
+	camera.set_free(at, look)
+	_last_cam = at
+	saver.start_anew()
+	saver.read()
+	if saver.loaded != null:
+		saver.loaded.give_edits(edits, planet)
+		if edits.has_material(GLASS):
+			_see_glass()
+	_build_rings(at)
+	saver.give_world()
+	mined = saver.state.get("mined", {})
+	items.restore(saver.state.get("items", items.nothing()))
+	items.carry(carried)
+	_warm = _new_rings(area)
+	renderers[1].set_rings(_warm)
+
+
 func _on_setting(id: StringName, value: Variant) -> void:
 	for r in renderers:
 		if id == &"sun_shadows":
@@ -300,9 +394,9 @@ func _on_setting(id: StringName, value: Variant) -> void:
 		elif id == &"bounce_light":
 			r.set_bounce_light(int(value) == 1)
 		elif id == &"clouds":
-			r.set_clouds(Settings.CLOUDS[int(value)] if body.air else 0.0)
+			r.set_clouds(Settings.CLOUDS[int(value)] * space.clouds() if body.air else 0.0)
 		elif id == &"ground_fog":
-			r.set_ground_fog(Settings.GROUND_FOG[int(value)] if body.air else 0.0)
+			r.set_ground_fog(Settings.GROUND_FOG[int(value)] * space.clouds() if body.air else 0.0)
 		elif id == &"light_shafts":
 			r.set_light_shafts(int(value) == 1 and body.air)
 		elif id == &"debug_view":
@@ -475,6 +569,10 @@ func _retire(p: VoxelPhysics, w: VoxelWater, r: VoxelRings) -> void:
 
 
 func _free_retired() -> void:
+	for k in range(_old_renderers.size() - 1, -1, -1):
+		_old_renderers[k][2] -= 1
+		if _old_renderers[k][2] <= 0:
+			_old_renderers.remove_at(k)
 	for k in range(_retire_tasks.size() - 1, -1, -1):
 		if WorkerThreadPool.is_task_completed(_retire_tasks[k]):
 			WorkerThreadPool.wait_for_task_completion(_retire_tasks[k])
@@ -797,6 +895,22 @@ func go_to_seam(i: int) -> void:
 	print("[planet] seam %d/%d: %s" % [seam_index + 1, seams.size(), s[2]])
 
 
+## The clock put forward to just before the next eclipse, and the player where its shadow falls, looking at the sun. Returns why not.
+func see_eclipse() -> String:
+	if not space.on:
+		return "The sun stands still in this run."
+	var e := space.next_eclipse()
+	if e.is_empty():
+		return "None in the next six hours."
+	Space.time = float(e.time) - 20.0 * maxf(Space.RATES[Space.rate], 0.5)
+	var d: Vector3 = e.way
+	if walker.active:
+		set_walking(false)
+	var eye := d * (maxf(planet.surface_radius(d), planet.get_radius()) + 2.5)
+	camera.look_from(eye, eye + (space.seen_at(-1, e.time) - eye).normalized() * 10.0)
+	return ""
+
+
 ## To another planet or asteroid (PlanetBodies.KINDS, a radius): this one is saved, and the scene starts again there.
 func travel(kind: int, r: float, recipe := {}) -> bool:
 	if saver.path != "" and not saver.save_now():
@@ -812,6 +926,7 @@ func is_settled() -> bool:
 
 
 func _process(delta: float) -> void:
+	space.frame(delta)
 	var p_now := camera.global_position
 	if p_now.distance_to(_last_cam) > JUMP_REBUILD_M:
 		_build_rings(p_now)
@@ -870,4 +985,4 @@ func _process(delta: float) -> void:
 			"" if seam_index < 0 else "\nseam %d/%d: %s (T next, Shift+T back)" % [seam_index + 1, seams.size(), seams[seam_index][2]],
 			Engine.get_frames_per_second(), float(st.get("march_gpu_ms", 0.0)), float(st.get("planet_gpu_ms", 0.0)),
 			"" if int(physics.get_body_stats().get("bodies", 0)) == 0 else ", %d loose pieces" % int(physics.get_body_stats().bodies),
-			("" if mined.is_empty() else "\ndug: " + ", ".join(PlanetTool.volumes(mined))) + ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble) + ("" if saver.note == "" else "\n" + saver.note)]
+			("" if mined.is_empty() else "\ndug: " + ", ".join(PlanetTool.volumes(mined))) + ("" if tool.last_action == "" else "\n" + tool.last_action) + ("" if trouble == "" else "\n" + trouble) + ("" if saver.note == "" else "\n" + saver.note) + space.text()]

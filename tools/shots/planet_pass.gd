@@ -158,7 +158,7 @@ func _run() -> void:
 		await _items()
 	if part == "body":
 		await _body()
-	if part.begins_with("seen_"):
+	if part.begins_with("seen_") or part.begins_with("space"):
 		await call("_" + part)
 	if part == "travel":
 		if await _travel():
@@ -3470,3 +3470,146 @@ func _seen_here() -> void:  # a save's own view, all round
 		cam.set_view(at, head.rotated(at.normalized(), k * TAU / 6.0), -0.05)
 		await _frames(50)
 		await _shot_here("seen_here%d" % k)
+
+
+## The solar system (Docs/Space.md; run with `--space`): the balls in the sky, the sun's way, an eclipse, and the flight from this planet to
+## the next with nothing in the view jumping.
+func _space() -> void:
+	var cam := scene.camera
+	cam.scripted = true
+	var sp := scene.space
+	check("there is a solar system", sp.on and sp.system.bodies.size() > 8, "%d bodies" % sp.system.bodies.size())
+	Space.rate = 0
+	var t0 := Time.get_ticks_msec()
+	await _wait(func() -> bool: return sp.balls_ready(), 60000)
+	print("[planet]    the balls were made in %d ms" % (Time.get_ticks_msec() - t0))
+	var r := scene.planet.get_radius()
+	var moon := 3
+	for i in sp.system.bodies.size():
+		if int(sp.system.bodies[i].parent) == sp.here:
+			moon = i
+			break
+	var m := sp.seen_at(moon)
+	# The moon from the ground under it, by day or night, and from space with the planet in the view.
+	var d := m.normalized()
+	cam.look_from(d * (maxf(scene.planet.surface_radius(d), r) + 3.0), m)
+	await _wait_settled()
+	cam.fov = 30.0
+	await _frames(60)
+	await _shot_here("space_moon")
+	cam.fov = 75.0
+	cam.look_from((d + d.cross(Vector3.UP) * 0.9).normalized() * r * 2.6, m * 0.4)
+	await _frames(60)
+	await _shot_here("space_both")
+	print("[planet]    sky over the planet: %.2f ms a frame on the GPU" % RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid()))
+	# The eclipse: the ground goes dark and light again as the clock runs.
+	var why := scene.see_eclipse()
+	check("an eclipse is found", why == "", why)
+	if why == "":
+		var t_mid := Space.time + 20.0 * 0.5
+		await _wait_settled()
+		var tones := []
+		for k in 9:
+			Space.time = t_mid + (k - 4) * 11.0
+			await _frames(40)
+			var img := _grab()
+			tones.append(_mean_tone(img, Rect2i(0, img.get_height() * 3 / 4, img.get_width(), img.get_height() / 4)).srgb_to_linear().get_luminance())
+			if k % 2 == 0:
+				await _shot_here("space_eclipse%d" % k)
+		var least: float = tones.min()
+		check("and the ground goes dark in it, and light again", least < 0.25 * tones[0] and least < 0.25 * tones[8] and tones.find(least) in [3, 4, 5], str(tones))
+
+
+## Flown from here to the next planet and down to its ground: pictures before and after each change are alike, no frame is long, and the
+## player's things and both planets' digs are where they should be.
+func _space_flight() -> void:
+	var cam := scene.camera
+	var sp := scene.space
+	cam.scripted = true
+	Space.rate = 2
+	await _wait(func() -> bool: return sp.balls_ready(), 60000)
+	var from := sp.here
+	var to := 6
+	for i in sp.system.bodies.size():
+		if int(sp.system.bodies[i].parent) < 0 and i != from and sp.system.bodies[i].radius >= 400.0 and (to == from or sp.seen_at(i).length() < sp.seen_at(to).length()):
+			to = i
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--to="):
+			to = int(a.trim_prefix("--to="))
+	scene.items.inv.creative = false
+	scene.items.inv.set_slot(Inventory.addr(&"offhand", 0), ItemStack.make(&"torch"))
+	var start := sp.seen_at(to).normalized()
+	var dig := start * scene.planet.surface_radius(start)
+	scene.edit_sphere(dig, 3.0, 0, 0)
+	cam.look_from(start * (maxf(scene.planet.surface_radius(start), scene.planet.get_radius()) + 30.0), sp.seen_at(to))
+	await _wait_settled()
+	await _frames(30)
+	var was := Time.get_ticks_usec()
+	var slow := []
+	var t_start := Time.get_ticks_msec()
+	var last_shot := 0.0
+	var shots := 0
+	var jump := 0.0
+	var prev: Image = null
+	var prev_at := 0
+	var arrivals := sp.arrivals
+	var place := Vector3.ZERO
+	while Time.get_ticks_msec() - t_start < 70000:
+		var goal := sp.seen_at(to) if sp.here != to else Vector3.ZERO
+		var p := cam.global_position
+		var clear := minf(p.length() - scene.planet.get_radius(), cam.clear)
+		if sp.here == to and clear < 60.0:
+			break
+		var dt := clampf(get_process_delta_time(), 0.004, 0.05)
+		if Time.get_ticks_msec() - t_start > 300 and Time.get_ticks_usec() - was > 40000:
+			slow.append([(Time.get_ticks_usec() - was) / 1000, roundi(clear)])
+		was = Time.get_ticks_usec()
+		var way := (goal - p).normalized()
+		cam.global_position = p + way * clampf(clear * 0.6, 10.0, 30000.0) * dt
+		if sp.here != to or p.length() > scene.planet.get_radius() * 2.5:
+			var z := -way
+			var x := cam.global_basis.y.cross(z).normalized()
+			cam.global_basis = Basis(x, z.cross(x), z)
+			cam.space = true
+		else:
+			if cam.space:
+				cam._land()
+		var out := sp.place_in_space(cam.global_position)
+		await get_tree().process_frame
+		if sp.arrivals != arrivals:
+			arrivals = sp.arrivals
+			# The same place in space, and the same picture but for what moves.
+			jump = maxf(jump, out.distance_to(sp.place_in_space(cam.global_position)))
+			if prev != null and Engine.get_process_frames() - prev_at < 4:
+				await get_tree().process_frame
+				await get_tree().process_frame
+				var now := _grab()
+				prev.save_png("res://shots/planet_space_flight_before%d.png" % arrivals)
+				now.save_png("res://shots/planet_space_flight_after%d.png" % arrivals)
+				for img: Image in [prev, now]:
+					img.resize(img.get_width() / 8, img.get_height() / 8, Image.INTERPOLATE_TRILINEAR)
+				check("the picture is the same when the player comes over to %s" % sp.system.bodies[sp.here].name, _changed_share(prev, now, 0.12) < 0.06, "%.2f%% differs; the player moved %.1f m in space that frame" % [100.0 * _changed_share(prev, now, 0.12), jump])
+				was = Time.get_ticks_usec()
+			prev = null
+		if sp.here != to and sp._next.get("ready", false) and cam.clear < (p.length() - scene.planet.get_radius()) * 0.7 and cam.clear < sp.WITHIN * 1.15 * sp.system.bodies[sp._next.index].radius + sp.WITHIN_M:
+			prev = _grab()  # (the frame before, whichever it will be)
+			prev_at = Engine.get_process_frames()
+			was = Time.get_ticks_usec()
+		if (Time.get_ticks_msec() - t_start) / 1000.0 > last_shot + 2.0:
+			last_shot = (Time.get_ticks_msec() - t_start) / 1000.0
+			_grab().save_png("res://shots/planet_space_flight%d.png" % shots)
+			shots += 1
+			was = Time.get_ticks_usec()
+	print("[planet]    flown in %.1f s; made ready in %.0f ms, came over in %.1f ms; held back %d frames; frames over 40 ms: %s" % [(Time.get_ticks_msec() - t_start) / 1000.0, sp.ready_ms, sp.arrive_ms, sp.held_back, slow])
+	check("the player is at the other planet", sp.here == to and is_equal_approx(scene.planet.get_radius(), sp.system.bodies[to].radius), PlanetBodies.title())
+	check("no long stop on the way", slow.size() <= 6 and (slow.is_empty() or slow.map(func(a: Array) -> int: return a[0]).max() < 250), str(slow))
+	check("what the player carries came along", not scene.items.inv.creative and scene.items.inv.get_slot(Inventory.addr(&"offhand", 0)) != null, "")
+	cam._land()
+	cam.look_from(cam.global_position, cam.global_position * 0.98 + cam.get_heading() * 30.0)
+	await _wait_settled()
+	await _frames(60)
+	await _shot_here("space_landed")
+	var d := cam.global_position.normalized()
+	var hit: Dictionary = scene.world.raycast(d * (scene.planet.surface_radius(d) + 4.0), -d, 9.0)
+	check("its ground is there to stand on", not hit.is_empty() and absf(hit.position.length() - scene.planet.surface_radius(d)) < 1.0, "")
+	check("no digs of the other planet on it", scene.edits.get_count() == 0 or "--save=" in " ".join(OS.get_cmdline_user_args()), "%d edits" % scene.edits.get_count())

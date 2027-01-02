@@ -8,6 +8,8 @@
 #include "godot/voxel_water.h"
 #include "godot/voxel_world.h"
 
+#include <godot_cpp/classes/texture.hpp>
+#include <godot_cpp/variant/packed_vector4_array.hpp>
 #include <godot_cpp/classes/compositor_effect.hpp>
 #include <godot_cpp/classes/render_data.hpp>
 #include <godot_cpp/classes/render_scene_buffers_rd.hpp>
@@ -168,6 +170,8 @@ public:
 	void set_hidden(bool v) { hidden_ = v; }
 	// Its shaders made ahead on a thread of their own (after set_planet, before the compositor has it): it draws once they are.
 	void prepare();
+	// The other planets and the sun, for the sky drawn behind clouds and glass: 67 vectors (voxel_air.glsl SpaceBodies), two cube map arrays.
+	void set_space(const PackedVector4Array &bodies, const Ref<Texture> &colour, const Ref<Texture> &shape);
 	bool is_prepared() const;
 	bool get_hidden() const { return hidden_; }
 	void set_lighting(Vector3 sun_dir, Color sun, Color sky, Color ground);
@@ -224,7 +228,9 @@ private:
 	Late init_late_, glass_late_, rays_late_;
 	bool preparing_ = false;
 	std::atomic<double> init_ms_{ 0.0 };
-	bool init();
+	bool init();  // the shaders: on any thread
+	bool shaders_done_ = false;
+	void init_buffers();
 	vox::PlanetState planet_state_;  // set_planet's
 	bool make_late(Late &l, std::function<void()> make);
 	bool prev_air_ok_ = false;
@@ -333,6 +339,10 @@ private:
 	// and img_prev_sky_, and smoothed into img_sky_soft_.
 	RID sky_shader_, sky_pipeline_, planet_sky_shader_, planet_sky_pipeline_;
 	RID air_shader_, air_pipeline_, cloud_noise_, cloud_sampler_, img_air_, img_prev_air_, img_way_, img_prev_way_, img_glass_, img_glass_normal_, air_params_buf_;
+	PackedVector4Array space_bodies_;  // under settings_mutex_
+	Ref<Texture> space_colour_, space_shape_;
+	RID space_buf_, space_none_, space_sampler_;
+	void space_balls(RID out[2]);
 	RID vol_beams_, vol_prev_beams_, vol_beams_sum_;  // the sun in the air of dark places (voxel_air.glsl BEAMS)
 	bool prev_beams_ok_ = false;
 	RID planet_bounce_shader_, planet_bounce_pipeline_, img_bounce_, img_prev_bounce_, img_bounce_soft_, bounce_light_buf_;
